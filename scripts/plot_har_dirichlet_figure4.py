@@ -142,10 +142,10 @@ def plot_figure(alpha_series: list[tuple[float, dict]], out_path: Path) -> None:
         {
             "font.family": "sans-serif",
             "font.sans-serif": ["DejaVu Sans"],
-            "font.size": 10,
-            "axes.titlesize": 11,
-            "axes.labelsize": 10,
-            "legend.fontsize": 9,
+            "font.size": 11,
+            "axes.titlesize": 12,
+            "axes.labelsize": 11,
+            "legend.fontsize": 10,
             "figure.dpi": 200,
             "savefig.dpi": 300,
             "savefig.bbox": "tight",
@@ -183,7 +183,7 @@ def plot_figure(alpha_series: list[tuple[float, dict]], out_path: Path) -> None:
         ax.set_title(f"$\\alpha={alpha:g}$")
         ax.set_xlim(left=0)
         ax.grid(True, alpha=0.28, linewidth=0.6)
-        ax.tick_params(labelsize=9)
+        ax.tick_params(labelsize=10)
 
         if idx >= (nrows - 1) * ncols or idx >= n - ncols:
             ax.set_xlabel("Round")
@@ -193,7 +193,7 @@ def plot_figure(alpha_series: list[tuple[float, dict]], out_path: Path) -> None:
     for j in range(n, len(axes_flat)):
         axes_flat[j].axis("off")
 
-    fig.suptitle("HAR test accuracy vs. communication round (Dirichlet non-IID)", y=1.01, fontsize=13)
+    fig.suptitle("HAR test accuracy vs. communication round (Dirichlet non-IID)", y=1.01, fontsize=14)
     fig.legend(handles, labels, loc="lower center", ncol=4, framealpha=0.95, bbox_to_anchor=(0.5, -0.02))
 
     fig.tight_layout(rect=[0, 0.05, 1, 0.98])

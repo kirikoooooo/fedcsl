@@ -3,9 +3,9 @@
 ## 实验设置
 
 - **数据集**: HAR (Human Activity Recognition)
-- **联邦客户端数**: K = 50, Dirichlet $\alpha$ = 0.1, batch size = 32
+- **联邦客户端数**: K = 10, Dirichlet $\alpha$ = 0.1, batch size = 32
 - **样本形状**: N=5881, C=9, T=128
-- **GPU**: NVIDIA GeForce RTX 3090
+- **GPU**: NVIDIA GeForce RTX 4060 Laptop GPU
 - **总尺度数**: 8（FedCSL baseline 等价于 $m = 8$；Spilter $m \in \{1,2,4\}$ 拼接子模型）
 - **指标定义**: 对每个客户端独立训练 1 epoch，用 `torch.cuda.reset_peak_memory_stats()` 清零后训练，结束时取 `torch.cuda.max_memory_allocated()` 作为该客户端的峰值显存；对所有客户端取均值得到 $\bar M$。
 
@@ -19,12 +19,12 @@ $$
 
 | Method | top-m | Mean Peak Mem (MB) | Max Peak Mem (MB) | Saving vs FedCSL | Compression Ratio |
 |--------|:-----:|:------------------:|:-----------------:|:----------------:|:-----------------:|
-| FedCSL (baseline) | 8 | 178.1 | 181.3 | — | 1.00x (ref) |
-| Spilter-m1 | 1 | 51.5 | 51.7 | 71.1% | 3.46x |
-| Spilter-m2 | 2 | 78.7 | 79.1 | 55.8% | 2.26x |
-| Spilter-m4 | 4 | 130.3 | 131.5 | 26.8% | 1.37x |
+| FedCSL (baseline) | 8 | 178.8 | 180.8 | — | 1.00x (ref) |
+| Spilter-m1 | 1 | 51.5 | 51.7 | 71.2% | 3.47x |
+| Spilter-m2 | 2 | 78.5 | 79.1 | 56.1% | 2.28x |
+| Spilter-m4 | 4 | 130.1 | 131.5 | 27.2% | 1.37x |
 
-> **最大节省**: Spilter-m1 把客户端平均峰值显存从 178.1 MB 降到 51.5 MB —— 节省 **71.1%** ($\approx$3.46$\times$ 显存压缩)。
+> **最大节省**: Spilter-m1 把客户端平均峰值显存从 178.8 MB 降到 51.5 MB —— 节省 **71.2%** ($\approx$3.47$\times$ 显存压缩)。
 
 ## 字段说明
 
@@ -39,4 +39,4 @@ $$
 - 在客户端显存受限场景（嵌入式 / 移动 GPU），$m=1$ 的 Spilter 通常能让原本 OOM 的 FedCSL 设备重新可训练，代价是精度（参见 `data/HAR_results.md`）。
 - 论文里建议把本表与 HAR_results 的精度表对照展示：横轴 $m$，双纵轴分别为「精度」和「显存」，能直接画出 Spilter 的 Pareto 前沿。
 
-_最后更新: 2026-05-17 23:02:38_
+_最后更新: 2026-11-29 21:30:55_

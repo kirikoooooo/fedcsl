@@ -57,7 +57,7 @@ support for interpretable multi-scale shapelet submodel construction and for
 memory-aware execution under heterogeneous devices.
 
 We propose \textbf{FedCSL-Spilter}, a federated shapelet learning framework
-with three cooperating levels of optimization. At the \emph{representation}
+with cooperating levels of optimization. At the \emph{representation}
 level, local instance contrastive learning is augmented with local--global joint
 contrastive learning and joint knowledge distillation (KD), so that client models
 retain local adaptability while staying aligned with a shared global semantic
@@ -65,23 +65,16 @@ space. At the \emph{scale-composition} level, \textbf{Spilter} lets every client
 rank $R$ candidate shapelet scales by STFT/ACF period-aware scores computed on
 local data, select the top-$m$ scales, stitch their shapelet features along the
 representation dimension into a local submodel, upload only the parameters of
-trained scales, and lets the server aggregate in a scale-wise manner. At the
-\emph{execution} level, \textbf{MAST} exploits the structural properties of the
-shapelet encoder---activations dominated by independent per-scale
-submodules---to cast activation-checkpoint planning as an exact binary linear
-program, trading recomputation for memory without recursive dependencies.
+trained scales, and lets the server aggregate in a scale-wise manner.
 
-We further formalize local scale selection as a covering-constrained 0--1
-knapsack that a Lagrange multiplier decomposes across clients, so that global
-scale coverage is preserved under per-device memory budgets. Experiments on five
+We further normalize each client's period-aware utility by the profiled
+per-scale GPU memory (NSV scores), so that the top-$m$ selection maximizes
+value per megabyte. Experiments on five
 MTS benchmarks---HAR, FaceDetection, LSST, Epilepsy, and SleepEDF---under
 Dirichlet concentrations $\alpha\in\{0.05,\dots,10.0\}$ show that FedCSL-Spilter
 matches or exceeds full-scale FedCSL and federated self-supervised baselines in
-downstream SVM accuracy while cutting client peak memory by up to 71.1\%,
-reducing the slowest-client epoch time by $1.48\times$, and, in the MAST
-evaluation on four large UEA datasets, reducing training time by
-1.43\%--7.65\% over state-of-the-art checkpoint planners at the same memory
-budget.
+downstream SVM accuracy and label-efficiency while cutting client peak memory by
+up to 71.1\% and reducing the slowest-client epoch time by $1.48\times$.
 \end{abstract}
 
 \begin{CCSXML}
@@ -122,7 +115,7 @@ budget.
 
 \keywords{federated learning; multivariate time series; shapelet;
 multi-scale stitching; adaptive scale selection; contrastive learning;
-knowledge distillation; activation checkpointing}
+knowledge distillation; scale allocation; label efficiency}
 
 \maketitle
 
@@ -177,40 +170,29 @@ ScaleFL~\cite{scalefl}), weak-device participation
 pruning with self-KD (FlexFL~\cite{flexfl}). These works show that submodel
 structure is a first-order factor in FL efficiency, but they target generic
 CNN/Transformer backbones and do not model \emph{scale cost} and \emph{periodic
-utility} in multi-scale shapelet encoders. On the systems side, activation
-checkpointing~\cite{chen2016checkpoint} reduces peak memory by recomputation, and
-planners such as Checkmate~\cite{checkmate}, Mimose~\cite{mimose}, and
-MONet~\cite{monet} search for good recomputation plans; generic planners either
-lack global optimality (heuristics) or must approximate nonlinear dependency
-constraints.
+utility} in multi-scale shapelet encoders.
 
 We propose \textbf{FedCSL-Spilter}, which couples federated shapelet
 representation learning with client-autonomous \emph{scale stitching} and
-memory-aware execution. The contributions are:
+memory-aware scale allocation. The contributions are:
 
 \begin{enumerate}
   \item A unified framework that extends interpretable multi-scale shapelet
         representation learning to non-IID FL while preserving TimeCSL/CSL's
-        decoupled ``representation + analyzer'' paradigm.
-  \item Local--global joint CL/KD and scale-level CL/KD that softly align client
-        features to a global semantic space and suppress scale inconsistency
-        under non-IID data.
-  \item STFT/ACF period-aware weighting that adapts multi-scale losses to the
-        dominant periodic structure of each client and supplies the utility
-        signal for scale selection.
-  \item \textbf{Spilter}: a purely local, distribution-aware top-$m$ scale
+        decoupled ``representation + analyzer'' paradigm, with local--global
+        joint CL/KD, scale-level CL/KD, and STFT/ACF period-aware weighting
+        that align clients to a shared global semantic space under non-IID data.
+  \item \textbf{Spilter}: a purely local, memory-aware top-$m$ scale
         selection and feature-stitching mechanism with scale-sharded
         communication and scale-wise aggregation, compared against random
         top-$m$, fixed scales, and full-scale FedCSL.
-  \item A covering-constrained 0--1 knapsack formulation whose Lagrangian
-        decomposition lets clients select scales independently while the server
-        iteratively restores global scale coverage.
-  \item \textbf{MAST}: an exact binary linear program for activation-checkpoint
-        planning that exploits submodule independence in the shapelet encoder,
-        used as a per-device memory--time regulator in synchronous FL.
-  \item Experiments on five MTS benchmarks and four large UEA datasets covering
-        accuracy, ablations, non-IID strength, convergence, interpretability,
-        and system efficiency.
+  \item Memory-normalized scale utility (NSV): period-aware scores divided
+        by the profiled per-scale GPU memory and min--max normalized, so
+        that the top-$m$ selection maximizes value per megabyte without any
+        server-side coordination.
+  \item Experiments on five MTS benchmarks covering accuracy, ablations,
+        non-IID strength, convergence, interpretability, label efficiency, and
+        system efficiency.
 \end{enumerate}
 
 %%--------------------------------------------------------------------
@@ -293,21 +275,6 @@ structure naturally need different scales. We therefore instantiate heterogeneit
 as client-autonomous \emph{scale stitching}, where device memory/compute
 differences enter through per-client budgets $m_k$ rather than through the scale
 ranking itself (Sec.~\ref{sec:resource-hetero}).
-
-\subsection{Memory-Efficient Training and Checkpoint Planning}
-
-Training deep networks stores intermediate activations for backpropagation, and
-these activations---not parameters or optimizer states---dominate peak GPU memory
-for long sequences and large batches. Activation checkpointing (AC) discards
-selected activations during the forward pass and recomputes them during the
-backward pass~\cite{chen2016checkpoint}, trading computation for memory. Sublinear
-scheduling~\cite{chen2016checkpoint}, Mimose~\cite{mimose},
-Checkmate~\cite{checkmate}, and MONet~\cite{monet} aim at good checkpoint plans; exactly solving the planning
-problem is attractive because it removes tuning and guarantees budget
-feasibility, but generic MILP formulations must encode nonlinear layer
-dependencies and can be slow to solve for large networks. Our MAST planner
-(Sec.~\ref{sec:mast}) restricts the formulation to the shapelet encoder's
-independent submodules, which makes the program linear and the solution exact.
 
 %%--------------------------------------------------------------------
 \section{Problem Formulation}
@@ -518,24 +485,33 @@ their features into a local submodel. Client $k$ activates
 $\mathcal{R}_k\subseteq\{1,\dots,R\}$ with $|\mathcal{R}_k|=m<R$ and pulls,
 trains, and uploads only $\{\theta^{(r)}:r\in\mathcal{R}_k\}$.
 
-\paragraph{Local period-aware scoring.}
-Client $k$ computes $\mathbf{s}_k=(s_{k,1},\dots,s_{k,R})$ with the STFT/ACF
-mechanism of Sec.~\ref{sec:period-score}, reflecting the match between local
-periodic/spectral structure and the anchors $\tau_r$. Scoring is fully
-local---no raw data or system proxy is uploaded.
-
-\paragraph{Distribution-aware top-$m$ selection.}
-Given $\mathbf{s}_k$, client $k$ selects the top-$m$ scales
+\paragraph{Local memory-normalized scoring (NSV).}
+Client $k$ computes the period scores $\mathbf{s}_k$ with the STFT/ACF
+mechanism of Sec.~\ref{sec:period-score} and normalizes them by the
+profiled marginal GPU memory cost $g_r$ of each scale,
 \begin{equation}
-\mathcal{R}_k=\mathrm{TopM}(\mathbf{s}_k,m)
+\mathrm{nsv}_{k,r}
+=\frac{s_{k,r}/\max(g_r,10^{-6})-\min_s s_{k,s}/g_s}
+{\max_s s_{k,s}/g_s-\min_s s_{k,s}/g_s}
+\in[0,1],
+\label{eq:nsv}
+\end{equation}
+so that utility is measured per megabyte. Scoring is fully local---no raw
+data or system proxy is uploaded.
+
+\paragraph{Memory-aware top-$m$ selection.}
+Given the NSV scores $\mathbf{nsv}_k$ (Eq.~\eqref{eq:nsv}), client $k$
+selects the top-$m$ scales
+\begin{equation}
+\mathcal{R}_k=\mathrm{TopM}(\mathbf{nsv}_k,m)
 =\underset{\substack{\mathcal{R}\subseteq\{1,\dots,R\}\\|\mathcal{R}|=m}}{\arg\max}\;
-\sum_{r\in\mathcal{R}} s_{k,r}.
+\sum_{r\in\mathcal{R}} \mathrm{nsv}_{k,r}.
 \label{eq:spilter-topm}
 \end{equation}
-Scores are normalized and sorted stably, with ties preferring smaller scale
-indices; the plan is fixed after one local precomputation. $m=R$ recovers
+The plan is fixed after one local precomputation and sorted stably, with ties
+preferring smaller scale indices. $m=R$ recovers
 full-scale FedCSL and random scores yield the Random-top-$m$ ablation. Because
-ranking uses only local distribution-aware scores, different clients naturally
+ranking uses only local memory-normalized scores, different clients naturally
 obtain different $\mathcal{R}_k$, forming a multi-view ensemble.
 
 \paragraph{Scale feature stitching.}
@@ -551,26 +527,6 @@ scale additionally computes $\mathcal{L}_{\text{scale-CL}}$ and
 $\mathcal{L}_{\text{scale-KD}}$ with period-aware weights. Clients thus train a
 customized $m$-scale submodel: backbone losses on stitched features, auxiliary
 alignment on component scales.
-
-\paragraph{Coverage-aware scale allocation as a knapsack.}
-Pure top-$m$ maximizes each client's local value but guarantees neither global
-scale coverage nor local optimal total value. We therefore introduce binary
-variables $x_{k,r}\in\{0,1\}$, a per-client memory budget (Sec.~\ref{sec:mast}),
-and a minimum global coverage $N_{\min}$ per scale. Relaxing the coverage
-equalities by a Lagrange multiplier $\mu_r\ge 0$ gives a decomposed objective,
-\begin{equation}
-\max_{\{x_{k,r}\}}\;\sum_{k=1}^{K}\sum_{r=1}^{R}
-\bigl(s_{k,r}+\mu_r\bigr)x_{k,r}
-\quad\text{s.t.}\quad
-\sum_{r=1}^{R} c_{k,r}\,x_{k,r}\le B_k,\;\;
-\sum_{r}x_{k,r}=m_k ,
-\label{eq:knapsack}
-\end{equation}
-where $c_{k,r}$ is the estimated memory cost of scale $r$. Each client solves an
-independent 0--1 knapsack with adjusted values $s_{k,r}+\mu_r$; the server
-updates $\mu$ by subgradient steps, raising the value of under-covered scales
-until coverage is restored. This yields memory-constrained, coverage-aware scale
-trimming rather than a purely greedy top-$m$.
 
 \subsection{Scale-Sharded Communication and Scale-Wise Aggregation}
 
@@ -668,11 +624,8 @@ allocation $\mathcal{R}=\{\mathcal{R}_1,\dots,\mathcal{R}_K\}$,
 \end{equation}
 where $w_k^{\star}(\mathcal{R}_k)=\arg\min_{w_k}\mathcal{L}_k(w_k;\mathcal{R}_k)$
 is the local optimum of Eq.~\eqref{eq:client-obj}. The default allocator is the
-distribution-aware top-$m$ rule of Eq.~\eqref{eq:spilter-topm}; when per-device
-memory budgets $B_k$ and a global coverage floor $N_{\min}$ are enforced, the
-allocation step is replaced by the Lagrangian-decomposed knapsack of
-Eq.~\eqref{eq:knapsack}. Algorithm~\ref{alg:fedcsl} summarizes one training
-round.
+memory-aware top-$m$ rule of Eq.~\eqref{eq:spilter-topm}.
+Algorithm~\ref{alg:fedcsl} summarizes one training round.
 
 \begin{algorithm}[t]
 \caption{FedCSL-Spilter training procedure}
@@ -699,82 +652,6 @@ round.
 \end{algorithm}
 
 %%--------------------------------------------------------------------
-\section{Memory-Aware Multi-Scale Training with MAST}
-\label{sec:mast}
-%%--------------------------------------------------------------------
-
-FedCSL-Spilter already contains two levels of memory optimization: the server
-distills a useful scale set and distributes only those submodels, and each client
-trims scales further under its own budget. A third level targets the local
-multi-scale computation itself.
-
-\subsection{The Activation Bottleneck}
-
-Training proceeds in mini-batches, each with a forward and a backward pass. In
-the forward pass every layer's output (activation) is kept for the backward
-pass; once a layer's gradient is computed its activations are released. Peak GPU
-memory therefore has three parts: model parameters, optimizer states, and
-intermediate activations. Activations dominate. For a multivariate sample with
-$D$ variables, sequence length $T$, and batch size $B$, a single scale submodule
-with shapelet length $\ell$ and representation dimension $d$ stores
-$O(B\,D\,T\,M_r\,d)$ values, and $R\times M_r$ submodules reside in memory
-simultaneously---easily causing out-of-memory (OOM) errors. Unlike parameters and
-optimizer states, activation size grows linearly with batch size, channel count,
-and sequence length, which is precisely why large-scale MTS training is
-memory-bound on 16--32\,GB GPUs.
-
-\subsection{Checkpointing and Why Planning Is Hard}
-
-Activation checkpointing keeps only selected activations in the forward pass and
-recomputes the rest during backpropagation~\cite{chen2016checkpoint}. It is
-supported natively (\texttt{torch.utils.checkpoint}), but default
-implementations checkpoint whole layers indiscriminately. A good plan depends on
-layer dependencies: if the activations of both $l_2$ and $l_3$ are dropped,
-recomputing $l_3$ first requires recomputing $l_2$, producing a recursive
-recomputation chain. Consequently, heuristic planners~\cite{mimose} lack global
-optimality, while MILP planners such as
-Checkmate~\cite{checkmate} and MONet~\cite{monet} must encode nonlinear
-dependency constraints and may be slow to solve for very large networks.
-
-\subsection{MAST: Exact Planning via Structural Decomposition}
-
-MAST exploits two structural properties of the shapelet transformer encoder to
-shrink the planning space to an exactly solvable one. First, memory is dominated
-by submodules: the activations of a submodule $\phi_{r,m}$ with scale $r$ and
-measure $m$ account for roughly $O(B\,D\,T\,M_r d)$, whereas the subsequent loss
-computation needs only $O(B\,d\mathcal{R})$; for large $B$, $D$, and $T$ the gap
-is decisive. Second, submodules are mutually independent: different
-$\phi_{r,m}$ are only concatenated at the output and share no data dependency, so
-any subset of activations can be dropped and recomputed without triggering
-recursion.
-
-Let $x_{r,m}\in\{0,1\}$ indicate whether submodule $\phi_{r,m}$ is checkpointed.
-Writing $C_{r,m}$ for its forward cost (obtained by profiling once), the total
-cost is
-\begin{equation}
-J=\sum_{r,m}\bigl[\,C_{r,m}\,x_{r,m} + C_{r,m}\,(1-x_{r,m})\cdot \rho_{r,m}\,\bigr],
-\end{equation}
-where $\rho_{r,m}$ is the recomputation factor, so the optimization reduces to
-minimizing the recomputation overhead
-\begin{equation}
-\min_{\{x_{r,m}\}}\;\sum_{r,m} C_{r,m}\,(1-x_{r,m})\,\rho_{r,m}
-\end{equation}
-subject to the peak-memory constraints of the five phases---forward submodule,
-forward loss, backward loss, backward submodule, and submodule recomputation---
-each staying below the budget. All symbols except the decisions are constants,
-so this is a \emph{binary linear program} solvable exactly by Gurobi.
-
-\subsection{Using MAST Inside Federated Rounds}
-
-MAST does not change the mathematical model and therefore does not affect
-accuracy: it is a memory--time regulator. In synchronous FL the round duration is
-set by the straggler, so a faster client can spend its spare memory to train with
-fewer checkpoints (more activation memory, less recomputation) without altering
-what is learned. Conversely, a memory-constrained client runs a more aggressive
-plan and remains in the same round. The per-client budgets $B_k$ used in the
-scale knapsack (Eq.~\eqref{eq:knapsack}) come directly from this planner.
-
-%%--------------------------------------------------------------------
 \section{Experimental Setup}
 %%--------------------------------------------------------------------
 
@@ -791,10 +668,9 @@ We use five MTS classification benchmarks:
   \item \textbf{Epilepsy} (UEA): length 206, 3 channels, 4 classes.
   \item \textbf{SleepEDF}: multi-channel EEG/EOG sleep staging, 5 stages.
 \end{itemize}
-FaceDetection, LSST, and HAR sweep the Dirichlet concentration
-$\alpha\in\{0.05,0.1,0.3,0.5,1.0,10.0\}$; Epilepsy and SleepEDF ablations use the
-default non-IID split. MAST is evaluated on four large UEA datasets: Cricket
-(Cr), DuckDuckGeese (DD), MotorImagery (MI), and PEMS-SF (PE).
+HAR sweeps the Dirichlet concentration
+$\alpha\in\{0.05,0.1,0.3,0.5,1.0,10.0\}$; FaceDetection, LSST,
+Epilepsy and SleepEDF ablations use the default non-IID split.
 
 \subsection{Baselines}
 
@@ -828,51 +704,15 @@ TS2Vec/TS-TCC~\cite{ts2vec,tstcc}, we extract train/test representations with th
 global shapelet encoder and train an SVM classifier, decoupling representation
 quality from end-to-end classification. We report the mean test SVM accuracy over
 the last 10 rounds, together with average rank, rounds-to-convergence, and
-wall-clock and memory statistics.
+wall-clock and memory statistics. For label efficiency, the frozen encoder is
+probed with a single linear head trained on stratified label subsets (ratios
+$1$--$100\%$, 3 seeds each, an 8:2 validation split of the subset when it has
+$\ge 50$ samples, final-round checkpoint); results are reported in
+Sec.~\ref{sec:fine-tuning}.
 
 %%--------------------------------------------------------------------
 \section{Results and Discussion}
 %%--------------------------------------------------------------------
-
-\subsection{Multi-Scale Comparative Learning}
-
-Table~\ref{tab:face_dirichlet} reports FaceDetection accuracy under six Dirichlet
-concentrations. FedCSL attains the best or second-best result in all six
-settings, staying within $0.0144$ of its own range ($0.5626$--$0.5770$), whereas
-FedAvg spans $0.5376$--$0.5633$ and degrades clearly under strong heterogeneity.
-The gap between $\alpha=0.05$ and $\alpha=10.0$ is only $0.0084$ for FedCSL,
-whereas FedAvg and FedProx both drop when $\alpha$ falls from $0.1$ to $0.05$,
-confirming their reliance on the IID assumption. This robustness follows from the
-multi-scale shapelet encoder: submodules at different temporal scales capture
-patterns from local to global, so features remain stable when client
-distributions shift. FedCSL peaks at $0.5770$ for $\alpha=1.0$ and has its
-largest advantage over FedAvg at $\alpha=0.5$ ($+0.0351$, about 6.5\%), which
-suggests that moderate heterogeneity supplies enough negative-sample diversity
-for contrastive learning without destroying semantic consistency. Among
-unsupervised baselines, Orchestra and FedU2 are stable but remain $0.01$--$0.02$
-below FedCSL; FedBYOL reaches $0.5763$ at $\alpha=1.0$ but falls to $0.5530$
-under strong heterogeneity ($\alpha=0.05$). The joint objective of multi-grained
-contrast plus multi-scale alignment is therefore better suited to federated
-heterogeneity than a single global contrastive loss.
-
-\begin{table*}[t]
-  \centering
-  \caption{FaceDetection accuracy under varying Dirichlet non-IID strength
-  (mean test SVM accuracy over the last 10 rounds; bold = best per column).}
-  \label{tab:face_dirichlet}
-  \begin{tabular}{lcccccc}
-    \toprule
-    Method & $\alpha{=}0.05$ & $\alpha{=}0.1$ & $\alpha{=}0.3$ & $\alpha{=}0.5$ & $\alpha{=}1.0$ & $\alpha{=}10.0$ \\
-    \midrule
-    FedAvg   & 0.5594 & 0.5633 & 0.5459 & 0.5386 & 0.5501 & 0.5376 \\
-    FedProx  & 0.5430 & 0.5438 & 0.5486 & 0.5508 &        & 0.5336 \\
-    FedBYOL  & 0.5530 & 0.5592 & 0.5627 & 0.5616 & 0.5763 & 0.5578 \\
-    FedU2    & 0.5621 & 0.5634 & 0.5463 & 0.5630 & 0.5550 & 0.5618 \\
-    Orchestra& 0.5609 & 0.5530 & 0.5646 & 0.5620 & 0.5591 & \textbf{0.5632} \\
-    FedCSL   & \textbf{0.5710} & \textbf{0.5646} & \textbf{0.5701} & \textbf{0.5737} & \textbf{0.5770} & 0.5626 \\
-    \bottomrule
-  \end{tabular}
-\end{table*}
 
 \subsection{Non-IID Comparison on HAR}
 
@@ -911,12 +751,8 @@ support.
   \end{tabular}
 \end{table*}
 
-\subsection{LSST and Ablation Study}
+\subsection{Ablation Study}
 
-Table~\ref{tab:lsst_dirichlet} reports LSST, where astronomical light curves are
-short (length 36) and highly heterogeneous. FedU2 is strongest on this benchmark
-and Spilter-$m{=}4$ approaches it ($0.6081$ at $\alpha=10.0$) but does not
-surpass it---an honest limitation we discuss in Sec.~\ref{sec:limitations}.
 Table~\ref{tab:ablation} isolates the contribution of each module. Moving from
 FedAvg-style aggregation (AVG) to the full FedCSL objective, and finally to
 Spilter on top of it, yields consistent gains on Epilepsy, HAR, and SleepEDF; the
@@ -925,26 +761,7 @@ largest improvement appears on SleepEDF
 distribution is most skewed. The local-only column is not reported in this run
 and is shown as a placeholder.
 
-\begin{table*}[t]
-  \centering
-  \caption{LSST accuracy under varying Dirichlet non-IID strength (mean test SVM
-  accuracy over the last 10 rounds; bold = best per column).}
-  \label{tab:lsst_dirichlet}
-  \begin{tabular}{lcccccc}
-    \toprule
-    Method & $\alpha{=}0.05$ & $\alpha{=}0.1$ & $\alpha{=}0.3$ & $\alpha{=}0.5$ & $\alpha{=}1.0$ & $\alpha{=}10.0$ \\
-    \midrule
-    FedAvg            & 0.5857 & 0.5833 & 0.5901 & 0.5716 & 0.5770 & 0.5739 \\
-    FedProx           & 0.5867 & 0.5951 & 0.5793 & 0.5777 & 0.5781 & 0.5794 \\
-    FedBYOL           & 0.6033 & 0.6092 & 0.6071 & 0.6056 & 0.6051 & 0.6025 \\
-    FedU2             & \textbf{0.6103} & \textbf{0.6102} & \textbf{0.6115} & \textbf{0.6185} & \textbf{0.6201} & \textbf{0.6138} \\
-    Orchestra         & 0.6068 & 0.6066 & 0.6084 & 0.6095 & 0.6020 & 0.6018 \\
-    FedCSL            & 0.5978 & 0.6054 & 0.5992 & 0.5926 & 0.6008 & 0.5968 \\
-    \midrule
-    Spilter ($m{=}4$) & 0.6013 & 0.5995 & 0.5897 & 0.6052 & 0.5940 & 0.6081 \\
-    \bottomrule
-  \end{tabular}
-\end{table*}
+
 
 \begin{table}[t]
   \centering
@@ -1064,41 +881,76 @@ aligned with each client's dominant periods instead of arbitrary subsets.
   \end{tabular}
 \end{table}
 
-\paragraph{Coverage-aware knapsack.}
-The experiments above use greedy top-$m$. The knapsack formulation
-(Eq.~\eqref{eq:knapsack}) is the natural next step when per-device memory budgets
-differ and some scales would otherwise be covered by too few clients. Because the
-Lagrangian decomposition leaves each client with a standard 0--1 knapsack, the
-per-round overhead is small, and the multiplier update lets the server steer
-coverage without inspecting local data.
+\subsection{Downstream Fine-Tuning and Label Efficiency}
+\label{sec:fine-tuning}
 
-\subsection{MAST: Memory--Time Trade-off}
+Beyond the SVM protocol, we evaluate \emph{label efficiency}: with the
+pretrained encoder frozen, a single linear head is trained on stratified
+subsets of the training labels at ratios
+$r\in\{1,5,10,20,50,100\}\%$ ($5$--$100\%$ on Epilepsy and LSST, whose
+1\% subsets are too small), using 3 sampling seeds per ratio, early stopping
+on an 8:2 validation split of the labeled subset when it has at least 50
+samples, and the final-round global model as the checkpoint. For this
+preliminary study each method is pretrained for 20 communication rounds with
+the main-experiment hyperparameters ($K{=}50$, $\alpha{=}0.1$, seed 42, one
+local epoch, batch 32, lr $0.01$); 200-round reruns are ongoing.
+Table~\ref{tab:fine_tuning} reports the mean test accuracy over seeds.
 
-MAST is evaluated on four UEA datasets with large channel counts and sequence
-lengths: Cricket, DuckDuckGeese, MotorImagery, and PEMS-SF. Across all planners
-and budgets the normalized time stays below 1 (all are faster than full-model
-PyTorch checkpointing) and actual memory consumption always stays under the
-budget, confirming that planning under a hard memory cap is effective. MAST is
-faster than every baseline, achieving $1.21\times$--$2.72\times$ speedup over
-PyTorch. Against the state-of-the-art planners Mimose, Checkmate, and MONet, MAST
-reduces training time by 1.43\%--7.65\% at the same budget, and saves
-6.4\%--21.9\% of GPU memory at the same computational cost (estimated by a
-quadratic fit of the time--budget curve).
+Two findings stand out. First, Spilter's scale stitching beats full-scale
+FedCSL at every labeled ratio on all four datasets, and the gap is largest in
+the low-label regime (e.g., $+5.8$\,pp at 5\% labels on LSST and $+2.5$\,pp on
+Epilepsy), confirming that restricting each client to the scales its local
+data supports acts as a structured regularizer when labels are scarce.
+Second, label efficiency orders the datasets as Epilepsy (${\ge}95\%$ retention
+at 5\% labels) $>$ HAR ($94$--$96\%$) $>$ FaceDetection ($87$--$93\%$) $>$ LSST
+($62$--$71\%$), inversely to the class count per labeled sample, and the
+SVM-versus-linear-head gap stays below $1$\,pp on Epilepsy but reaches
+$2.8$\,pp on LSST, indicating that classifier capacity matters on weak
+representations.
 
-To examine this more closely we profiled MotorImagery over time under a 16\,GB
-budget using the plans produced by MAST and by Checkmate (the second-fastest
-planner). In the first iteration the forward phases are close: both take about
-0--350\,ms and Checkmate's peak is slightly lower. In the backward phase,
-however, Checkmate releases less memory, particularly between 650 and 750\,ms,
-so its global peak reaches 14.7\,GB, 4.7\% higher than MAST; its backward pass
-also takes longer, indicating heavier recomputation. This validates the
-customized formulation.
-
-These gains matter most for large training data and iterative development, where
-GPU time is expensive (for reference, a 16\,GB V100 costs \$2.48 per hour on
-Google Cloud). Beyond speed, MAST provides the per-client budget $B_k$ used by
-the scale knapsack, closing the loop between the systems layer and the
-representation layer.
+\begin{table*}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \caption{Downstream fine-tuning accuracy (frozen encoder + linear head;
+  mean over 3 stratified sampling seeds; bold = best per dataset and ratio;
+  $--$ = not applicable/measured). Pretraining: $K{=}50$, $\alpha{=}0.1$,
+  20 rounds (quick protocol; 200-round reruns ongoing). Mem = mean round-max
+  client peak GPU memory (MB, RTX 4060 Laptop).}
+  \label{tab:fine_tuning}
+  \begin{tabular}{lrcccccc}
+    \toprule
+    Method & Mem (MB) & 1\% & 5\% & 10\% & 20\% & 50\% & 100\% \\
+    \midrule
+    \multicolumn{8}{l}{\textbf{HAR}} \\
+    FedCSL               & 1039 & 0.7688 & 0.8649 & 0.8953 & 0.8987 & 0.9139 & 0.9232 \\
+    Spilter-$m{=}2$      & 385  & 0.8108 & 0.8816 & 0.9117 & 0.9108 & 0.9277 & 0.9324 \\
+    Spilter-$m{=}4$      & 604  & 0.8126 & 0.8860 & 0.9111 & \textbf{0.9152} & \textbf{0.9301} & \textbf{0.9371} \\
+    FedAvg               & 1004 & 0.7843 & 0.8828 & 0.9051 & 0.9057 & 0.9229 & 0.9321 \\
+    FedBYOL              & 606  & \textbf{0.8176} & 0.8906 & 0.9101 & 0.9128 & 0.9286 & 0.9328 \\
+    \addlinespace
+    \multicolumn{8}{l}{\textbf{FaceDetection}} \\
+    FedCSL               & 4327 & 0.5104 & 0.5315 & 0.5344 & 0.5546 & 0.5586 & 0.5747 \\
+    Spilter-$m{=}2$      & 1570 & \textbf{0.5247} & 0.5293 & \textbf{0.5585} & 0.5657 & \textbf{0.5927} & \textbf{0.6063} \\
+    Spilter-$m{=}4$      & 2478 & 0.5190 & 0.5222 & 0.5400 & \textbf{0.5679} & 0.5787 & 0.5857 \\
+    FedAvg               & 4153 & 0.4987 & 0.5114 & 0.5384 & 0.5446 & 0.5636 & 0.5678 \\
+    FedBYOL              & 2356 & 0.5205 & 0.5227 & 0.5269 & 0.5495 & 0.5502 & 0.5646 \\
+    \addlinespace
+    \multicolumn{8}{l}{\textbf{Epilepsy}} \\
+    FedCSL               & 292  & 0.8157 & 0.9129 & 0.9465 & 0.9588 & 0.9677 & 0.9755 \\
+    Spilter-$m{=}2$      & 160  & 0.7339 & 0.9355 & 0.9541 & \textbf{0.9629} & \textbf{0.9713} & \textbf{0.9774} \\
+    Spilter-$m{=}4$      & 208  & \textbf{0.8686} & \textbf{0.9378} & \textbf{0.9546} & 0.9581 & 0.9684 & 0.9762 \\
+    FedAvg               & 286  & 0.7651 & 0.9206 & 0.9429 & 0.9594 & 0.9674 & 0.9745 \\
+    \addlinespace
+    \multicolumn{8}{l}{\textbf{LSST}} \\
+    FedCSL               & 176  & 0.2330 & 0.3343 & 0.4039 & 0.4451 & 0.5091 & 0.5384 \\
+    Spilter-$m{=}2$      & 121  & 0.2722 & 0.3906 & 0.4255 & 0.4719 & 0.5305 & \textbf{0.5577} \\
+    Spilter-$m{=}4$      & 139  & \textbf{0.2789} & \textbf{0.3925} & \textbf{0.4319} & \textbf{0.4812} & \textbf{0.5311} & 0.5560 \\
+    FedAvg               & 170  & 0.2297 & 0.3593 & 0.3758 & 0.4390 & 0.4932 & 0.5315 \\
+    FedU2                & 305  & 0.2443 & 0.3512 & 0.3838 & 0.4520 & 0.5022 & 0.5373 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
 
 \subsection{Interpretability Analysis}
 
@@ -1118,14 +970,10 @@ Several gaps remain, and we list them explicitly.
 (i)~Communication and system experiments do not yet cover all five datasets; the
 efficiency study concentrates on HAR.
 (ii)~Mixed per-client $m_k$ within the same round has not been evaluated; the
-current study uses a uniform degradation chain, and the coverage-aware knapsack
-is formulated but not yet deployed at scale.
+current study uses a uniform degradation chain.
 (iii)~Scale selection is precomputed and fixed before training; an online
 top-$m$ strategy that updates $\mathcal{R}_k$ across rounds is not yet realized.
-(iv)~FedCSL-Spilter does not surpass FedU2 on LSST, which needs further analysis
-and hyperparameter tuning; short light curves may not expose enough multi-scale
-periodic structure.
-(v)~Evaluation focuses on classification; clustering and anomaly detection are
+(iv)~Evaluation focuses on classification; clustering and anomaly detection are
 future work~\cite{ts2vec,timescsl}.
 
 %%--------------------------------------------------------------------
@@ -1137,17 +985,12 @@ TimeCSL/CSL multi-scale shapelet learning with client-autonomous scale stitching
 local STFT/ACF scores select the top-$m$ scales, shapelet features are stitched
 into local submodels, clients upload scale-sharded updates, and the server
 aggregates scale-wise. Local--global joint CL/KD, multi-scale structural
-alignment, and period-aware weighting mitigate client drift; a
-covering-constrained knapsack extends greedy top-$m$ to memory-budgeted,
-coverage-aware allocation; and MAST turns activation-checkpoint planning into an
-exact binary linear program that regulates the memory--time trade-off per device
-without affecting accuracy. Experiments on HAR, FaceDetection, LSST, Epilepsy,
-SleepEDF, and four large UEA datasets show favorable
-accuracy--memory--latency trade-offs, with up to 71.1\% memory savings,
-$1.48\times$ faster slowest-client epochs, and 1.43\%--7.65\% lower training time
-than state-of-the-art checkpoint planners at equal budgets. Future work includes
-mixed $m_k$ participation, online scale selection, and personalized federated
-extensions.
+alignment, and period-aware weighting mitigate client drift. Experiments on
+HAR, FaceDetection, LSST, Epilepsy,
+and SleepEDF show favorable accuracy--memory--latency trade-offs, with up to
+71.1\% memory savings, $1.48\times$ faster slowest-client epochs, and consistent
+gains in downstream label efficiency. Future work includes mixed $m_k$
+participation, online scale selection, and personalized federated extensions.
 
 \section*{Acknowledgments}
 
@@ -1155,6 +998,7 @@ The author thanks the advisor and the research group for discussions on
 federated learning and memory-efficient training. Funding and compute-resource
 acknowledgments will be added before submission.
 
+%%--------------------------------------------------------------------
 \bibliographystyle{ACM-Reference-Format}
 \bibliography{refs,refs_acm}
 

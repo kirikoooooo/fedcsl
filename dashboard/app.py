@@ -453,7 +453,7 @@ def tail_result_log(rel_path: str, tail: int = 800) -> str:
         except OSError:
             f.seek(0)
             data = f.read()
-    text = data.decode("utf-8", errors="replace")
+    text = _smart_decode(data)
     return "\n".join(text.splitlines()[-tail:])
 
 
@@ -586,6 +586,10 @@ def launch_script(req: LaunchRequest) -> Dict[str, Any]:
     # 脚本内部默认 PY_BIN=python3（Linux 习惯）；Windows 上显式指向当前解释器
     env.setdefault("PY_BIN", sys.executable)
     env.setdefault("SCHED_PY_BIN", sys.executable)
+    # 关键：Windows 上子进程 stdout 被重定向时默认按 GBK(cp936) 编码，日志里中文/± 会乱码；
+    # 强制 UTF-8 让捕获到的日志可被 UTF-8 正确解码
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     for k, v in req.env.items():
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
             raise HTTPException(400, f"invalid env var name: {k}")
@@ -696,6 +700,24 @@ def stop_all_runs() -> Dict[str, Any]:
     return {"stopped": stopped, "failed": failed, "total_running": len(running)}
 
 
+def _smart_decode(data: bytes) -> str:
+    """逐行智能解码：优先 UTF-8；含替换字符（�）的行回退 GBK。
+
+    背景：旧版训练子进程在 Windows 上 stdout 按 GBK(cp936) 编码写入日志，
+    中文/± 等字符在 UTF-8 解码时变成 �。逐行判断可兼容「大部分 ASCII + 少量
+    GBK 符号」的混合文件（新运行已强制 PYTHONIOENCODING=utf-8，纯 UTF-8）。
+    """
+    out: List[str] = []
+    for raw in data.split(b"\n"):
+        text = raw.decode("utf-8", errors="replace")
+        if text.count("�") > 0:
+            alt = raw.decode("gbk", errors="replace")
+            if alt.count("�") < text.count("�"):
+                text = alt
+        out.append(text)
+    return "\n".join(out)
+
+
 def tail_log(run_id: str, tail: int = 500) -> str:
     runs = _load_runs()
     target = next((r for r in runs if r["id"] == run_id), None)
@@ -718,7 +740,7 @@ def tail_log(run_id: str, tail: int = 500) -> str:
         except OSError:
             f.seek(0)
             data = f.read()
-    text = data.decode("utf-8", errors="replace")
+    text = _smart_decode(data)
     lines = text.splitlines()
     return "\n".join(lines[-tail:])
 
@@ -1004,6 +1026,160 @@ def api_scale_memory_result(dataset: str = "HAR") -> Dict[str, Any]:
         raise HTTPException(500, f"invalid json: {e}")
 
 
+# ---- 推理演示（inference playground）----------------------------------------
+# 全部计算在 CPU 上完成（dashboard/inference.py），不会抢占训练用的 GPU 显存。
+
+
+def _import_inference():
+    try:
+        from dashboard import inference
+    except ImportError:  # 以 `app:app` 方式启动时 dashboard 不在包路径里
+        sys.path.insert(0, str(DASHBOARD_DIR))
+        import inference
+    return inference
+
+
+class InferRequest(BaseModel):
+    dataset: str = Field(..., description="数据集名，如 HAR / Epilepsy / LSST / FaceDetection")
+    checkpoint: str = Field(..., description="checkpoint 相对项目根路径")
+    index: int = Field(0, description="训练集样本下标")
+
+
+@app.get("/api/inference/datasets")
+def api_inference_datasets() -> Dict[str, Any]:
+    try:
+        inference = _import_inference()
+    except Exception as e:  # torch 不可用等
+        return {"error": f"inference module unavailable: {e}", "datasets": []}
+    return {"datasets": inference.list_datasets()}
+
+
+@app.get("/api/inference/sample")
+def api_inference_sample(dataset: str, index: int = 0) -> Dict[str, Any]:
+    inference = _import_inference()
+    try:
+        return inference.load_sample(dataset, index)
+    except (KeyError, IndexError, FileNotFoundError) as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/inference/predict")
+def api_inference_predict(body: InferRequest) -> Dict[str, Any]:
+    inference = _import_inference()
+    try:
+        return inference.predict(body.dataset, body.checkpoint, body.index)
+    except (KeyError, IndexError, FileNotFoundError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # checkpoint 与模型不兼容等
+        raise HTTPException(500, f"inference failed: {e}")
+
+
+@app.get("/api/inference/shapelets")
+def api_inference_shapelets(dataset: str, checkpoint: str, scale: int, limit: int = 12) -> Dict[str, Any]:
+    inference = _import_inference()
+    try:
+        return inference.get_shapelets(dataset, checkpoint, scale, limit=limit)
+    except (KeyError, IndexError, FileNotFoundError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"shapelet load failed: {e}")
+
+
+# ---- 训练页（真实分区 + 预训练/微调启动） ------------------------------------
+class PartitionRequest(BaseModel):
+    dataset: str = "HAR"
+    k: int = 10
+    alpha: float = 0.1
+    m: int = 2
+
+
+class TrainLaunchRequest(BaseModel):
+    dataset: str = "HAR"
+    k: int = 10
+    alpha: float = 0.1
+    algo: str = "spilter"  # spilter | fedcsl
+    topm: int = 2
+    rounds: int = 20
+
+
+class FinetuneRequest(BaseModel):
+    dataset: str = "HAR"
+    k: int = 10
+    alpha: float = 0.1
+    checkpoint: str = Field(..., description="预训练产物 checkpoint 相对路径")
+
+
+def _import_training():
+    try:
+        from dashboard import training
+    except ImportError:  # 以 `app:app` 方式启动时 dashboard 不在包路径里
+        sys.path.insert(0, str(DASHBOARD_DIR))
+        import training
+    return training
+
+
+@app.post("/api/training/partition")
+def api_training_partition(body: PartitionRequest) -> Dict[str, Any]:
+    try:
+        training = _import_training()
+    except Exception as e:
+        raise HTTPException(500, f"training module unavailable: {e}")
+    try:
+        return training.compute_partition(body.dataset, body.k, body.alpha, body.m)
+    except (KeyError, IndexError, FileNotFoundError, ValueError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/training/client-sample")
+def api_training_client_sample(dataset: str, k: int, alpha: float, cid: int, idx: int) -> Dict[str, Any]:
+    training = _import_training()
+    try:
+        return training.client_sample(dataset, k, alpha, cid, idx)
+    except (KeyError, IndexError, FileNotFoundError, ValueError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/training/pretrain")
+def api_training_pretrain(body: TrainLaunchRequest) -> Dict[str, Any]:
+    """启动真实预训练（FedCSL_All.py 子进程），复用 runs 体系做日志轮询。"""
+    import time as _time
+    ds = body.dataset
+    k = max(2, min(int(body.k), 100))
+    alpha = float(body.alpha)
+    rounds = max(1, min(int(body.rounds), 200))
+    cfg = "config/configSpilter.yml" if body.algo == "spilter" else "config/configACF.yml"
+    args = [
+        "-dataset", ds, "--config", cfg, "--num-client", str(k),
+        "--num-rounds", str(rounds), "--dirichlet-alpha", str(alpha),
+        "--seed", "42", "--server-gpu", "0", "--client-workers", "4",
+        "--eval-every-n-rounds", "10000",
+        "--description", f"demo_pretrain_{body.algo}_{ds}_{int(_time.time()) % 100000}",
+    ]
+    if body.algo == "spilter":
+        args += ["--spilter-top-m", str(max(1, min(int(body.topm), 8)))]
+    return launch_script(LaunchRequest(script="FedCSL_All.py", args=args))
+
+
+@app.post("/api/training/finetune")
+def api_training_finetune(body: FinetuneRequest) -> Dict[str, Any]:
+    """对预训练 checkpoint 跑协议 A 微调（load-state + num-rounds 0）。"""
+    import time as _time
+    ds = body.dataset
+    k = max(2, min(int(body.k), 100))
+    alpha = float(body.alpha)
+    ckpt = body.checkpoint.strip().replace("\\", "/")
+    args = [
+        "-dataset", ds, "--config", "config/configACF.yml",
+        "--num-client", str(k), "--dirichlet-alpha", str(alpha), "--seed", "42",
+        "--server-gpu", "0", "--client-workers", "4",
+        "--load-state", ckpt, "--num-rounds", "0",
+        "--ft-ratios", "0.05,0.1,0.2,0.5,1.0", "--ft-seeds", "3",
+        "--ft-val-split", "0.2", "--ft-min-samples", "50",
+        "--description", f"demo_ft_{ds}_{int(_time.time()) % 100000}",
+    ]
+    return launch_script(LaunchRequest(script="FedCSL_All.py", args=args))
+
+
 # 静态前端
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -1014,7 +1190,23 @@ def index() -> FileResponse:
     idx = STATIC_DIR / "index.html"
     if not idx.exists():
         raise HTTPException(404, "index.html missing")
-    return FileResponse(str(idx))
+    # 前端迭代频繁，禁止浏览器缓存旧版页面（否则下拉框等新逻辑不生效）
+    return FileResponse(
+        str(idx),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
+
+
+@app.get("/legacy")
+def legacy_index() -> FileResponse:
+    """旧版训练控制台前端（备份于 index.legacy.html，2026-11-24 隔离）。"""
+    idx = STATIC_DIR / "index.legacy.html"
+    if not idx.exists():
+        raise HTTPException(404, "index.legacy.html missing")
+    return FileResponse(
+        str(idx),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
 
 
 # ---------------------------------------------------------------------------

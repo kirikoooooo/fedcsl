@@ -1,1399 +1,1078 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>FedCSL Dashboard</title>
-  <style>
-    :root {
-      --bg: #0f1419;
-      --panel: #161b22;
-      --panel-2: #1c232b;
-      --border: #2a313a;
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --accent: #58a6ff;
-      --accent-strong: #2f81f7;
-      --ok: #3fb950;
-      --warn: #d29922;
-      --danger: #f85149;
-      --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
-    }
-    * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, system-ui, "Segoe UI", sans-serif; height: 100%; }
-    a { color: var(--accent); text-decoration: none; }
-    header {
-      display: flex; align-items: center; padding: 10px 18px; gap: 14px;
-      background: var(--panel); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10;
-    }
-    header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.5px; }
-    header .project { font-family: var(--mono); color: var(--muted); font-size: 12px; }
-    header .spacer { flex: 1; }
-    #stop-all-btn { padding: 8px 18px; font-weight: 600; font-size: 13px; border-radius: 6px; cursor: pointer; transition: opacity 0.2s; }
-    #stop-all-btn.show { display: inline-flex !important; align-items: center; gap: 6px; }
-    #stop-all-btn .count { background: rgba(255,255,255,0.25); padding: 2px 8px; border-radius: 10px; font-size: 12px; min-width: 24px; text-align: center; }
-    nav button {
-      background: transparent; color: var(--muted); border: 1px solid transparent; padding: 6px 12px;
-      border-radius: 6px; cursor: pointer; font-size: 13px;
-    }
-    nav button.active { color: var(--text); background: var(--panel-2); border-color: var(--border); }
-    nav button:hover:not(.active) { color: var(--text); }
-
-    main { padding: 18px; max-width: 1400px; margin: 0 auto; }
-    .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
-    .panel h2 { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px; }
-
-    /* GPU grid */
-    .gpu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
-    .gpu-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 12px; }
-    .gpu-card.excluded { opacity: 0.55; }
-    .gpu-card h3 { margin: 0 0 6px; font-size: 13px; display: flex; align-items: center; gap: 8px; }
-    .gpu-card .name { color: var(--muted); font-weight: normal; font-size: 12px; }
-    .gpu-card .badge { font-size: 10px; padding: 2px 6px; border-radius: 4px; background: var(--danger); color: #fff; }
-    .bar { height: 6px; background: #2a313a; border-radius: 3px; overflow: hidden; margin: 4px 0 6px; }
-    .bar > span { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }
-    .bar.mem > span { background: var(--warn); }
-    .metric { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
-    .procs { margin-top: 8px; border-top: 1px dashed var(--border); padding-top: 6px; font-family: var(--mono); font-size: 11px; color: var(--muted); max-height: 80px; overflow-y: auto; }
-    .procs .p { display: flex; justify-content: space-between; gap: 6px; padding: 2px 0; }
-    .procs .p .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px; color: var(--text); }
-
-    /* Scripts */
-    table { width: 100%; border-collapse: collapse; }
-    th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); font-size: 13px; vertical-align: top; }
-    th { color: var(--muted); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: 0.6px; }
-    tbody tr:hover { background: var(--panel-2); }
-    .kind-badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 10px; font-family: var(--mono); }
-    .kind-shell { background: #3d2d00; color: #ffdf5d; }
-    .kind-python { background: #1c3d1e; color: #7ee787; }
-    .desc { font-family: var(--mono); color: var(--muted); font-size: 11px; white-space: pre-wrap; max-width: 560px; }
-    .desc.empty { font-style: italic; color: #555; }
-    .baseline-grid { display: grid; grid-template-columns: minmax(320px, 1.2fr) minmax(280px, 0.8fr); gap: 14px; align-items: start; }
-    .tag-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
-    .tag-check {
-      display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; border: 1px solid var(--border);
-      border-radius: 999px; background: var(--panel-2); cursor: pointer; font-size: 12px; user-select: none;
-    }
-    .tag-check input { margin: 0; }
-    .tag-check:has(input:checked) { border-color: var(--accent-strong); color: var(--text); box-shadow: inset 0 0 0 1px rgba(47,129,247,.25); }
-    .form-row { display: grid; grid-template-columns: 130px 1fr; gap: 10px; align-items: center; margin: 8px 0; }
-    .form-row label { color: var(--muted); font-size: 12px; }
-    .control, input.control, select.control {
-      width: 100%; background: #0b0f14; color: var(--text); border: 1px solid var(--border);
-      border-radius: 5px; padding: 7px 9px; font-size: 12.5px; outline: none;
-    }
-    .hint-card { background: #0b0f14; border: 1px solid var(--border); border-radius: 6px; padding: 10px; color: var(--muted); font-size: 12px; }
-
-    button.btn { background: var(--accent-strong); color: #fff; border: none; padding: 6px 12px; border-radius: 5px; cursor: pointer; font-size: 12px; }
-    button.btn:hover { background: var(--accent); }
-    button.btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }
-    button.btn.danger { background: var(--danger); }
-    button.btn.danger:hover { background: #d73a49; }
-    button.btn:disabled { opacity: 0.5; cursor: not-allowed; }
-
-    /* Configs */
-    .cfg-layout { display: grid; grid-template-columns: 240px 1fr; gap: 12px; }
-    .cfg-list { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px; max-height: 600px; overflow-y: auto; }
-    .cfg-list .item { padding: 6px 10px; border-radius: 4px; cursor: pointer; font-family: var(--mono); font-size: 12px; }
-    .cfg-list .item:hover { background: var(--panel); }
-    .cfg-list .item.active { background: var(--accent-strong); color: #fff; }
-    .cfg-editor { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; display: flex; flex-direction: column; }
-    .cfg-editor .toolbar { padding: 8px 10px; border-bottom: 1px solid var(--border); display: flex; gap: 8px; align-items: center; }
-    .cfg-editor .toolbar .name { font-family: var(--mono); font-size: 13px; flex: 1; }
-    .cfg-editor textarea { width: 100%; min-height: 500px; background: #0b0f14; color: var(--text); border: none; padding: 12px; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; resize: vertical; outline: none; }
-
-    /* Runs */
-    .runs-layout { display: grid; grid-template-columns: minmax(420px, 1fr) 1fr; gap: 12px; }
-    .run-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); cursor: pointer; font-size: 12.5px; }
-    .run-row:hover { background: var(--panel-2); }
-    .run-row.active { background: var(--panel-2); border-left: 3px solid var(--accent-strong); padding-left: 7px; }
-    .status { font-size: 10px; padding: 2px 6px; border-radius: 3px; font-family: var(--mono); text-transform: uppercase; }
-    .status.running { background: var(--ok); color: #fff; }
-    .status.exited { background: #484f58; color: #fff; }
-    .status.killed { background: var(--danger); color: #fff; }
-    .run-row .meta { flex: 1; display: flex; flex-direction: column; gap: 2px; }
-    .run-row .meta .script { font-family: var(--mono); color: var(--text); }
-    .run-row .meta .time { color: var(--muted); font-size: 11px; }
-
-    .log-pane { background: #0b0f14; border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-family: var(--mono); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; max-height: 640px; overflow-y: auto; color: #cdd9e5; }
-    .log-pane.empty { color: var(--muted); font-style: italic; }
-
-    /* Modal */
-    .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.55); display: flex; align-items: center; justify-content: center; z-index: 100; }
-    .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; width: 560px; max-width: calc(100vw - 32px); }
-    .modal h3 { margin: 0 0 10px; font-size: 14px; }
-    .modal label { display: block; color: var(--muted); font-size: 12px; margin: 10px 0 4px; }
-    .modal input[type=text], .modal input[type=number], .modal textarea, .modal select {
-      width: 100%; background: #0b0f14; color: var(--text); border: 1px solid var(--border);
-      border-radius: 5px; padding: 8px 10px; font-family: var(--mono); font-size: 12.5px; outline: none;
-    }
-    .modal textarea { min-height: 100px; resize: vertical; }
-    .modal .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
-    .modal pre { background: #0b0f14; border: 1px solid var(--border); border-radius: 5px; padding: 8px 10px; max-height: 140px; overflow-y: auto; font-size: 11px; color: var(--muted); }
-
-    @media (max-width: 900px) {
-      .baseline-grid, .runs-layout, .cfg-layout { grid-template-columns: 1fr; }
-      .form-row { grid-template-columns: 1fr; }
-    }
-
-    .muted { color: var(--muted); }
-    .toast { position: fixed; bottom: 20px; right: 20px; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 10px 14px; font-size: 13px; z-index: 200; }
-    .toast.err { border-color: var(--danger); color: var(--danger); }
-    .toast.ok { border-color: var(--ok); color: var(--ok); }
-
-    .inline { display: inline-flex; align-items: center; gap: 6px; }
-    code { font-family: var(--mono); font-size: 12px; background: var(--panel-2); padding: 1px 5px; border-radius: 3px; }
-    .tag { font-family: var(--mono); font-size: 10.5px; padding: 1px 5px; border-radius: 3px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
-    .tag.dataset-other { border-color: var(--warn); color: #ffd98a; background: rgba(210,153,34,.12); }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FedCSL-Spilter 演示系统</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2128; --border: #2a313a;
+    --text: #e6edf3; --muted: #8b949e;
+    --gold: #e3b341; --blue: #58a6ff; --green: #3fb950; --red: #f85149;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; }
+  .layout { display: flex; min-height: 100vh; }
+  aside { width: 210px; flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--border);
+    position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; }
+  aside .logo { padding: 18px 16px; font-size: 16px; font-weight: 700; border-bottom: 1px solid var(--border); }
+  aside .logo b { color: var(--gold); }
+  aside nav { flex: 1; padding: 10px 8px; }
+  aside nav a { display: flex; align-items: center; gap: 10px; padding: 11px 12px; margin-bottom: 4px;
+    color: var(--muted); text-decoration: none; border-radius: 8px; font-size: 14px; cursor: pointer; }
+  aside nav a:hover { background: var(--panel2); color: var(--text); }
+  aside nav a.on { background: rgba(227,179,65,.12); color: var(--gold); }
+  aside nav a .ico { width: 20px; text-align: center; }
+  aside .foot { padding: 12px 16px; border-top: 1px solid var(--border); font-size: 12px; }
+  aside .foot a { color: var(--muted); text-decoration: none; }
+  aside .foot a:hover { color: var(--blue); }
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar { height: 54px; display: flex; align-items: center; gap: 14px; padding: 0 22px;
+    border-bottom: 1px solid var(--border); background: rgba(13,17,23,.92);
+    position: sticky; top: 0; z-index: 20; }
+  .topbar h1 { font-size: 18px; margin: 0; }
+  .topbar .desc { color: var(--muted); font-size: 13px; }
+  .topbar .spacer { flex: 1; }
+  .spacer { flex: 1; }
+  .topbar a { color: var(--muted); font-size: 12px; text-decoration: none; }
+  .topbar a:hover { color: var(--blue); }
+  .content { padding: 22px; }
+  .page { display: none; animation: fadeIn .25s ease; }
+  .page.active { display: block; }
+  @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+  .sub { color: var(--muted); font-size: 14px; margin: 0 0 18px; max-width: 960px; line-height: 1.7; }
+  .grid2 { display: grid; grid-template-columns: minmax(0,1.6fr) minmax(0,1fr); gap: 18px; }
+  .btn { background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 8px; padding: 9px 18px; font-size: 14px; cursor: pointer; }
+  .btn:hover { border-color: var(--blue); }
+  .btn.primary { background: var(--blue); border-color: var(--blue); color: #04121f; font-weight: 700; }
+  .btn.gold { background: var(--gold); border-color: var(--gold); color: #1a1400; font-weight: 700; }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  select.ctl, input.ctl { background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; padding: 7px 10px; font-size: 14px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .toolbar { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
+  .toolbar label { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  .step { display: flex; gap: 8px; align-items: center; margin: 0 0 16px; flex-wrap: wrap; }
+  .step .s { padding: 6px 14px; border-radius: 20px; font-size: 13px; border: 1px solid var(--border);
+    background: var(--panel); color: var(--muted); }
+  .step .s.now { border-color: var(--gold); color: var(--gold); }
+  .step .s.done { border-color: var(--green); color: var(--green); }
+  .stats { display: flex; gap: 14px; flex-wrap: wrap; margin: 18px 0; }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 22px; text-align: center; min-width: 120px; }
+  .stat .n { font-size: 24px; font-weight: 700; color: var(--gold); }
+  .stat .t { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; margin-top: 20px; }
+  .quick .q { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px; cursor: pointer; }
+  .quick .q:hover { border-color: var(--gold); }
+  .quick .q .t { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+  .quick .q .d { font-size: 12px; color: var(--muted); line-height: 1.6; }
+  /* GPU */
+  .gpu-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  .meter { height: 10px; background: #0b0f14; border-radius: 5px; overflow: hidden; margin: 4px 0 10px; }
+  .meter i { display: block; height: 100%; background: var(--blue); }
+  .proc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .proc-table th, .proc-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  .proc-table th { color: var(--muted); font-weight: 400; }
+  /* 训练页 */
+  .client-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .client-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px; cursor: pointer; }
+  .client-card:hover { border-color: var(--blue); }
+  .client-card.sel { border-color: var(--gold); }
+  .client-card .cid { font-size: 13px; font-weight: 600; }
+  .client-card .n { font-size: 11px; color: var(--muted); margin: 2px 0 6px; }
+  .mini-dist { display: flex; height: 6px; border-radius: 3px; overflow: hidden; margin-bottom: 6px; }
+  .mini-dist i { display: block; height: 100%; }
+  .scale-blocks { display: flex; gap: 2px; }
+  .scale-blocks i { width: 9px; height: 12px; border-radius: 2px; background: #30363d; border: 1px solid #484f58; }
+  .scale-blocks i.on { background: var(--gold); border-color: var(--gold); }
+  .chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; margin: 0 6px 6px 0;
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 14px;
+    font-size: 12px; cursor: pointer; }
+  .chip:hover { border-color: var(--blue); }
+  .chip.sel { border-color: var(--gold); color: var(--gold); }
+  .bar-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .bar-track { flex: 1; height: 14px; background: var(--panel2); border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; width: 0; background: linear-gradient(90deg, var(--blue), var(--gold)); transition: width .7s ease; }
+  .prog { height: 12px; background: #0b0f14; border-radius: 6px; overflow: hidden; margin: 10px 0; }
+  .prog i { display: block; height: 100%; background: var(--blue); transition: width .5s; }
+  .log-pane { background: #0b0f14; border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; font-family: Consolas, monospace; font-size: 12px; color: #b6c2d0;
+    max-height: 200px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
+  .badge { font-size: 26px; font-weight: 700; padding: 16px; border-radius: 10px; text-align: center; margin-bottom: 14px; }
+  .badge.ok { background: rgba(63,185,80,.14); border: 1px solid var(--green); color: var(--green); }
+  .badge.bad { background: rgba(248,81,73,.14); border: 1px solid var(--red); color: var(--red); }
+  .res-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .res-table th, .res-table td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+  .res-table th { color: var(--muted); font-weight: 400; }
+  /* canvas 自适应容器宽度，防止样本曲线等大画布溢出卡片（绘制坐标系仍用内部像素缓冲） */
+  canvas { display: block; max-width: 100%; height: auto; }
+</style>
 </head>
 <body>
-  <header>
-    <h1>FedCSL Dashboard</h1>
-    <span class="project" id="project-root">loading…</span>
-    <span class="spacer"></span>
-    <button id="stop-all-btn" class="btn danger" onclick="stopAllRuns()" style="display:none">
-      ⏹ 一键停止 <span class="count" id="running-count">0</span>
-    </button>
-    <nav>
-      <button data-tab="gpus" class="active">GPU 监控</button>
-      <button data-tab="scripts">脚本</button>
-      <button data-tab="configs">配置</button>
-      <button data-tab="runs">运行</button>
-      <button data-tab="logs">日志浏览</button>
-      <button data-tab="weights">权重</button>
+<div class="layout">
+
+  <aside>
+    <div class="logo">FedCSL-<b>Spilter</b> · 演示系统</div>
+    <nav id="nav">
+      <a class="on" data-page="overview"><span class="ico">🏠</span>概览</a>
+      <a data-page="gpu"><span class="ico">📊</span>GPU 资源与进程</a>
+      <a data-page="train"><span class="ico">🎓</span>训练</a>
+      <a data-page="infer"><span class="ico">🔮</span>推理</a>
     </nav>
-  </header>
+    <div class="foot">
+      <a href="/legacy">ⓘ 旧版训练控制台</a><br>
+      <span class="muted">按 F 全屏 · Esc 退出</span>
+    </div>
+  </aside>
 
-  <main>
-    <!-- GPU Tab -->
-    <section id="tab-gpus" class="tab">
-      <div class="panel">
-        <h2>GPU 状态
-          <span class="muted" style="text-transform:none; font-size:11px; margin-left:8px;" id="gpu-updated"></span>
-          <button class="btn ghost" style="float:right" onclick="refreshGpus()">刷新</button>
-          <label style="float:right; margin-right: 10px; font-size:12px; color:var(--muted); cursor:pointer;">
-            <input type="checkbox" id="gpu-auto" checked /> 自动刷新 (5s)
-          </label>
-        </h2>
-        <div id="gpu-grid" class="gpu-grid"><div class="muted">加载中…</div></div>
-      </div>
-    </section>
+  <div class="main">
+    <div class="topbar">
+      <h1 id="page-title">概览</h1>
+      <span class="desc" id="page-desc"></span>
+      <span class="spacer"></span>
+      <a href="javascript:void(0)" onclick="toggleFullscreen()">⛶ 全屏</a>
+    </div>
+    <div class="content">
 
-    <!-- Scripts Tab -->
-    <section id="tab-scripts" class="tab" style="display:none">
-      <div class="panel">
-        <h2>HAR Baseline 批量训练
-          <span class="muted" style="text-transform:none; font-size:11px; margin-left:8px;">选择算法 tag、GPU、客户端数后后台启动，页面不会跳转</span>
-          <button class="btn ghost" style="float:right" onclick="refreshBaselineGpuOptions()">刷新 GPU</button>
-        </h2>
-        <div class="baseline-grid">
-          <div>
-            <div class="muted">算法 tags</div>
-            <div id="baseline-tags" class="tag-grid"><span class="muted">加载中…</span></div>
-            <div style="margin-top:6px; font-size:12px; color:var(--muted);">实验类型</div>
-            <div class="tag-grid" style="margin-bottom:8px">
-              <label class="tag-check">
-                <input type="checkbox" id="spilter-random-toggle" onchange="updateBaselineSummary()" />
-                <span>Random scales（随机选尺度，非 top-m）</span>
-              </label>
-              <label class="tag-check">
-                <input type="checkbox" id="spilter-knapsack-toggle" onchange="updateBaselineSummary()" />
-                <span>Knapsack Lagrangian（背包+全局覆盖 Lagrange 松弛）</span>
-              </label>
-              <label class="tag-check" style="margin-top:6px">
-                <input type="checkbox" id="spilter-memory-budget-toggle" onchange="updateMemoryBudgetSection(); updateBaselineSummary();" />
-                <span>Spilter-memory-budget（显存预算实验）</span>
-              </label>
-              <label class="tag-check" style="margin-top:6px">
-                <input type="checkbox" id="ft-toggle" onchange="updateFtSection(); updateBaselineSummary();" />
-                <span>下游微调实验（不同标注比例 · 标签效率）</span>
-              </label>
-            </div>
-            <div id="ft-section" style="display:none; margin-bottom:8px; padding:10px; background:var(--card); border:1px solid var(--border); border-radius:6px;">
-              <div style="font-size:12px; color:var(--muted); margin-bottom:6px;">
-                下游微调参数（协议 A：冻结 encoder + 线性头，训练结束后基于最后一轮全局模型执行）
-              </div>
-              <div class="form-row">
-                <label>微调比例</label>
-                <input id="ft-ratios" class="control" type="text" value="0.05,0.1,0.2,0.5,1.0" placeholder="0.05,0.1,0.2,0.5,1.0" oninput="updateBaselineSummary()" />
-              </div>
-              <div class="form-row">
-                <label>采样种子数</label>
-                <input id="ft-seeds" class="control" type="number" min="1" step="1" value="3" oninput="updateBaselineSummary()" style="width:80px" />
-                <span style="font-size:11px; color:var(--muted); margin-left:4px">(每比例重复采样次数，报告 mean±std)</span>
-              </div>
-              <div class="form-row">
-                <label>验证集比例</label>
-                <input id="ft-val-split" class="control" type="number" min="0" max="0.9" step="0.05" value="0.2" oninput="updateBaselineSummary()" style="width:80px" />
-                <span style="font-size:11px; color:var(--muted); margin-left:4px">(标注子集内早停划分)</span>
-              </div>
-              <div class="form-row">
-                <label>验证集最小样本</label>
-                <input id="ft-min-samples" class="control" type="number" min="1" step="1" value="50" oninput="updateBaselineSummary()" style="width:80px" />
-                <span style="font-size:11px; color:var(--muted); margin-left:4px">(子集小于该值时不划验证集)</span>
-              </div>
-            </div>
-            <div class="form-row" style="margin-bottom:6px">
-              <label>TopM（每客户端尺度数）</label>
-              <input id="spilter-top-m" class="control" type="number" min="1" max="8" step="1" value="8" oninput="updateBaselineSummary()" style="width:80px" />
-              <span style="font-size:11px; color:var(--muted); margin-left:4px">(默认8=全部尺度; 设4=仅top-4)</span>
-            </div>
-            <div id="memory-budget-section" style="display:none; margin-bottom:8px; padding:10px; background:var(--card); border:1px solid var(--border); border-radius:6px;">
-              <div style="font-size:12px; color:var(--muted); margin-bottom:6px;">显存预算配置</div>
-              <div class="form-row">
-                <label>显存基础 (MB)</label>
-                <input id="memory-budget-base" class="control" type="number" min="1" step="1" value="200" oninput="updateBaselineSummary()" style="width:120px" />
-              </div>
-              <div style="font-size:12px; color:var(--muted); margin:6px 0 4px;">
-                客户端等级分布（强/中/弱）
-              </div>
-              <div class="form-row" style="display:flex; gap:8px; align-items:center;">
-                <label style="min-width:auto">强:</label>
-                <input id="memory-budget-ratio-strong" class="control" type="number" min="0" max="100" step="1" value="30" oninput="updateBaselineSummary()" style="width:55px" />
-                <span style="font-size:11px">% (×1.0)</span>
-                <label style="min-width:auto; margin-left:8px">中:</label>
-                <input id="memory-budget-ratio-medium" class="control" type="number" min="0" max="100" step="1" value="40" oninput="updateBaselineSummary()" style="width:55px" />
-                <span style="font-size:11px">% (×0.8)</span>
-                <label style="min-width:auto; margin-left:8px">弱:</label>
-                <input id="memory-budget-ratio-weak" class="control" type="number" min="0" max="100" step="1" value="30" oninput="updateBaselineSummary()" style="width:55px" />
-                <span style="font-size:11px">% (×0.6)</span>
-              </div>
-              <div id="memory-budget-summary" style="font-size:12px; color:var(--info); margin-top:6px;"></div>
-            </div>
-            <div class="form-row" style="margin-bottom:6px">
-              <label>Coverage Strength</label>
-              <input id="coverage-strength" class="control" type="number" min="0" max="1" step="0.1" value="0.5" oninput="updateBaselineSummary()" style="width:80px" />
-              <span style="font-size:11px; color:var(--muted)">(0=不均衡, 0.5=平衡, 1=硬约束)</span>
-            </div>
-            <div class="form-row">
-              <label>DIR_ALPHA</label>
-              <select id="baseline-alpha" class="control" onchange="updateBaselineSummary()">
-                <option value="__ALL__">全部 alpha</option>
-                <option value="0.05">0.05</option>
-                <option value="0.1">0.1</option>
-                <option value="0.3">0.3</option>
-                <option value="0.5" selected>0.5</option>
-                <option value="1.0">1.0</option>
-                <option value="10.0">10.0</option>
-              </select>
-            </div>
-            <div class="form-row">
-              <label>数据集</label>
-              <input id="baseline-dataset" class="control" type="text" value="HAR" placeholder="例: HAR / LSST / Epilepsy" oninput="updateBaselineSummary()" />
-            </div>
-            <div class="form-row">
-              <label>客户端数量</label>
-              <input id="baseline-num-client" class="control" type="number" min="1" step="1" value="10" oninput="updateBaselineSummary()" />
-            </div>
-            <div class="form-row">
-              <label>预训练轮次</label>
-              <input id="baseline-num-rounds" class="control" type="number" min="1" step="1" value="20" oninput="updateBaselineSummary()" />
-              <span style="font-size:11px; color:var(--muted); margin-left:4px">(默认 20 轮快速验证)</span>
-            </div>
-            <div class="form-row">
-              <label>下游评估</label>
-              <select id="baseline-eval-protocol" class="control" onchange="updateBaselineSummary()">
-                <option value="svm" selected>SVM</option>
-                <option value="linear_probe">Linear Probe</option>
-              </select>
-            </div>
-            <div class="form-row">
-              <label>评估间隔 (轮)</label>
-              <input id="baseline-eval-interval" class="control" type="number" min="1" step="1" value="1" oninput="updateBaselineSummary()" />
-            </div>
+      <!-- ═══════════ 概览 ═══════════ -->
+      <section class="page active" id="page-overview">
+        <div class="hero" style="margin-bottom:4px;">
+          <h1 style="font-size:30px; margin:0 0 8px;">FedCSL-<b style="color:var(--gold)">Spilter</b></h1>
+          <p class="muted" style="font-size:15px; margin:0; line-height:1.7;">非 IID 多元时间序列的联邦 Shapelet 表征学习系统：<br>
+            周期评分 → 自适应尺度裁剪 → 拼接训练 → 尺度分片通信。</p>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="n">71.1%</div><div class="t">峰值显存节省</div></div>
+          <div class="stat"><div class="n">1.48×</div><div class="t">最慢客户端加速</div></div>
+          <div class="stat"><div class="n">+5.8pp</div><div class="t">LSST 5% 标签档领先</div></div>
+          <div class="stat"><div class="n">4</div><div class="t">数据集可交互演示</div></div>
+        </div>
+        <div class="card" style="background:var(--panel2);">
+          <div class="muted" style="margin-bottom:6px;">🔁 工作流程总览（动画）</div>
+          <canvas id="ov-canvas" width="1000" height="250" style="display:block; width:100%;"></canvas>
+        </div>
+        <div class="quick">
+          <div class="q" onclick="goto('gpu')">
+            <div class="t">📊 GPU 资源与进程</div>
+            <div class="d">实时查看本机 GPU 利用率、显存占用与正在运行的训练进程。</div>
           </div>
-          <div>
-            <div class="form-row">
-              <label>GPU</label>
-              <select id="baseline-gpu" class="control" onchange="updateBaselineSummary()"><option value="">加载中…</option></select>
+          <div class="q" onclick="goto('train')">
+            <div class="t">🎓 训练</div>
+            <div class="d">标定数据集与客户端 → 真实数据分区/尺度选择 → 客户端样本周期评分 → 预训练实时监控 → SVM 微调评估。</div>
+          </div>
+          <div class="q" onclick="goto('infer')">
+            <div class="t">🔮 推理</div>
+            <div class="d">用训练好的模型对任意样本做真实 bs=1 推理，展示预测类别与置信度。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══════════ GPU 监控 ═══════════ -->
+      <section class="page" id="page-gpu">
+        <div class="toolbar">
+          <label><input type="checkbox" id="gpu-auto" checked> 自动刷新（4s）</label>
+          <button class="btn" onclick="refreshGpu()">🔄 立即刷新</button>
+          <span class="muted" id="gpu-updated"></span>
+        </div>
+        <div id="gpu-box"><div class="muted">加载中…</div></div>
+      </section>
+
+      <!-- ═══════════ 训练 ═══════════ -->
+      <section class="page" id="page-train">
+        <div class="step">
+          <span class="s now" id="st-0">① 标定数据集与客户端</span>
+          <span class="s" id="st-1">② 演示1：数据分配与尺度选择</span>
+          <span class="s" id="st-2">③ 演示2：客户端样本与周期评分</span>
+          <span class="s" id="st-3">④ 演示3：预训练实时监控</span>
+          <span class="s" id="st-4">⑤ 演示4：SVM 微调评估</span>
+        </div>
+
+        <!-- ① 标定 -->
+        <div class="card" style="margin-bottom:16px;">
+          <div class="toolbar">
+            <label>数据集
+              <select id="tr-dataset" class="ctl">
+                <option value="HAR">HAR（9 通道 × 128）</option>
+                <option value="Epilepsy-TSTCC">Epilepsy-TSTCC（1 通道 × 178）</option>
+                <option value="FaceDetection">FaceDetection（144 通道 × 62）</option>
+                <option value="LSST">LSST（6 通道 × 36）</option>
+              </select>
+            </label>
+            <label>客户端数量 K <input id="tr-k" class="ctl" type="number" min="2" max="100" value="10"></label>
+            <label>非 IID 强度 α
+              <select id="tr-alpha" class="ctl">
+                <option value="0.05">0.05</option><option value="0.1" selected>0.1</option>
+                <option value="0.3">0.3</option><option value="0.5">0.5</option>
+                <option value="1.0">1.0</option><option value="10.0">10.0</option>
+              </select>
+            </label>
+            <label>每客户端尺度数 m <input type="range" id="tr-m" min="1" max="8" value="2" style="width:130px"></label>
+            <span class="muted" id="tr-m-val">m=2</span>
+            <button class="btn primary" id="tr-calib-btn" onclick="doCalibrate()">开始标定</button>
+            <span class="muted" id="tr-calib-status"></span>
+          </div>
+        </div>
+
+        <!-- ② 演示1 -->
+        <div class="card" id="tr-demo1" style="margin-bottom:16px; display:none;">
+          <div class="muted" id="tr-demo1-summary" style="margin-bottom:10px;"></div>
+          <div class="client-grid" id="tr-client-grid"></div>
+        </div>
+
+        <!-- ③ 演示2 -->
+        <div class="card" id="tr-demo2" style="margin-bottom:16px; display:none;">
+          <div class="grid2">
+            <div>
+              <div class="muted" id="tr-demo2-title" style="margin-bottom:8px;">点击上方某个客户端，查看其拥有的样本</div>
+              <div id="tr-chips" style="max-height:150px; overflow-y:auto;"></div>
+              <div id="tr-chart-wrap" style="position:relative; margin-top:10px; display:none;">
+                <canvas id="tr-chart" width="760" height="300"></canvas>
+                <div class="muted" id="tr-chart-meta" style="margin-top:4px;"></div>
+              </div>
             </div>
-            <div class="form-row">
-              <label>额外参数</label>
-              <input id="baseline-extra-args" class="control" type="text" placeholder="例: --client-workers 1" />
-            </div>
-            <div class="hint-card" id="baseline-summary">选择算法后会显示启动数量。</div>
-            <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:12px;">
-              <button class="btn ghost" onclick="selectAllBaselines(false)">清空</button>
-              <button class="btn ghost" onclick="selectAllBaselines(true)">全选</button>
-              <button class="btn" onclick="launchSelectedBaselines()">启动选中训练 ▶</button>
+            <div id="tr-demo2-right">
+              <div class="muted" style="margin-bottom:8px;">该样本的周期评分与 NSV（每行：蓝 = 周期评分占比 · 金 = NSV 得分÷显存）</div>
+              <div id="tr-scores"></div>
+              <div class="muted" id="tr-explain" style="margin-top:10px; line-height:1.7;"></div>
             </div>
           </div>
         </div>
-      </div>
-      <div class="panel">
-        <h2>可运行脚本
-          <button class="btn ghost" style="float:right" onclick="refreshScripts()">刷新</button>
-        </h2>
-        <table>
-          <thead>
-            <tr><th style="width:28%">脚本</th><th style="width:52%">说明</th><th style="width:20%">操作</th></tr>
-          </thead>
-          <tbody id="scripts-body"><tr><td colspan="3" class="muted">加载中…</td></tr></tbody>
-        </table>
-      </div>
-    </section>
 
-    <!-- Configs Tab -->
-    <section id="tab-configs" class="tab" style="display:none">
-      <div class="panel">
-        <h2>训练配置
-          <span class="muted" style="text-transform:none; font-size:11px; margin-left:8px;">编辑后点"保存"会做 yaml 语法校验</span>
-        </h2>
-        <div class="cfg-layout">
-          <div class="cfg-list" id="cfg-list"><div class="muted">加载中…</div></div>
-          <div class="cfg-editor">
+        <!-- ④ 演示3 -->
+        <div class="card" id="tr-demo3" style="margin-bottom:16px;">
+          <div class="toolbar">
+            <label>算法
+              <select id="tr-algo" class="ctl">
+                <option value="spilter" selected>Spilter（top-m 尺度裁剪）</option>
+                <option value="fedcsl">FedCSL（全尺度对照）</option>
+              </select>
+            </label>
+            <label>预训练轮数 <input id="tr-rounds" class="ctl" type="number" min="1" max="200" value="20"></label>
+            <button class="btn primary" id="tr-pretrain-btn" onclick="doPretrain()">▶ 开始预训练</button>
+            <span class="muted" id="tr-pretrain-status">等待开始…</span>
+          </div>
+          <div class="prog" style="display:none;" id="tr-prog"><i id="tr-prog-fill" style="width:0%"></i></div>
+          <div class="grid2" id="tr-monitor" style="display:none;">
+            <div>
+              <div class="muted" style="margin-bottom:4px;">测试 SVM 准确率（逐轮）</div>
+              <canvas id="tr-acc-chart" width="480" height="120"></canvas>
+              <div class="muted" style="margin-bottom:4px; margin-top:8px;">平均损失（逐轮）</div>
+              <canvas id="tr-loss-chart" width="480" height="120"></canvas>
+            </div>
+            <div>
+              <div class="muted" style="margin-bottom:6px;">训练日志（实时）</div>
+              <div class="log-pane" id="tr-log"></div>
+            </div>
+          </div>
+          <!-- 流水线时空图（训练完成后显示：每客户端真实训练时长） -->
+          <div class="muted" id="tr-pipe-wait" style="margin-top:16px; padding:14px; border:1px dashed var(--border); border-radius:8px;">
+            ⏱ 完成预训练后，这里会显示基于<b>实测每客户端训练时长</b>的流水线时空图。
+            全尺度与 Spilter 各占一个带、各自保留最近一次实测，互不覆盖——可分别训练后对照。
+          </div>
+          <div class="card" style="margin-top:16px; background:var(--panel2); display:none;" id="tr-pipe-card">
             <div class="toolbar">
-              <span class="name" id="cfg-name">(未选择)</span>
-              <button class="btn" id="cfg-save" onclick="saveCurrentConfig()" disabled>保存</button>
-              <button class="btn ghost" onclick="reloadCurrentConfig()" id="cfg-reload" disabled>重载</button>
+              <b style="font-size:14px;">⏱ 联邦流水线时空图（单轮对比，实测时长）</b>
+              <span class="muted">轮内客户端并行训练（实际为串行调度），条长 = 日志实测的每客户端训练时长；先到达的客户端等待最慢者（木桶效应）→ 聚合 + 分发。上下两带共享同一时间轴。</span>
             </div>
-            <textarea id="cfg-text" spellcheck="false" placeholder="选择左侧文件开始编辑"></textarea>
+            <canvas id="pipe-canvas" width="940" height="430"></canvas>
+            <div class="muted" id="pipe-meta" style="margin-top:6px;"></div>
           </div>
         </div>
-      </div>
-    </section>
 
-    <!-- Runs Tab -->
-    <section id="tab-runs" class="tab" style="display:none">
-      <div class="panel">
-        <h2>训练任务
-          <button class="btn ghost" style="float:right" onclick="refreshRuns()">刷新</button>
-          <label style="float:right; margin-right: 10px; font-size:12px; color:var(--muted); cursor:pointer;">
-            <input type="checkbox" id="runs-auto" checked /> 自动刷新 (3s)
-          </label>
-        </h2>
-        <div class="runs-layout">
-          <div>
-            <div id="runs-list"><div class="muted">暂无</div></div>
+        <!-- ⑤ 演示4 -->
+        <div class="card" id="tr-demo4" style="display:none;">
+          <div class="toolbar">
+            <span class="muted" id="tr-ckpt-info"></span>
+            <button class="btn gold" id="tr-ft-btn" onclick="doFinetune()">▶ 微调评估（SVM）</button>
+            <span class="muted" id="tr-ft-status"></span>
           </div>
-          <div>
-            <div style="display:flex; gap:8px; margin-bottom:8px; align-items:center;">
-              <span class="muted" id="log-title">选中任务查看日志</span>
-              <span class="spacer" style="flex:1"></span>
-              <button class="btn ghost" id="copy-log-btn" onclick="copyLogToClipboard('log-pane')" title="一键复制日志内容">📋 复制</button>
-              <button class="btn ghost" id="resume-btn" onclick="resumeSelected()" disabled>继续训练</button>
-              <button class="btn danger" id="stop-btn" onclick="stopSelected()" disabled>终止</button>
+          <div id="tr-ft-result"></div>
+        </div>
+      </section>
+
+      <!-- ═══════════ 推理 ═══════════ -->
+      <section class="page" id="page-infer">
+        <div class="sub">用训练好的 checkpoint 对选中的样本做真实的单样本前向（CPU，前向 20~50ms）。</div>
+        <div class="grid2">
+          <div class="card">
+            <div class="toolbar">
+              <label>数据集 <select id="s5-dataset" class="ctl"></select></label>
+              <label>样本 <input id="s5-index" class="ctl" type="number" min="0" value="0" style="width:90px"></label>
+              <button class="btn gold" onclick="randomSample()">🎲 随机样本</button>
+              <label>模型权重 <select id="s5-ckpt" class="ctl"></select></label>
+              <button class="btn primary" id="s5-run" onclick="runInfer()">▶ 推理</button>
             </div>
-            <div class="log-pane empty" id="log-pane">—</div>
+            <canvas id="s5-chart" width="900" height="300"></canvas>
+            <div class="muted" id="s5-meta" style="margin-top:6px;"></div>
+          </div>
+          <div class="card" id="s5-result">
+            <div class="muted">尚未推理 — 选好样本与模型后点击「▶ 推理」</div>
           </div>
         </div>
-      </div>
-    </section>
-  </main>
+      </section>
 
-    <!-- Logs Tab -->
-    <section id="tab-logs" class="tab" style="display:none">
-      <div class="panel">
-        <h2>过程日志浏览
-          <span class="muted" style="text-transform:none; font-size:11px; margin-left:8px;">
-            扫描 dashboard/logs/ 下每个训练脚本的过程日志；点击文件 tail 末尾内容
-          </span>
-          <button class="btn ghost" style="float:right" onclick="refreshLogs()">刷新</button>
-          <label style="float:right; margin-right: 10px; font-size:12px; color:var(--muted); cursor:pointer;">
-            <input type="checkbox" id="logs-auto" checked /> 自动刷新 (5s)
-          </label>
-        </h2>
-        <div class="runs-layout">
-          <div>
-            <div style="margin-bottom:8px">
-              <input type="text" id="logs-filter" placeholder="按路径过滤…" style="width:100%; background:#0b0f14; color:var(--text); border:1px solid var(--border); border-radius:5px; padding:6px 10px; font-family:var(--mono); font-size:12px; outline:none;" oninput="renderLogsList()" />
-            </div>
-            <div id="logs-list" style="max-height:640px; overflow-y:auto"><div class="muted">加载中…</div></div>
-          </div>
-          <div>
-            <div style="display:flex; gap:8px; margin-bottom:8px; align-items:center;">
-              <span class="muted" id="log-path-title">选中文件查看内容</span>
-              <span style="flex:1"></span>
-              <button class="btn ghost" onclick="copyLogToClipboard('log-file-pane')" title="一键复制日志内容">📋 复制</button>
-              <label style="font-size:12px; color:var(--muted)">tail:
-                <select id="log-tail-size" onchange="refreshSelectedLogFile()" style="background:#0b0f14; color:var(--text); border:1px solid var(--border); border-radius:4px; padding:2px 6px; font-size:12px">
-                  <option value="400">400</option>
-                  <option value="800" selected>800</option>
-                  <option value="2000">2000</option>
-                  <option value="5000">5000</option>
-                </select>
-              </label>
-            </div>
-            <div class="log-pane empty" id="log-file-pane">—</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-weights" class="tab" style="display:none">
-      <div class="panel">
-        <h2>权重管理
-          <span class="muted" style="text-transform:none; font-size:11px; margin-left:8px;">
-            扫描 checkpoint/ 下的模型权重与 resume checkpoint，可手动删除
-          </span>
-          <button class="btn ghost" style="float:right" onclick="refreshWeights()">刷新</button>
-        </h2>
-        <div class="runs-layout">
-          <div>
-            <div id="weights-list"><div class="muted">加载中…</div></div>
-          </div>
-          <div>
-            <div style="display:flex; gap:8px; margin-bottom:8px; align-items:center;">
-              <span class="muted" id="weight-title">选中权重查看信息</span>
-              <span style="flex:1"></span>
-              <button class="btn danger" id="delete-weight-btn" onclick="deleteSelectedWeight()" disabled>删除权重</button>
-            </div>
-            <div class="log-pane empty" id="weight-pane">—</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-  <!-- 启动脚本 Modal -->
-  <div id="launch-modal" class="modal-backdrop" style="display:none" onclick="if(event.target===this)closeLaunchModal()">
-    <div class="modal">
-      <h3>启动脚本</h3>
-      <div class="muted" id="launch-script-path" style="font-family: var(--mono); font-size: 12px;"></div>
-      <div id="launch-alpha-wrap" style="display:none">
-        <label>DIR_ALPHA</label>
-        <select id="launch-alpha" style="width:100%; background:#0b0f14; color:var(--text); border:1px solid var(--border); border-radius:5px; padding:8px 10px; font-size:13px; outline:none;">
-          <option value="__ALL__" selected>全部 DIR_ALPHA（0.05, 0.1, 0.3, 0.5, 1.0, 10.0）</option>
-          <option value="">使用脚本默认值</option>
-          <option value="0.05">0.05</option>
-          <option value="0.1">0.1</option>
-          <option value="0.3">0.3</option>
-          <option value="0.5">0.5</option>
-          <option value="1.0">1.0</option>
-          <option value="10.0">10.0</option>
-        </select>
-      </div>
-      <div id="launch-dataset-wrap" style="display:none">
-        <label>DATASET</label>
-        <input type="text" id="launch-dataset" placeholder="例: HAR / SleepEDF / Epilepsy-TSTCC" />
-      </div>
-      <label>下游评估</label>
-      <select id="launch-eval-protocol">
-        <option value="svm" selected>SVM</option>
-        <option value="linear_probe">Linear Probe</option>
-      </select>
-      <label>评估间隔 (轮)</label>
-      <input type="number" id="launch-eval-interval" min="1" step="1" value="1" placeholder="默认 1 = 每轮评估" />
-      <label>GPU</label>
-      <select id="launch-gpu"></select>
-      <label>客户端数量</label>
-      <input type="number" id="launch-num-client" min="1" step="1" placeholder="留空使用配置文件" />
-      <label>附加参数 (空格分隔)</label>
-      <input type="text" id="launch-args" placeholder="例: -dataset HAR" />
-      <label>环境变量 (每行一个 KEY=VALUE)</label>
-      <textarea id="launch-env" placeholder="HAR_MIN_FREE=2&#10;CUDA_VISIBLE_DEVICES=0"></textarea>
-      <label>脚本说明</label>
-      <pre id="launch-desc"></pre>
-      <div class="row">
-        <button class="btn ghost" onclick="closeLaunchModal()">取消</button>
-        <button class="btn" onclick="doLaunch()">启动</button>
-      </div>
     </div>
   </div>
-
-  <div id="toast" style="display:none"></div>
+</div>
 
 <script>
+const $ = id => document.getElementById(id);
 const api = (path, opts={}) => fetch('/api' + path, opts).then(async r => {
-  if (!r.ok) {
-    const text = await r.text();
-    throw new Error(`${r.status}: ${text}`);
-  }
+  if (!r.ok) throw new Error(`${r.status}: ${await r.text()}`);
   const ct = r.headers.get('content-type') || '';
-  return ct.includes('application/json') ? r.json() : r.text();
+  return ct.includes('json') ? r.json() : r.text();
 });
+const PALETTE = ['#58a6ff','#f0883e','#3fb950','#f85149','#bc8cff','#e3b341','#39c5cf','#ff7b72','#a5d6ff','#d29922','#8b949e','#6e7681','#c9d1d9','#56d364','#a371f7'];
 
-const fmtTime = (t) => {
-  if (!t) return '—';
-  const d = new Date(t * 1000);
-  return d.toLocaleString('zh-CN', { hour12: false });
+/* ---------- 页面导航 ---------- */
+const PAGES = {
+  overview: { title: '概览', desc: 'FedCSL-Spilter 机制演示与实时验证' },
+  gpu:      { title: 'GPU 资源与进程监控', desc: '实时 GPU 利用率、显存与训练进程' },
+  train:    { title: '训练', desc: '标定 → 数据分配 → 周期评分 → 预训练 → 微调评估' },
+  infer:    { title: '推理', desc: '训练模型对任意样本的 bs=1 推理' },
 };
-const fmtDuration = (s) => {
-  if (!s || s < 0) return '—';
-  s = Math.floor(s);
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-  return h > 0 ? `${h}h${m}m${sec}s` : m > 0 ? `${m}m${sec}s` : `${sec}s`;
-};
-
-function toast(msg, kind='ok') {
-  const el = document.getElementById('toast');
-  el.className = 'toast ' + kind;
-  el.textContent = msg;
-  el.style.display = 'block';
-  clearTimeout(el._t);
-  el._t = setTimeout(() => el.style.display = 'none', 3200);
+let curPage = 'overview';
+function goto(name) {
+  curPage = name;
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.page === name));
+  document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + name));
+  $('page-title').textContent = PAGES[name].title;
+  $('page-desc').textContent = PAGES[name].desc;
+  if (name === 'gpu') refreshGpu();
+  if (name === 'overview') startOvAnim(); else stopOvAnim();
+}
+document.querySelectorAll('#nav a').forEach(a => a.addEventListener('click', () => goto(a.dataset.page)));
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.key.toLowerCase() === 'f') toggleFullscreen();
+  else if (e.key === 'Escape' && document.fullscreenElement) document.exitFullscreen();
+});
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
 }
 
-async function copyLogToClipboard(elementId) {
-  const el = document.getElementById(elementId);
-  if (!el) { toast('日志元素未找到', 'err'); return; }
-  const text = el.textContent || '';
-  if (!text || text === '—' || text === '(暂无日志)' || text === '(空文件)') {
-    toast('日志为空，无需复制', 'err');
-    return;
-  }
+/* ---------- GPU 监控 ---------- */
+let gpuTimer = null;
+async function refreshGpu() {
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-    } else {
-      // Fallback for older browsers / non-HTTPS
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.left = '-9999px';
-      ta.style.top = '-9999px';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
-    const kb = (new Blob([text]).size / 1024).toFixed(1);
-    toast(`已复制日志 (${kb} KB)`);
-  } catch (e) {
-    toast('复制失败: ' + e.message, 'err');
-  }
-}
-
-// ---------------- Tab 切换 ----------------
-document.querySelectorAll('nav button').forEach(btn => {
-  btn.onclick = () => {
-    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    const tab = btn.dataset.tab;
-    document.querySelectorAll('.tab').forEach(el => el.style.display = 'none');
-    document.getElementById('tab-' + tab).style.display = '';
-    if (tab === 'gpus') refreshGpus();
-    if (tab === 'scripts') {
-      refreshScripts();
-      refreshBaselineGpuOptions();
-    }
-    if (tab === 'configs') refreshConfigs();
-    if (tab === 'runs') refreshRuns();
-    if (tab === 'logs') refreshLogs();
-    if (tab === 'weights') refreshWeights();
-  };
-});
-
-// ---------------- GPU ----------------
-async function refreshGpus() {
-  const el = document.getElementById('gpu-grid');
-  try {
-    const data = await api('/gpus');
-    if (!data.available) {
-      el.innerHTML = '<div class="muted">nvidia-smi 不可用（无 NVIDIA 驱动或未安装）。</div>';
-      return;
-    }
-    if (!data.gpus.length) {
-      el.innerHTML = '<div class="muted">未检测到 GPU。</div>';
-      return;
-    }
-    el.innerHTML = data.gpus.map(g => {
-      const memPct = Math.round(g.memory_used_mb / g.memory_total_mb * 100);
-      const excluded = g.index === 2;
-      // 调度阈值：显存已用 ≤ 30% 视为可用（mem_free_ratio ≥ 0.70）
-      const schedOK = !excluded && memPct <= 30;
-      const procs = g.processes.length
-        ? g.processes.map(p => `<div class="p"><span class="name" title="${p.name}">${p.name}</span><span>${p.user}</span><span>${p.mem_mb} MB</span><span class="muted">pid ${p.pid}</span></div>`).join('')
-        : '<div class="muted" style="padding:2px 0">空闲</div>';
-      const schedBadge = excluded
-        ? '<span class="badge">EXCLUDED</span>'
-        : (schedOK ? '<span class="badge" style="background:#1c8139; color:#e1eadb">调度可用</span>'
-                   : '<span class="badge" style="background:#6c3a0d; color:#ffd9b3">显存紧张</span>');
-      return `<div class="gpu-card ${excluded?'excluded':''}">
-        <h3>GPU ${g.index} <span class="name">${g.name}</span> ${schedBadge}</h3>
-        <div class="metric"><span>Util</span><span>${g.utilization}%</span></div>
-        <div class="bar"><span style="width:${g.utilization}%"></span></div>
-        <div class="metric"><span>VRAM</span><span>${g.memory_used_mb} / ${g.memory_total_mb} MB (${memPct}%) <span class="muted" style="margin-left:6px">阈值 ≤30%</span></span></div>
-        <div class="bar mem" style="position:relative">
-          <span style="width:${memPct}%"></span>
-          <span style="position:absolute; top:0; bottom:0; left:30%; width:1px; background:#d4882f; box-shadow:0 0 0 1px rgba(212,136,47,0.25);"></span>
+    const r = await api('/gpus');
+    const box = $('gpu-box');
+    if (!r.available || !r.gpus.length) { box.innerHTML = '<div class="muted">GPU 不可用</div>'; return; }
+    box.innerHTML = r.gpus.map(g => {
+      const memPct = (g.memory_used_mb / g.memory_total_mb * 100).toFixed(0);
+      const procs = (g.processes || []).map(p =>
+        `<tr><td>${p.pid}</td><td>${p.name || '?'}</td><td>${p.mem_mb} MB</td><td>${p.user || '?'}</td></tr>`).join('');
+      return `<div class="gpu-card">
+        <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+          <b style="font-size:15px;">${g.name}</b>
+          <span class="muted">利用率 ${g.utilization}%</span>
+          <span class="muted">显存 ${g.memory_used_mb} / ${g.memory_total_mb} MB（${memPct}%）</span>
+          <span class="muted">温度 ${g.temperature_c}°C</span>
         </div>
-        <div class="metric"><span>Temp</span><span>${g.temperature_c}°C</span></div>
-        <div class="procs">${procs}</div>
+        <div class="meter"><i style="width:${memPct}%"></i></div>
+        ${procs ? `<table class="proc-table"><tr><th>PID</th><th>进程</th><th>显存</th><th>用户</th></tr>${procs}</table>`
+                : '<div class="muted">当前无进程占用 GPU</div>'}
       </div>`;
     }).join('');
-    document.getElementById('gpu-updated').textContent = '已更新 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
-  } catch (e) {
-    el.innerHTML = `<div class="muted">错误：${e.message}</div>`;
+    $('gpu-updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', {hour12: false});
+  } catch (e) { $('gpu-box').innerHTML = `<div class="muted">获取失败: ${e.message}</div>`; }
+}
+function gpuAutoRefresh() {
+  if (gpuTimer) { clearInterval(gpuTimer); gpuTimer = null; }
+  if ($('gpu-auto') && $('gpu-auto').checked) gpuTimer = setInterval(() => { if (curPage === 'gpu') refreshGpu(); }, 4000);
+}
+$('gpu-auto') && $('gpu-auto').addEventListener('change', gpuAutoRefresh);
+
+/* ---------- 训练页 ---------- */
+let trPart = null, trClient = null, trClientSample = null;
+let trRunId = null, trPollTimer = null, trCkpt = null;
+
+$('tr-m').addEventListener('input', () => { $('tr-m-val').textContent = 'm=' + $('tr-m').value; });
+
+function setStep(i) {
+  for (let j = 0; j <= 4; j++) {
+    const el = $('st-' + j);
+    el.classList.toggle('now', j === i);
+    el.classList.toggle('done', j < i);
   }
 }
 
-// ---------------- Scripts ----------------
-let scriptCache = [];
-let configCache = [];
-const alphaChoices = ['0.05', '0.1', '0.3', '0.5', '1.0', '10.0'];
-const harBaselines = [
-  {tag: 'FedAvg', script: 'scripts/fedavg_har.sh'},
-  {tag: 'FedProx', script: 'scripts/fedprox_har.sh'},
-  {tag: 'MOON', script: 'scripts/moon_har.sh'},
-  {tag: 'SCAFFOLD', script: 'scripts/scaffold_har.sh'},
-  {tag: 'FedProto', script: 'scripts/fedproto_har.sh'},
-  {tag: 'BYOL', script: 'scripts/byol_har.sh'},
-  {tag: 'Orchestra', script: 'scripts/orchestra_har.sh'},
-  {tag: 'FedU2', script: 'scripts/fedu2_har.sh'},
-  {tag: 'PatchTST', script: 'scripts/patchtst_har.sh'},
-  {tag: 'FedCSL', script: 'scripts/fedcsl_har.sh'},
-  {tag: 'Spilter', script: 'scripts/spilter_har.sh'},
-  {tag: 'Spilter-Mixed', script: 'scripts/spilter_mixed_har.sh'},
-];
-const alphaScriptPrefixes = [
-  'scripts/fedavg_har.sh',
-  'scripts/fedprox_har.sh',
-  'scripts/moon_har.sh',
-  'scripts/scaffold_har.sh',
-  'scripts/fedproto_har.sh',
-  'scripts/byol_har.sh',
-  'scripts/orchestra_har.sh',
-  'scripts/fedu2_har.sh',
-  'scripts/patchtst_har.sh',
-  'scripts/fedcsl_har.sh',
-  'scripts/spilter_har.sh',
-  'scripts/spilter_mixed_har.sh',
-];
-function normalizedEvalInterval(raw) {
-  const n = parseInt(String(raw ?? '1'), 10);
-  return Number.isFinite(n) && n >= 1 ? n : 1;
-}
-function appendEvalLaunchArgs(args, evalInterval) {
-  const n = normalizedEvalInterval(evalInterval);
-  if (n !== 1) args.push('--eval-every-n-rounds', String(n));
-  return args;
-}
-function supportsAlphaChoice(scriptPath) {
-  return alphaScriptPrefixes.includes(scriptPath);
-}
-const datasetScripts = [
-  // all HAR baseline scripts support DATASET env var
-  'scripts/fedavg_har.sh',
-  'scripts/fedprox_har.sh',
-  'scripts/moon_har.sh',
-  'scripts/scaffold_har.sh',
-  'scripts/fedproto_har.sh',
-  'scripts/byol_har.sh',
-  'scripts/orchestra_har.sh',
-  'scripts/fedu2_har.sh',
-  'scripts/patchtst_har.sh',
-  'scripts/fedcsl_har.sh',
-  'scripts/spilter_har.sh',
-  'scripts/spilter_mixed_har.sh',
-  // system_efficiency scripts support DATASET env var
-  'scripts/system_efficiency/run_scale_memory.sh',
-];
-function supportsDatasetChoice(scriptPath) {
-  return datasetScripts.includes(scriptPath);
-}
-function scriptTag(scriptPath) {
-  const item = harBaselines.find(x => x.script === scriptPath);
-  return item ? item.tag : scriptPath.replace(/^scripts\//, '').replace(/_har\.sh$/, '');
-}
-function shellWords(raw) {
-  raw = (raw || '').trim();
-  return raw ? raw.split(/\s+/) : [];
-}
-function gpuFreePercent(g) {
-  if (!g || !g.memory_total_mb) return 0;
-  return Math.max(0, Math.round((1 - g.memory_used_mb / g.memory_total_mb) * 100));
-}
-function gpuOptionLabel(g) {
-  const free = gpuFreePercent(g);
-  return `GPU ${g.index} · 空闲 ${free}% · ${g.memory_used_mb}/${g.memory_total_mb}MB · util ${g.utilization}%`;
-}
-async function loadGpuOptions(selectId, {includeAuto=true, selectMostIdle=false}={}) {
-  const select = document.getElementById(selectId);
-  if (!select) return [];
+async function doCalibrate() {
+  const btn = $('tr-calib-btn'); btn.disabled = true;
+  $('tr-calib-status').textContent = '标定中（真实 Dirichlet 分区 + 每客户端周期评分，约 10~60s）…';
   try {
-    const data = await api('/gpus');
-    if (!data.available || !data.gpus.length) {
-      select.innerHTML = includeAuto
-        ? '<option value="">自动/CPU（nvidia-smi 不可用）</option>'
-        : '<option value="">不可用</option>';
-      return [];
-    }
-    const options = [];
-    if (includeAuto) options.push('<option value="">自动选择</option>');
-    options.push(...data.gpus.map(g => `<option value="${g.index}">${gpuOptionLabel(g)}</option>`));
-    select.innerHTML = options.join('');
-    // Auto-select the most idle GPU (lowest memory usage ratio)
-    if (selectMostIdle && data.gpus.length > 0) {
-      const mostIdle = data.gpus.reduce((best, g) => {
-        const ratio = g.memory_used_mb / Math.max(g.memory_total_mb, 1);
-        return ratio < best.ratio ? {ratio, idx: g.index} : best;
-      }, {ratio: Infinity, idx: data.gpus[0].index});
-      select.value = String(mostIdle.idx);
-    }
-    return data.gpus;
+    trPart = await api('/training/partition', {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({
+        dataset: $('tr-dataset').value, k: parseInt($('tr-k').value) || 10,
+        alpha: parseFloat($('tr-alpha').value), m: parseInt($('tr-m').value),
+      }),
+    });
+    trClient = null; trClientSample = null;
+    $('tr-calib-status').textContent = `✅ 标定完成：${trPart.k} 客户端 · ${trPart.n_train} 训练样本 · ${trPart.n_classes} 类`;
+    renderDemo1(); setStep(1);
+    $('tr-demo1').style.display = '';
+    $('tr-demo2').style.display = '';
   } catch (e) {
-    select.innerHTML = `<option value="">GPU 读取失败</option>`;
-    return [];
-  }
+    $('tr-calib-status').textContent = '标定失败: ' + e.message;
+  } finally { btn.disabled = false; }
 }
-function renderBaselineTags() {
-  const el = document.getElementById('baseline-tags');
-  if (!el) return;
-  el.innerHTML = harBaselines.map((b, idx) => `
-    <label class="tag-check">
-      <input type="checkbox" class="baseline-tag" value="${b.script}" ${idx < 2 ? 'checked' : ''} onchange="updateBaselineSummary()" />
-      <span>${b.tag}</span>
-    </label>
-  `).join('');
-  updateBaselineSummary();
+
+function renderDemo1() {
+  $('tr-demo1-summary').textContent =
+    `真实数据分配（Dirichlet α=${trPart.alpha}）：每个卡片 = 一个客户端；色条 = 本地类别分布（颜色对应类别）；下方金色块 = 周期评分选出的 ${trPart.m} 个尺度。点击客户端进入演示2。`;
+  const grid = $('tr-client-grid');
+  grid.innerHTML = trPart.clients.map(c => {
+    const total = c.label_dist.reduce((a, d) => a + d.count, 0);
+    const dist = c.label_dist.map(d =>
+      `<i style="width:${(d.count / total * 100).toFixed(1)}%; background:${PALETTE[d.label % PALETTE.length]}"></i>`).join('');
+    const blocks = Array.from({length: 8}, (_, b) => `<i class="${c.selected.includes(b) ? 'on' : ''}"></i>`).join('');
+    return `<div class="client-card ${trClient === c.cid ? 'sel' : ''}" data-cid="${c.cid}" onclick="pickClient(${c.cid})">
+      <div class="cid">客户端 ${c.cid}</div><div class="n">n=${c.n} 条样本</div>
+      <div class="mini-dist">${dist}</div><div class="scale-blocks">${blocks}</div>
+    </div>`;
+  }).join('');
 }
-function selectedBaselineScripts() {
-  return Array.from(document.querySelectorAll('.baseline-tag:checked')).map(x => x.value);
+
+function pickClient(cid) {
+  trClient = cid; trClientSample = null;
+  renderDemo1();
+  setStep(2);
+  const c = trPart.clients.find(x => x.cid === cid);
+  $('tr-demo2-title').textContent = `客户端 ${cid} 的样本（共 ${c.n} 条，点击查看周期评分）`;
+  $('tr-chips').innerHTML = '';
+  $('tr-chart-wrap').style.display = 'none';
+  $('tr-scores').innerHTML = '';
+  $('tr-explain').textContent = '';
+  const nShow = Math.min(c.n, 40);
+  const chips = [];
+  for (let i = 0; i < nShow; i++) chips.push(`<span class="chip" onclick="pickClientSample(${i})">#${i}</span>`);
+  if (c.n > nShow) chips.push(`<span class="muted">…共 ${c.n} 条</span>`);
+  $('tr-chips').innerHTML = chips.join('');
 }
-function selectedBaselineAlphas() {
-  const alpha = document.getElementById('baseline-alpha').value;
-  return alpha === '__ALL__' ? alphaChoices : [alpha];
-}
-function updateMemoryBudgetSection() {
-  const toggle = document.getElementById('spilter-memory-budget-toggle');
-  const section = document.getElementById('memory-budget-section');
-  if (section && toggle) { section.style.display = toggle.checked ? 'block' : 'none'; }
-  if (toggle && toggle.checked) { _refreshMemoryBudgetSummary(); }
-}
-function updateFtSection() {
-  const toggle = document.getElementById('ft-toggle');
-  const section = document.getElementById('ft-section');
-  if (section && toggle) { section.style.display = toggle.checked ? 'block' : 'none'; }
-}
-function _ftConfig() {
-  const ratios = (document.getElementById('ft-ratios')?.value || '').trim() || '0.05,0.1,0.2,0.5,1.0';
-  const seeds = parseInt(document.getElementById('ft-seeds')?.value) || 3;
-  const valSplit = parseFloat(document.getElementById('ft-val-split')?.value);
-  const minSamples = parseInt(document.getElementById('ft-min-samples')?.value) || 50;
-  return {
-    ratios: ratios.replace(/\s+/g, ''),
-    seeds: Math.max(1, seeds),
-    valSplit: Number.isFinite(valSplit) ? valSplit : 0.2,
-    minSamples: Math.max(1, minSamples),
-  };
-}
-function _numRounds() {
-  const n = parseInt(document.getElementById('baseline-num-rounds')?.value);
-  return Number.isFinite(n) && n >= 1 ? n : 20;
-}
-function _memoryBudgetConfig() {
-  const base = parseInt(document.getElementById('memory-budget-base')?.value) || 200;
-  const rStrong = parseInt(document.getElementById('memory-budget-ratio-strong')?.value) || 30;
-  const rMedium = parseInt(document.getElementById('memory-budget-ratio-medium')?.value) || 40;
-  const rWeak = parseInt(document.getElementById('memory-budget-ratio-weak')?.value) || 30;
-  const totalRatio = rStrong + rMedium + rWeak || 100;
-  return {
-    base: base,
-    ratios: { strong: rStrong / 100, medium: rMedium / 100, weak: rWeak / 100 },
-    coeffs: { strong: 1.0, medium: 0.8, weak: 0.6 },
-    budgets: {
-      strong: Math.round(base * 1.0),
-      medium: Math.round(base * 0.8),
-      weak: Math.round(base * 0.6),
-    },
-    normalizedRatios: {
-      strong: rStrong / totalRatio,
-      medium: rMedium / totalRatio,
-      weak: rWeak / totalRatio,
-    },
-  };
-}
-function _refreshMemoryBudgetSummary() {
-  const el = document.getElementById('memory-budget-summary');
-  if (!el) return;
-  const cfg = _memoryBudgetConfig();
-  el.innerHTML = `预算: 强 ${cfg.budgets.strong}MB (×1.0) | 中 ${cfg.budgets.medium}MB (×0.8) | 弱 ${cfg.budgets.weak}MB (×0.6) &nbsp; 占比: ${(cfg.normalizedRatios.strong*100).toFixed(0)}%/${(cfg.normalizedRatios.medium*100).toFixed(0)}%/${(cfg.normalizedRatios.weak*100).toFixed(0)}%`;
-}
-function computePerClientMemoryBudgets(numClients) {
-  const cfg = _memoryBudgetConfig();
-  const n = Math.max(1, parseInt(numClients) || 10);  const nStrong = Math.max(1, Math.round(n * cfg.normalizedRatios.strong));
-  const nMedium = Math.max(1, Math.round(n * cfg.normalizedRatios.medium));
-  const nWeak = n - nStrong - nMedium;
-  const budgets = [];
-  for (let i = 0; i < nStrong; i++) budgets.push(cfg.budgets.strong);
-  for (let i = 0; i < nMedium; i++) budgets.push(cfg.budgets.medium);
-  for (let i = 0; i < Math.max(0, nWeak); i++) budgets.push(cfg.budgets.weak);
-  // Shuffle so clients aren't clustered by tier
-  for (let i = budgets.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [budgets[i], budgets[j]] = [budgets[j], budgets[i]];
-  }
-  return budgets;
-}
-function updateBaselineSummary() {
-  const scripts = selectedBaselineScripts();
-  const alphas = selectedBaselineAlphas();
-  const count = scripts.length * alphas.length;
-  const dataset = document.getElementById('baseline-dataset')?.value.trim() || 'HAR';
-  const numClient = document.getElementById('baseline-num-client')?.value || '配置默认';
-  const gpu = document.getElementById('baseline-gpu')?.value;
-  const gpuText = gpu === '' ? '自动选择' : `GPU ${gpu}`;
-  const evalProtocol = document.getElementById('baseline-eval-protocol')?.value || 'svm';
-  const evalInterval = normalizedEvalInterval(document.getElementById('baseline-eval-interval')?.value);
-  const evalText = evalProtocol === 'linear_probe' ? 'Linear Probe' : 'SVM';
-  const evalIntervalText = evalInterval === 1 ? '每轮' : `每 ${evalInterval} 轮`;
-  const randomChecked = document.getElementById('spilter-random-toggle')?.checked || false;
-  const knapsackChecked = document.getElementById('spilter-knapsack-toggle')?.checked || false;
-  const memBudgetChecked = document.getElementById('spilter-memory-budget-toggle')?.checked || false;
-  const ftChecked = document.getElementById('ft-toggle')?.checked || false;
-  const rounds = _numRounds();
-  const randomText = randomChecked ? ' · Random scales ✓' : '';
-  const knapsackText = knapsackChecked ? ' · Knapsack Lagrangian ✓' : '';
-  let memBudgetText = '';
-  if (memBudgetChecked) {
-    const cfg = _memoryBudgetConfig();
-    const nCli = parseInt(numClient) || 10;
-    memBudgetText = ` · 显存预算: base=${cfg.base}MB (强${cfg.budgets.strong}/中${cfg.budgets.medium}/弱${cfg.budgets.weak}) 分布${(cfg.normalizedRatios.strong*100).toFixed(0)}/${(cfg.normalizedRatios.medium*100).toFixed(0)}/${(cfg.normalizedRatios.weak*100).toFixed(0)} × ${nCli}客户端`;
-  }
-  let ftText = '';
-  if (ftChecked) {
-    const ft = _ftConfig();
-    ftText = `<br>微调实验：比例 [${escapeHtml(ft.ratios)}] × ${ft.seeds} 种子（val ${ft.valSplit}, min ${ft.minSamples}）`;
-  }
-  _refreshMemoryBudgetSummary();
-  const el = document.getElementById('baseline-summary');
-  if (el) {
-    el.innerHTML = `将启动 <b>${count}</b> 个任务<br>算法：${scripts.map(scriptTag).join(', ') || '未选择'}<br>下游评估：${evalText}（${evalIntervalText}）<br>数据集：${escapeHtml(dataset)}<br>alpha：${alphas.join(', ')}<br>客户端：${escapeHtml(String(numClient))}<br>预训练轮次：${rounds}<br>GPU：${gpuText}${randomText}${knapsackText}${memBudgetText}${ftText}`;
-  }
-}
-function selectAllBaselines(checked) {
-  document.querySelectorAll('.baseline-tag').forEach(x => { x.checked = checked; });
-  updateBaselineSummary();
-}
-async function refreshBaselineGpuOptions() {
-  await loadGpuOptions('baseline-gpu', {includeAuto: false, selectMostIdle: true});
-  updateBaselineSummary();
-}
-function buildLaunchPayload(script, {alpha=null, gpu='', numClient='', numRounds=null, dataset='HAR', evalProtocol='svm', evalInterval=1, extraArgs=[], envBase={}}={}) {
-  const args = [...extraArgs];
-  if (numClient) args.push('--num-client', String(numClient));
-  if (numRounds) args.push('--num-rounds', String(numRounds));
-  if (gpu !== '') {
-    args.push('--server-gpu', '0', '--client-gpus', '0');
-  }
-  const env = {...envBase};
-  if (dataset) env.DATASET = dataset;
-  if (alpha) env.DIR_ALPHA = alpha;
-  if (evalProtocol) args.push('--eval-protocol', String(evalProtocol));
-  appendEvalLaunchArgs(args, evalInterval);
-  if (gpu !== '') env.CUDA_VISIBLE_DEVICES = String(gpu);
-  return {script, args, env};
-}
-function argValue(args, ...names) {
-  args = Array.isArray(args) ? args : [];
-  for (let i = 0; i < args.length; i++) {
-    const item = String(args[i]);
-    for (const name of names) {
-      if (item === name && i + 1 < args.length) return String(args[i + 1]);
-      if (item.startsWith(name + '=')) return item.slice(name.length + 1);
-    }
-  }
-  return '';
-}
-function runDataset(r) {
-  const env = r.env || {};
-  return env.DATASET || argValue(r.args, '-dataset', '--dataset') || 'HAR';
-}
-function runBadges(r) {
-  const dataset = runDataset(r);
-  const env = r.env || {};
-  const badges = [];
-  if (String(dataset).toUpperCase() !== 'HAR') {
-    badges.push(`<span class="tag dataset-other">DATASET=${escapeHtml(String(dataset))}</span>`);
-  }
-  const evalProtocol = argValue(r.args, '--eval-protocol') || env.EVAL_PROTOCOL || '';
-  if (evalProtocol) {
-    badges.push(`<span class="tag">EVAL=${escapeHtml(String(evalProtocol))}</span>`);
-  }
-  const evalEvery = argValue(r.args, '--eval-every-n-rounds');
-  if (evalEvery && String(evalEvery) !== '1') {
-    badges.push(`<span class="tag">EVAL_EVERY=${escapeHtml(String(evalEvery))}r</span>`);
-  }
-  if (env.SPILTER_RANDOM === '1') {
-    badges.push(`<span class="tag" style="background:rgba(210,153,34,.18); color:#ffd98a; border-color:var(--warn);">RANDOM</span>`);
-  }
-  if (env.SPILTER_KNAPSACK === '1') {
-    badges.push(`<span class="tag" style="background:rgba(34,153,210,.18); color:#82d4ff; border-color:var(--info);">KNAPSACK</span>`);
-  }
-  if (env.SPILTER_MEMORY_BUDGETS && !env.SPILTER_MEMORY_BUDGETS.startsWith('__')) {
-    badges.push(`<span class="tag" style="background:rgba(153,34,210,.18); color:#d9b3ff; border-color:#a855f7;">MEM-BUDGET</span>`);
-  }
-  const ftRatios = argValue(r.args, '--ft-ratios');
-  if (ftRatios) {
-    const nRounds = argValue(r.args, '--num-rounds');
-    badges.push(`<span class="tag" style="background:rgba(34,197,94,.18); color:#86efac; border-color:#22c55e;">FT ${escapeHtml(ftRatios)}${nRounds ? ' @' + escapeHtml(nRounds) + 'r' : ''}</span>`);
-  }
-  return badges.join(' ');
-}
-async function launchSelectedBaselines() {
-  const scripts = selectedBaselineScripts();
-  if (!scripts.length) { toast('请至少选择一个算法 tag', 'err'); return; }
-  const alphas = selectedBaselineAlphas();
-  const gpu = document.getElementById('baseline-gpu').value;
-  const dataset = document.getElementById('baseline-dataset').value.trim() || 'HAR';
-  const numClient = document.getElementById('baseline-num-client').value.trim();
-  const evalProtocol = document.getElementById('baseline-eval-protocol').value.trim() || 'svm';
-  const evalInterval = normalizedEvalInterval(document.getElementById('baseline-eval-interval').value);
-  const extraArgs = shellWords(document.getElementById('baseline-extra-args').value);
-  const randomChecked = document.getElementById('spilter-random-toggle')?.checked || false;
-  const knapsackChecked = document.getElementById('spilter-knapsack-toggle')?.checked || false;
-  const memBudgetChecked = document.getElementById('spilter-memory-budget-toggle')?.checked || false;
-  const ftChecked = document.getElementById('ft-toggle')?.checked || false;
-  const numRounds = _numRounds();
-  const ft = _ftConfig();
-  if (ftChecked) {
-    const parsed = ft.ratios.split(',').map(s => parseFloat(s)).filter(v => Number.isFinite(v));
-    if (!parsed.length || parsed.some(v => !(v > 0 && v <= 1))) {
-      toast('微调比例格式错误：需为 (0,1] 之间的逗号分隔数字，如 0.05,0.1,0.2,0.5,1.0', 'err');
-      return;
-    }
-  }
-  // 下游微调实验参数（所有经 FedCSL_All.py 的脚本通用）
-  const ftArgs = ftChecked
-    ? ['--ft-ratios', ft.ratios,
-       '--ft-seeds', String(ft.seeds),
-       '--ft-val-split', String(ft.valSplit),
-       '--ft-min-samples', String(ft.minSamples)]
-    : [];
-  const launchExtraArgs = [...extraArgs, ...ftArgs];
-  const topM = document.getElementById('spilter-top-m')?.value || '8';
-  const started = [];
+
+async function pickClientSample(idx) {
+  if (trClient === null) return;
+  document.querySelectorAll('#tr-chips .chip').forEach((el, i) => el.classList.toggle('sel', i === idx));
+  $('tr-chart-wrap').style.display = '';
+  $('tr-chart-meta').textContent = '样本加载中…';
   try {
-    for (const script of scripts) {
-      for (const alpha of alphas) {
-        const envBase = {};
-        // TopM: 对所有 Spilter 脚本传递
-        if (script === 'scripts/spilter_har.sh' || script === 'scripts/spilter_mixed_har.sh') {
-          envBase.SPILTER_TOP_M = String(topM);
-          // Coverage Strength
-          const cs = parseFloat(document.getElementById('coverage-strength')?.value);
-          if (!isNaN(cs)) envBase.COVERAGE_STRENGTH = String(cs);
-        }
-        // 仅对 Spilter-Mixed 脚本生效随机选尺度选项
-        if (script === 'scripts/spilter_mixed_har.sh' && randomChecked) {
-          envBase.SPILTER_RANDOM = '1';
-        }
-        // Knapsack Lagrangian：对 Spilter / Spilter-Mixed 脚本均生效
-        if ((script === 'scripts/spilter_har.sh' || script === 'scripts/spilter_mixed_har.sh') && knapsackChecked) {
-          envBase.SPILTER_KNAPSACK = '1';
-        }
-        // Spilter-memory-budget: 对 Spilter 脚本均生效
-        //  启用 Knapsack Lagrangian + 传递 per-client 显存预算
-        if ((script === 'scripts/spilter_har.sh' || script === 'scripts/spilter_mixed_har.sh') && memBudgetChecked) {
-          envBase.SPILTER_KNAPSACK = '1';
-          const nCli = parseInt(numClient) || 10;
-          const perClientBudgets = computePerClientMemoryBudgets(nCli);
-          envBase.SPILTER_MEMORY_BUDGETS = perClientBudgets.join(',');
-        }
-        const payload = buildLaunchPayload(script, {alpha, gpu, numClient, numRounds, dataset, evalProtocol, evalInterval, extraArgs: launchExtraArgs, envBase});
-        const run = await api('/runs', {
-          method: 'POST',
-          headers: {'content-type':'application/json'},
-          body: JSON.stringify(payload),
-        });
-        started.push(run);
+    trClientSample = await api(`/training/client-sample?dataset=${encodeURIComponent(trPart.dataset)}&k=${trPart.k}&alpha=${trPart.alpha}&cid=${trClient}&idx=${idx}`);
+    drawChart('tr-chart', trClientSample, true);
+    $('tr-chart-meta').textContent = `客户端 ${trClient} 本地样本 #${idx} · ${trClientSample.channels.length} 通道 × ${trClientSample.channels[0].length} 长度 · 真实标签 ${trClientSample.label}`;
+    renderSampleScores(trClientSample);
+  } catch (e) {
+    $('tr-chart-meta').textContent = '';
+    $('tr-explain').textContent = '加载失败: ' + e.message;
+  }
+}
+
+function renderSampleScores(sample) {
+  const scores = sample.scale_scores || [];
+  const nsvs = sample.nsv_scores || null;
+  const lengths = sample.scale_lengths || [];
+  const m = parseInt($('tr-m').value);
+  const sel = new Set(scores.map((s, i) => [s, i]).sort((a, b) => b[0] - a[0]).slice(0, m).map(x => x[1]));
+  const mx = Math.max(...scores, 1e-9);
+  // 注意：period_score 内部输出总分 = 10（×10 约定），不是 0~1 概率；
+  // 展示为占总分比例（总和 100%），条长度仍相对最大值以突出优势尺度
+  const sum = scores.reduce((a, b) => a + b, 0) || 1;
+  $('tr-scores').innerHTML = scores.map((s, r) => {
+    const barPct = Math.max(1, Math.min(100, s / mx * 100));
+    const share = (s / sum * 100);
+    const nsvPct = nsvs ? Math.max(0, Math.min(100, nsvs[r] * 100)) : null;
+    return `<div class="bar-row">
+      <span style="width:44px; font-size:12px; color:#8b949e;">ℓ=${lengths[r]}</span>
+      <div style="flex:1;">
+        <div class="bar-track" style="height:7px;"><div class="bar-fill" style="width:${barPct.toFixed(0)}%; ${sel.has(r) ? 'background:linear-gradient(90deg,#e3b341,#e3b341);' : ''}"></div></div>
+        ${nsvPct !== null ? `<div class="bar-track" style="height:7px; margin-top:3px;"><div class="bar-fill" style="width:${nsvPct.toFixed(0)}%; background:linear-gradient(90deg,#e3b341,#f0c674);"></div></div>` : ''}
+      </div>
+      <span style="width:${nsvPct !== null ? '110' : '56'}px; font-size:11px; text-align:right; ${sel.has(r) ? 'color:#e3b341;' : 'color:#8b949e;'}">
+        评分 ${share.toFixed(1)}%${nsvPct !== null ? ` · NSV ${nsvPct.toFixed(0)}` : ''}
+      </span>
+    </div>`;
+  }).join('');
+  const selLens = [...sel].map(r => lengths[r]).join(', ');
+  const bestPeriods = (sample.periods || []).filter(p => p && p.best).map(p => Math.round(p.best));
+  const nsvNote = nsvs
+    ? ' NSV = 周期得分 ÷ 该尺度边际显存（实测标定），逐客户端 min-max 归一化到 [0,100]——显存贵的尺度会被压低，比值最高的才值得选。'
+    : '（该数据集无显存标定数据，未计算 NSV）';
+  $('tr-explain').textContent = `m=${m} 时按周期评分选中尺度 ℓ ∈ {${selLens || '—'}}。本样本各通道主导周期约 T≈${bestPeriods.length ? [...new Set(bestPeriods)].join('/') : '—'}。${nsvNote}`;
+}
+
+/* ---------- 预训练（真实运行 + 实时监控） ---------- */
+async function doPretrain() {
+  if (trPollTimer) { $('tr-pretrain-status').textContent = '已有预训练在运行，请等待完成'; return; }
+  const btn = $('tr-pretrain-btn'); btn.disabled = true;
+  // 重置本次运行的状态（注意：trPipeData 保留——每个算法的实测时空图带互不覆盖）
+  trRunId = null; trCkpt = null; trTotalSec = null;
+  trAcc = []; trLoss = []; trLastRound = undefined;
+  trClientTimes = [];
+  $('tr-prog-fill').style.width = '0%';
+  $('tr-log').textContent = '';
+  $('tr-demo4').style.display = 'none';
+  $('tr-ft-result').innerHTML = '';
+  $('tr-ft-status').textContent = '';
+  $('tr-pretrain-status').textContent = '启动中…';
+  $('tr-prog').style.display = ''; $('tr-monitor').style.display = '';
+  try {
+    const run = await api('/training/pretrain', {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({
+        dataset: $('tr-dataset').value, k: parseInt($('tr-k').value) || 10,
+        alpha: parseFloat($('tr-alpha').value), algo: $('tr-algo').value,
+        topm: parseInt($('tr-m').value), rounds: parseInt($('tr-rounds').value) || 20,
+      }),
+    });
+    trRunId = run.id;
+    setStep(3);
+    $('tr-pretrain-status').textContent = `✅ 已启动（run ${run.id}），实时监控中…`;
+    trPollTimer = setInterval(pollPretrain, 2000);
+    pollPretrain();
+  } catch (e) {
+    $('tr-pretrain-status').textContent = '启动失败: ' + e.message;
+    btn.disabled = false;
+  }
+}
+
+let trAcc = [], trLoss = [];
+function pollPretrain() {
+  if (!trRunId) return;
+  api(`/runs/${trRunId}/log?tail=4000`).then(log => {
+    const lines = (log || '').split('\n');
+    const accRe = /testACC:([\d.]+)/, lossRe = /avg_loss:([\d.]+)/, roundRe = /\[round (\d+)\]/,
+          ckptRe = /Model saved to\s*(\S+)/, totalRe = /total=([\d.]+)s$/,
+          ctRe = /^\[client-time\] round=(\d+)\s+(.*)$/;
+    for (const l of lines) {
+      const mr = l.match(roundRe);
+      if (mr) trLastRound = parseInt(mr[1]);
+      const a = l.match(accRe);
+      if (a) trAcc.push(parseFloat(a[1]));
+      const ls = l.match(lossRe);
+      if (ls) trLoss.push(parseFloat(ls[1]));
+      const c = l.match(ckptRe);
+      if (c) trCkpt = c[1];
+      const tt = l.match(totalRe);
+      if (tt) trTotalSec = parseFloat(tt[1]).toFixed(1);
+      const ct = l.match(ctRe);
+      if (ct) {
+        const times = [];
+        for (const m of ct[2].matchAll(/c(\d+):([\d.]+)s/g)) times[parseInt(m[1])] = parseFloat(m[2]);
+        trClientTimes.push({ round: parseInt(ct[1]), times });
       }
     }
-    toast(`已后台启动 ${started.length} 个 HAR baseline 任务`);
-    refreshRuns();
-  } catch (e) {
-    toast(`启动失败：${e.message}`, 'err');
-  }
+    const total = parseInt($('tr-rounds').value) || 20;
+    const done = trLastRound !== undefined ? Math.min(trLastRound + 1, total) : 0;
+    $('tr-prog-fill').style.width = (done / total * 100).toFixed(0) + '%';
+    $('tr-pretrain-status').textContent = `轮次 ${done}/${total} · testACC ${trAcc.length ? trAcc[trAcc.length - 1].toFixed(4) : '—'}`;
+    drawSpark('tr-acc-chart', trAcc, 0, 1);
+    drawSpark('tr-loss-chart', trLoss, null, null);
+    $('tr-log').textContent = lines.slice(-14).join('\n');
+    $('tr-log').scrollTop = $('tr-log').scrollHeight;
+    api('/runs').then(runs => {
+      const r = runs.find(x => x.id === trRunId);
+      if (r && r.status !== 'running') finishPretrain();
+    }).catch(() => {});
+  }).catch(() => {});
 }
-async function refreshScripts() {
-  const tbody = document.getElementById('scripts-body');
-  try {
-    scriptCache = await api('/scripts');
-    renderBaselineTags();
-    await refreshBaselineGpuOptions();
-    if (!scriptCache.length) {
-      tbody.innerHTML = '<tr><td colspan="3" class="muted">无脚本</td></tr>';
-      return;
+let trLastRound = undefined;
+function finishPretrain() {
+  if (trPollTimer) { clearInterval(trPollTimer); trPollTimer = null; }
+  trRunId = null;  // 允许下一次运行
+  $('tr-pretrain-btn').disabled = false;
+  $('tr-pretrain-status').textContent = `✅ 预训练完成 · 最终 testACC ${trAcc.length ? trAcc[trAcc.length - 1].toFixed(4) : '—'}（最后一轮 eval）`;
+  // 用实测 [client-time] 计算每客户端训练时长（最后 ≤3 轮均值），存入该算法槽位（互不覆盖）
+  const last = trClientTimes.slice(-3);
+  if (last.length) {
+    const k = last.reduce((a, x) => Math.max(a, x.times.length), 0);
+    const times = [];
+    for (let i = 0; i < k; i++) {
+      const vals = last.map(x => x.times[i]).filter(v => v != null && !isNaN(v));
+      times.push(vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null);
     }
-    tbody.innerHTML = scriptCache.map((s, i) => `
-      <tr>
-        <td>
-          <div><code>${s.path}</code></div>
-          <div style="margin-top:3px"><span class="kind-badge kind-${s.kind}">${s.kind}</span></div>
-        </td>
-        <td><div class="desc ${s.description?'':'empty'}">${s.description ? escapeHtml(s.description) : '(无说明)'}</div></td>
-        <td><button class="btn" onclick="openLaunchModal(${i})">启动 ▶</button></td>
-      </tr>
-    `).join('');
-  } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="3" class="muted">错误：${e.message}</td></tr>`;
+    trPipeData[$('tr-algo').value] = { times, nRounds: Math.min(trClientTimes.length, 3), totalSec: trTotalSec };
+    renderPipeStatic();
+    $('tr-pipe-wait').style.display = 'none';
+    $('tr-pipe-card').style.display = '';
+  } else {
+    $('tr-pipe-wait').textContent = '训练日志中未找到 [client-time] 记录（训练代码版本过旧？），时空图无法生成。';
+  }
+  setStep(4);
+  if (trCkpt) {
+    $('tr-demo4').style.display = '';
+    $('tr-ckpt-info').textContent = '预训练产物（best checkpoint）: ' + trCkpt;
+  } else {
+    $('tr-ckpt-info').textContent = '未在日志中找到 checkpoint 路径（可手动在 /legacy 查看权重）';
   }
 }
-
-function escapeHtml(s) { return s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
-
-function openLaunchModal(idx) {
-  const s = scriptCache[idx];
-  document.getElementById('launch-script-path').textContent = s.path;
-  document.getElementById('launch-desc').textContent = s.description || '(无说明)';
-  document.getElementById('launch-args').value = '';
-  document.getElementById('launch-env').value = '';
-  document.getElementById('launch-alpha').value = '__ALL__';
-  document.getElementById('launch-dataset').value = '';
-  document.getElementById('launch-num-client').value = '';
-  loadGpuOptions('launch-gpu');
-  document.getElementById('launch-eval-protocol').value = 'svm';
-  document.getElementById('launch-eval-interval').value = '1';
-  document.getElementById('launch-alpha-wrap').style.display = supportsAlphaChoice(s.path) ? 'block' : 'none';
-  document.getElementById('launch-dataset-wrap').style.display = supportsDatasetChoice(s.path) ? 'block' : 'none';
-  document.getElementById('launch-modal').style.display = 'flex';
-  document.getElementById('launch-modal').dataset.script = s.path;
-}
-function closeLaunchModal() {
-  document.getElementById('launch-modal').style.display = 'none';
-}
-async function doLaunch() {
-  const script = document.getElementById('launch-modal').dataset.script;
-  const argsRaw = document.getElementById('launch-args').value.trim();
-  const envRaw = document.getElementById('launch-env').value.trim();
-  const alphaVal = document.getElementById('launch-alpha').value.trim();
-  const datasetVal = document.getElementById('launch-dataset').value.trim();
-  const evalProtocolVal = document.getElementById('launch-eval-protocol').value.trim() || 'svm';
-  const evalIntervalVal = normalizedEvalInterval(document.getElementById('launch-eval-interval').value);
-  const gpuVal = document.getElementById('launch-gpu').value;
-  const numClientVal = document.getElementById('launch-num-client').value.trim();
-  const args = shellWords(argsRaw);
-  const envBase = {};
-  for (const line of envRaw.split(/\n/)) {
-    const t = line.trim();
-    if (!t) continue;
-    const eq = t.indexOf('=');
-    if (eq <= 0) { toast(`环境变量格式错误: ${t}`, 'err'); return; }
-    envBase[t.slice(0, eq).trim()] = t.slice(eq + 1);
-  }
-  try {
-    const selectedAlphas = (supportsAlphaChoice(script) && alphaVal === '__ALL__')
-      ? alphaChoices
-      : (supportsAlphaChoice(script) && alphaVal ? [alphaVal] : []);
-    const launches = selectedAlphas.length ? selectedAlphas : [null];
-    const runs = [];
-    for (const alpha of launches) {
-      const env = { ...envBase };
-      if (alpha) env.DIR_ALPHA = alpha;
-      if (supportsDatasetChoice(script) && datasetVal) env.DATASET = datasetVal;
-      if (gpuVal !== '') env.CUDA_VISIBLE_DEVICES = gpuVal;
-      const launchArgs = [...args, '--eval-protocol', evalProtocolVal];
-      appendEvalLaunchArgs(launchArgs, evalIntervalVal);
-      if (numClientVal) launchArgs.push('--num-client', numClientVal);
-      if (gpuVal !== '') launchArgs.push('--server-gpu', '0', '--client-gpus', '0');
-      const run = await api('/runs', {
-        method: 'POST',
-        headers: {'content-type':'application/json'},
-        body: JSON.stringify({script, args: launchArgs, env})
-      });
-      runs.push(run);
-    }
-    closeLaunchModal();
-    if (runs.length === 1) {
-      toast(`已启动 ${runs[0].id} (pid ${runs[0].pid})`);
-    } else {
-      toast(`已启动 ${runs.length} 个任务：DIR_ALPHA=${selectedAlphas.join(', ')}`);
-    }
-    refreshRuns();
-  } catch (e) {
-    toast('启动失败: ' + e.message, 'err');
-  }
+function drawSpark(cvid, series, ymin, ymax) {
+  const cv = $(cvid); const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height; ctx.clearRect(0, 0, W, H);
+  if (series.length < 2) return;
+  let lo = ymin, hi = ymax;
+  if (lo === null) { lo = Math.min(...series); hi = Math.max(...series); }
+  if (hi - lo < 1e-9) { hi = lo + 1; }
+  const X = i => 4 + i / (series.length - 1) * (W - 8);
+  const Y = v => 4 + (hi - v) / (hi - lo) * (H - 8);
+  ctx.strokeStyle = '#58a6ff'; ctx.lineWidth = 1.6; ctx.beginPath();
+  series.forEach((v, i) => { i === 0 ? ctx.moveTo(X(i), Y(v)) : ctx.lineTo(X(i), Y(v)); });
+  ctx.stroke();
+  ctx.fillStyle = '#8b949e'; ctx.font = '10px monospace';
+  ctx.fillText(series[series.length - 1].toFixed(3), W - 8, Y(series[series.length - 1]) - 3);
 }
 
-function switchTab(tab) {
-  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-  document.querySelectorAll('.tab').forEach(el => el.style.display = 'none');
-  document.getElementById('tab-' + tab).style.display = '';
-  if (tab === 'runs') refreshRuns();
-}
-
-// ---------------- Configs ----------------
-let currentConfig = null;
-let cfgDirty = false;
-async function refreshConfigs() {
+/* ---------- 微调评估 ---------- */
+async function doFinetune() {
+  if (!trCkpt) { $('tr-ft-status').textContent = '请先完成预训练'; return; }
+  const btn = $('tr-ft-btn'); btn.disabled = true;
+  $('tr-ft-status').textContent = '启动中（冻结 encoder + 线性头，5 比例 × 3 种子）…';
   try {
-    const list = await api('/configs');
-    configCache = list;
-    const el = document.getElementById('cfg-list');
-    el.innerHTML = list.map(c => `<div class="item" data-name="${c.name}" onclick="selectConfig('${c.name}')">${c.name}</div>`).join('');
-    if (currentConfig) highlightActiveConfig();
-  } catch (e) { toast('加载配置列表失败: ' + e.message, 'err'); }
-}
-async function selectConfig(name) {
-  if (cfgDirty && !confirm('当前配置有未保存修改，切换将丢弃，继续？')) return;
-  try {
-    const text = await api('/configs/' + encodeURIComponent(name));
-    currentConfig = name;
-    cfgDirty = false;
-    document.getElementById('cfg-name').textContent = name;
-    document.getElementById('cfg-text').value = text;
-    document.getElementById('cfg-save').disabled = true;
-    document.getElementById('cfg-reload').disabled = false;
-    highlightActiveConfig();
-  } catch (e) { toast('加载失败: ' + e.message, 'err'); }
-}
-function highlightActiveConfig() {
-  document.querySelectorAll('#cfg-list .item').forEach(el => {
-    el.classList.toggle('active', el.dataset.name === currentConfig);
-  });
-}
-document.getElementById('cfg-text').addEventListener('input', () => {
-  cfgDirty = true;
-  document.getElementById('cfg-save').disabled = !currentConfig;
-});
-async function saveCurrentConfig() {
-  if (!currentConfig) return;
-  const content = document.getElementById('cfg-text').value;
-  try {
-    await api('/configs/' + encodeURIComponent(currentConfig), {
-      method: 'PUT', headers: {'content-type':'application/json'}, body: JSON.stringify({content}),
+    const run = await api('/training/finetune', {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({
+        dataset: $('tr-dataset').value, k: parseInt($('tr-k').value) || 10,
+        alpha: parseFloat($('tr-alpha').value), checkpoint: trCkpt,
+      }),
     });
-    cfgDirty = false;
-    document.getElementById('cfg-save').disabled = true;
-    toast('已保存 ' + currentConfig);
-  } catch (e) { toast('保存失败: ' + e.message, 'err'); }
-}
-async function reloadCurrentConfig() {
-  if (currentConfig) selectConfig(currentConfig);
-}
-
-// ---------------- Runs ----------------
-let selectedRun = null;
-let runsCache = [];
-async function refreshRuns() {
-  try {
-    runsCache = await api('/runs');
-    const el = document.getElementById('runs-list');
-    if (!runsCache.length) { el.innerHTML = '<div class="muted" style="padding:12px">暂无任务</div>'; return; }
-    el.innerHTML = runsCache.map(r => {
-      const dur = r.ended_at ? r.ended_at - r.started_at : (Date.now()/1000) - r.started_at;
-      const envStr = Object.entries(r.env || {}).map(([k,v]) => `${k}=${v}`).join(' ');
-      const resumeTag = r.resume_available ? ' · 可续训' : '';
-      const badges = runBadges(r);
-      return `<div class="run-row ${r.id===selectedRun?'active':''}" onclick="selectRun('${r.id}')">
-        <span class="status ${r.status}">${r.status}</span>
-        <div class="meta">
-          <span class="script">${r.script}${badges ? ' ' + badges : ''}</span>
-          <span class="time">id=${r.id} · pid=${r.pid} · ${fmtTime(r.started_at)} · ${fmtDuration(dur)}${resumeTag}${envStr?' · <span class="tag">'+escapeHtml(envStr)+'</span>':''}</span>
-        </div>
-      </div>`;
-    }).join('');
-    if (selectedRun) refreshSelectedLog();
-  } catch (e) { toast('加载任务失败: ' + e.message, 'err'); }
-}
-async function selectRun(id) {
-  selectedRun = id;
-  const r = runsCache.find(x => x.id === id);
-  document.getElementById('log-title').textContent = r ? `${r.script} (${id})` : id;
-  document.getElementById('stop-btn').disabled = !r || r.status !== 'running';
-  document.getElementById('resume-btn').disabled = !r || !r.resume_available;
-  document.querySelectorAll('.run-row').forEach(el => el.classList.toggle('active', el.textContent.includes(id)));
-  refreshSelectedLog();
-}
-async function refreshSelectedLog() {
-  if (!selectedRun) return;
-  try {
-    const text = await api('/runs/' + selectedRun + '/log?tail=800');
-    const pane = document.getElementById('log-pane');
-    if (!text) {
-      pane.textContent = '(暂无日志)'; pane.classList.add('empty');
-    } else {
-      const wasAtBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 40;
-      pane.textContent = text; pane.classList.remove('empty');
-      if (wasAtBottom) pane.scrollTop = pane.scrollHeight;
-    }
-  } catch (e) { /* ignore */ }
-}
-async function stopSelected() {
-  if (!selectedRun) return;
-  if (!confirm(`确定终止任务 ${selectedRun} ？`)) return;
-  try {
-    await api('/runs/' + selectedRun + '/stop', { method: 'POST' });
-    toast('已发送终止信号');
-    setTimeout(refreshRuns, 300);
-  } catch (e) { toast('终止失败: ' + e.message, 'err'); }
-}
-
-async function stopAllRuns() {
-  const count = parseInt(document.getElementById('running-count').textContent || '0');
-  if (count === 0) { toast('没有正在运行的任务'); return; }
-  if (!confirm(`确定终止全部 ${count} 个正在运行的任务？`)) return;
-  try {
-    const res = await api('/runs/stop-all', { method: 'POST' });
-    toast(`已终止 ${res.stopped.length} 个任务` + (res.failed.length ? `，${res.failed.length} 个失败` : ''));
-    updateRunningCount();
-    refreshRuns();
-  } catch (e) { toast('终止失败: ' + e.message, 'err'); }
-}
-
-async function updateRunningCount() {
-  try {
-    const runs = await api('/runs');
-    const running = runs.filter(r => r.status === 'running');
-    const count = running.length;
-    const btn = document.getElementById('stop-all-btn');
-    const cnt = document.getElementById('running-count');
-    cnt.textContent = count;
-    if (count > 0) {
-      btn.style.display = '';
-      btn.classList.add('show');
-    } else {
-      btn.style.display = 'none';
-      btn.classList.remove('show');
-    }
-  } catch {}
-}
-
-async function resumeSelected() {
-  if (!selectedRun) return;
-  const r = runsCache.find(x => x.id === selectedRun);
-  if (!r || !r.resume_available) return;
-  if (!confirm(`继续训练当前任务 ${selectedRun} ？`)) return;
-  try {
-    const run = await api('/runs/' + selectedRun + '/resume', { method: 'POST' });
-    toast(`已继续训练 ${run.id} (pid ${run.pid})`);
-    selectedRun = run.id;
-    switchTab('runs');
-    refreshRuns();
-    selectRun(run.id);
-  } catch (e) { toast('继续训练失败: ' + e.message, 'err'); }
-}
-
-// ---------------- 日志浏览 ----------------
-let logsCache = [];
-let selectedLogPath = null;
-
-async function refreshLogs() {
-  try {
-    logsCache = await api('/logs');
-    renderLogsList();
-  } catch (e) { toast('加载日志列表失败: ' + e.message, 'err'); }
-}
-
-function renderLogsList() {
-  const kw = (document.getElementById('logs-filter').value || '').trim().toLowerCase();
-  const el = document.getElementById('logs-list');
-  const list = kw ? logsCache.filter(x => x.path.toLowerCase().includes(kw)) : logsCache;
-  if (!list.length) { el.innerHTML = '<div class="muted" style="padding:12px">无匹配文件</div>'; return; }
-  el.innerHTML = list.slice(0, 200).map(f => {
-      const kb = (f.size / 1024).toFixed(1);
-      const date = new Date(f.mtime * 1000).toLocaleString('zh-CN', { hour12: false });
-      const active = f.path === selectedLogPath;
-      return `<div class="run-row ${active?'active':''}" style="cursor:pointer" onclick="selectLogFile(${JSON.stringify(f.path)})">
-        <div class="meta" style="flex:1; min-width:0">
-          <span class="script" style="font-size:11.5px">${escapeHtml(f.path)}</span>
-          <span class="time">${kb} KB · ${date}${f.script ? ' · ' + escapeHtml(f.script) : ''}${f.resume_available ? ' · 可续训' : ''}</span>
-        </div>
-      </div>`;
-    }).join('');
-}
-
-async function selectLogFile(path) {
-  selectedLogPath = path;
-  document.getElementById('log-path-title').textContent = path;
-  document.querySelectorAll('#logs-list .run-row').forEach(el => {
-    el.classList.toggle('active', el.textContent.includes(path));
-  });
-  refreshSelectedLogFile();
-}
-
-async function refreshSelectedLogFile() {
-  if (!selectedLogPath) return;
-  const tail = document.getElementById('log-tail-size').value || '800';
-  try {
-    const text = await api('/logs/tail?path=' + encodeURIComponent(selectedLogPath) + '&tail=' + tail);
-    const pane = document.getElementById('log-file-pane');
-    if (!text) { pane.textContent = '(空文件)'; pane.classList.add('empty'); return; }
-    const wasAtBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 40;
-    pane.textContent = text; pane.classList.remove('empty');
-    if (wasAtBottom) pane.scrollTop = pane.scrollHeight;
-  } catch (e) { /* ignore */ }
-}
-
-// ---------------- 权重管理 ----------------
-let weightsCache = [];
-let selectedWeightPath = null;
-
-async function refreshWeights() {
-  try {
-    weightsCache = await api('/weights');
-    const el = document.getElementById('weights-list');
-    if (!weightsCache.length) { el.innerHTML = '<div class="muted" style="padding:12px">暂无权重</div>'; return; }
-    el.innerHTML = weightsCache.map(w => {
-      const kb = (w.size / 1024).toFixed(1);
-      const date = new Date(w.mtime * 1000).toLocaleString('zh-CN', { hour12: false });
-      const active = w.path === selectedWeightPath;
-      return `<div class="run-row ${active?'active':''}" style="cursor:pointer" onclick="selectWeight(${JSON.stringify(w.path)})">
-        <span class="status ${w.kind === 'resume' ? 'running' : 'exited'}">${w.kind}</span>
-        <div class="meta">
-          <span class="script">${escapeHtml(w.path)}</span>
-          <span class="time">${kb} KB · ${date}</span>
-        </div>
-      </div>`;
-    }).join('');
-    if (selectedWeightPath) showSelectedWeight();
-  } catch (e) { toast('加载权重失败: ' + e.message, 'err'); }
-}
-
-function selectWeight(path) {
-  selectedWeightPath = path;
-  document.getElementById('weight-title').textContent = path;
-  document.getElementById('delete-weight-btn').disabled = !selectedWeightPath;
-  document.querySelectorAll('#weights-list .run-row').forEach(el => {
-    el.classList.toggle('active', el.textContent.includes(path));
-  });
-  showSelectedWeight();
-}
-
-function showSelectedWeight() {
-  const w = weightsCache.find(x => x.path === selectedWeightPath);
-  const pane = document.getElementById('weight-pane');
-  if (!w) {
-    pane.textContent = '—';
-    pane.classList.add('empty');
-    return;
+    trRunId = run.id;
+    trPollTimer = setInterval(pollFinetune, 2000);
+    pollFinetune();
+  } catch (e) {
+    $('tr-ft-status').textContent = '启动失败: ' + e.message;
+    btn.disabled = false;
   }
-  pane.classList.remove('empty');
-  pane.textContent = JSON.stringify(w, null, 2);
+}
+function pollFinetune() {
+  if (!trRunId) return;
+  api(`/runs/${trRunId}/log?tail=2000`).then(log => {
+    const rows = [];
+    for (const l of (log || '').split('\n')) {
+      const m = l.match(/^(\d+\.\d+)% \| (.*) \| (.*)$/);
+      if (m) rows.push({ratio: m[1], acc: m[3].trim()});
+    }
+    if (rows.length) {
+      $('tr-ft-result').innerHTML = `<div class="muted" style="margin-bottom:8px;">下游微调准确率（冻结 encoder + 线性头，mean ± std）</div>
+        <table class="res-table"><tr><th>标注比例</th><th>测试准确率</th></tr>
+        ${rows.map(r => `<tr><td>${r.ratio}%</td><td>${r.acc}</td></tr>`).join('')}</table>`;
+    }
+    api('/runs').then(runs => {
+      const r = runs.find(x => x.id === trRunId);
+      if (r && r.status !== 'running') {
+        clearInterval(trPollTimer); trPollTimer = null;
+        $('tr-ft-btn').disabled = false;
+        $('tr-ft-status').textContent = '✅ 微调评估完成';
+      }
+    }).catch(() => {});
+  }).catch(() => {});
 }
 
-async function deleteSelectedWeight() {
-  if (!selectedWeightPath) return;
-  if (!confirm(`确定删除权重 ${selectedWeightPath} ？`)) return;
-  try {
-    await api('/weights?path=' + encodeURIComponent(selectedWeightPath), { method: 'DELETE' });
-    toast('已删除权重');
-    selectedWeightPath = null;
-    document.getElementById('weight-title').textContent = '选中权重查看信息';
-    document.getElementById('weight-pane').textContent = '—';
-    document.getElementById('weight-pane').classList.add('empty');
-    document.getElementById('delete-weight-btn').disabled = true;
-    refreshWeights();
-  } catch (e) { toast('删除失败: ' + e.message, 'err'); }
+/* ---------- 概览页工作流程总动画 ---------- */
+let ovRaf = null;
+function startOvAnim() {
+  if (ovRaf) return;
+  const loop = () => {
+    if (curPage !== 'overview') { stopOvAnim(); return; }
+    drawOverview(performance.now());
+    ovRaf = requestAnimationFrame(loop);
+  };
+  loop();
 }
+function stopOvAnim() { if (ovRaf) { cancelAnimationFrame(ovRaf); ovRaf = null; } }
 
-// ---------------- 自动刷新 ----------------
-setInterval(() => { updateRunningCount(); }, 3000);
-updateRunningCount();
-setInterval(() => {
-  if (document.getElementById('tab-gpus').style.display !== 'none'
-      && document.getElementById('gpu-auto').checked) refreshGpus();
-}, 5000);
-setInterval(() => {
-  if (document.getElementById('tab-runs').style.display !== 'none'
-      && document.getElementById('runs-auto').checked) refreshRuns();
-}, 3000);
-setInterval(() => {
-  if (document.getElementById('tab-logs').style.display !== 'none'
-      && document.getElementById('logs-auto').checked) {
-    refreshLogs();
-    refreshSelectedLogFile();
+function drawOverview(now) {
+  const cv = $('ov-canvas'); const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const t = now / 1000;
+  const NODES = [
+    { title: '① 非 IID 客户端', sub: 'Dirichlet 分区' },
+    { title: '② 周期评分', sub: 'STFT + ACF' },
+    { title: '③ 尺度选择', sub: 'top-m + 拼接' },
+    { title: '④ 联邦训练', sub: '尺度分片聚合' },
+    { title: '⑤ 下游评估', sub: 'SVM / 推理' },
+  ];
+  const nw = 150, y = 34, nh = 150, gap = (W - 5 * nw) / 6;
+  const xs = NODES.map((_, i) => gap + i * (nw + gap));
+
+  // 节点框 + 标题 + 箭头粒子
+  for (let i = 0; i < 5; i++) {
+    const x = xs[i];
+    ctx.fillStyle = '#161b22';
+    ctx.strokeStyle = i === 3 ? 'rgba(227,179,65,.55)' : '#2a313a';
+    ctx.fillRect(x, y, nw, nh);
+    ctx.strokeRect(x, y, nw, nh);
+    ctx.fillStyle = '#e6edf3'; ctx.font = '13px sans-serif';
+    ctx.fillText(NODES[i].title, x + 8, y + 22);
+    ctx.fillStyle = '#8b949e'; ctx.font = '10px sans-serif';
+    ctx.fillText(NODES[i].sub, x + 8, y + 36);
+    if (i < 4) {
+      const ax = x + nw + 2, ax2 = xs[i + 1] - 2, ay = y + nh / 2;
+      ctx.strokeStyle = 'rgba(139,148,158,.5)';
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(ax2, ay); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(ax2, ay); ctx.lineTo(ax2 - 7, ay - 4); ctx.lineTo(ax2 - 7, ay + 4);
+      ctx.closePath(); ctx.fillStyle = 'rgba(139,148,158,.8)'; ctx.fill();
+      for (let p = 0; p < 3; p++) {
+        const ph = (t * 0.7 + p / 3 + i * 0.13) % 1;
+        ctx.fillStyle = PALETTE[(p + i) % PALETTE.length];
+        ctx.beginPath(); ctx.arc(ax + ph * (ax2 - ax), ay, 3, 0, Math.PI * 2); ctx.fill();
+      }
+    }
   }
-}, 5000);
 
-// ---------------- init ----------------
+  const miniSine = (x, yy, w, h, color, phase, k) => {
+    ctx.strokeStyle = color; ctx.lineWidth = 1.4; ctx.beginPath();
+    for (let i = 0; i <= 40; i++) {
+      const px = x + i / 40 * w;
+      const py = yy + h / 2 + Math.sin(i / 40 * Math.PI * (4 + k) + phase + t * 2) * h * 0.32;
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  };
+
+  // ① 三个客户端（不同颜色=不同分布）
+  for (let i = 0; i < 3; i++) {
+    const yy = y + 46 + i * 32;
+    ctx.strokeStyle = '#2a313a'; ctx.strokeRect(xs[0] + 8, yy, nw - 16, 24);
+    miniSine(xs[0] + 12, yy + 2, nw - 24, 20, PALETTE[i % PALETTE.length], i * 1.3, i);
+    ctx.fillStyle = '#8b949e'; ctx.font = '9px sans-serif';
+    ctx.fillText('客户端 ' + (i + 1), xs[0] + 12, yy + 12);
+  }
+
+  // ② 频谱条 + ACF 峰
+  for (let b = 0; b < 7; b++) {
+    const bh = 14 + 26 * (0.5 + 0.5 * Math.sin(t * 3 + b * 0.9));
+    ctx.fillStyle = PALETTE[b % PALETTE.length];
+    ctx.globalAlpha = 0.75;
+    ctx.fillRect(xs[1] + 10 + b * 11, y + 62 - bh, 8, bh);
+  }
+  ctx.globalAlpha = 1;
+  miniSine(xs[1] + 10, y + 86, nw - 20, 40, '#e3b341', 2.0, 2);
+
+  // ③ NSV 尺度选择：每尺度 s（得分，蓝条）÷ g（显存，红条），s/g 最高的 2 个尺度被选中
+  ctx.fillStyle = '#e3b341'; ctx.font = '9px sans-serif';
+  ctx.fillText('NSV = s_r ÷ g_r（每 MB 价值）', xs[2] + 8, y + 48);
+  const sSim = [0.25, 0.95, 0.4, 0.3, 0.85, 0.35, 0.45, 0.2];
+  const gSim = [35, 28, 42, 40, 30, 45, 50, 38];
+  const ratios = sSim.map((s, i) => s / gSim[i]);
+  const top2 = ratios.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]).slice(0, 2).map(x => x[1]);
+  const colW = 12;
+  for (let r = 0; r < 8; r++) {
+    const bx = xs[2] + 14 + r * (colW + 3.5);
+    const base = y + 96;
+    const sel = top2.includes(r);
+    const pulse = sel ? 0.5 + 0.5 * Math.sin(t * 3.2 + r) : 0;
+    // 显存条 g（红色）
+    ctx.fillStyle = 'rgba(248,81,73,.55)';
+    ctx.fillRect(bx, base - gSim[r] * 0.45, colW - 3, gSim[r] * 0.45);
+    // 得分条 s（蓝色）
+    ctx.fillStyle = sel ? `rgba(227,179,65,${0.6 + 0.4 * pulse})` : 'rgba(88,166,255,.75)';
+    ctx.fillRect(bx + 3, base - sSim[r] * 40, colW - 3, sSim[r] * 40);
+    if (sel) {
+      ctx.strokeStyle = `rgba(227,179,65,${0.6 + 0.4 * pulse})`;
+      ctx.strokeRect(bx - 2, base - gSim[r] * 0.45 - 3, colW + 2, gSim[r] * 0.45 + 4);
+      ctx.fillStyle = '#e3b341';
+      ctx.fillText('★', bx + 1, base - gSim[r] * 0.45 - 6);
+    }
+  }
+  ctx.fillStyle = '#8b949e'; ctx.font = '8px sans-serif';
+  ctx.fillText('蓝=得分 s · 红=显存 g', xs[2] + 8, y + 110);
+  ctx.strokeStyle = 'rgba(227,179,65,.7)';
+  ctx.beginPath();
+  ctx.moveTo(xs[2] + nw / 2, y + 116);
+  ctx.lineTo(xs[2] + nw / 2, y + 130);
+  ctx.lineTo(xs[2] + nw / 2 - 5, y + 125);
+  ctx.moveTo(xs[2] + nw / 2, y + 130);
+  ctx.lineTo(xs[2] + nw / 2 + 5, y + 125);
+  ctx.stroke();
+  ctx.fillStyle = '#e3b341';
+  ctx.fillRect(xs[2] + 14, y + 132, nw - 28, 8);
+  ctx.fillStyle = '#8b949e'; ctx.font = '9px sans-serif';
+  ctx.fillText('拼接特征', xs[2] + 14, y + 144);
+
+  // ④ 客户端 ↔ 服务器粒子
+  const cx4 = xs[3] + nw - 26, cy4 = y + nh / 2;
+  ctx.fillStyle = '#e3b341';
+  ctx.beginPath(); ctx.arc(cx4, cy4, 14, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1a1400'; ctx.font = '9px sans-serif';
+  ctx.fillText('服务器', cx4 - 15, cy4 + 3);
+  for (let c = 0; c < 3; c++) {
+    const cyc = y + 60 + c * 28;
+    ctx.fillStyle = '#30363d'; ctx.strokeStyle = '#484f58';
+    ctx.fillRect(xs[3] + 10, cyc - 8, 22, 16);
+    ctx.strokeRect(xs[3] + 10, cyc - 8, 22, 16);
+    const ph = (t * 0.8 + c * 0.33) % 1;
+    const going = ph < 0.5;
+    const q = going ? ph * 2 : (ph - 0.5) * 2;
+    const fx = xs[3] + 34 + q * (cx4 - xs[3] - 40);
+    const fy = cyc + (cy4 - cyc) * q;
+    ctx.fillStyle = going ? '#58a6ff' : '#e3b341';
+    ctx.beginPath(); ctx.arc(fx, fy, 3, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // ⑤ 准确率条 + ✓
+  const badgeX = xs[4] + nw / 2 - 16;
+  ctx.fillStyle = 'rgba(63,185,80,.15)'; ctx.strokeStyle = '#3fb950';
+  ctx.fillRect(badgeX, y + 46, 32, 26);
+  ctx.strokeRect(badgeX, y + 46, 32, 26);
+  ctx.fillStyle = '#3fb950'; ctx.font = 'bold 14px sans-serif';
+  ctx.fillText('✓', badgeX + 10, y + 64);
+  for (let b = 0; b < 5; b++) {
+    const bh = 12 + b * 10 * (0.55 + 0.45 * Math.sin(t * 2.4 + b));
+    ctx.fillStyle = b < 3 ? '#58a6ff' : '#e3b341';
+    ctx.fillRect(xs[4] + 14 + b * 20, y + 116 - bh, 14, bh);
+  }
+  ctx.fillStyle = '#8b949e'; ctx.font = '9px sans-serif';
+  ctx.fillText('分类准确率', xs[4] + 14, y + 132);
+
+  // 底部说明
+  ctx.fillStyle = '#8b949e'; ctx.font = '11px sans-serif';
+  ctx.fillText('周期评分 → top-m 尺度裁剪 → 拼接训练 → 尺度分片联邦聚合 → 下游 SVM / 推理评估', 8, H - 10);
+}
+
+/* ---------- 联邦流水线时空图（双槽位持久化：每个算法最近一次实测，互不覆盖） ---------- */
+let trTotalSec = null;
+let trClientTimes = [];   // 当前运行: [{round, times: [c0秒, c1秒, ...]}]
+let trPipeData = { spilter: null, fedcsl: null };  // 每算法最近一次完成的实测 {times, nRounds, totalSec}
+
+function renderPipeStatic() {
+  const cv = $('pipe-canvas'); const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const labelW = 64, rowH = 13;
+  const wAgg = 1.0, wDist = 0.5;  // 聚合/分发为示意段（未实测），标注在图例
+  const redColor = () => 'rgba(248,81,73,.75)';
+  const goldColor = i => {
+    const m = (trPart && trPart.clients[i]) ? trPart.clients[i].selected.length : 2;
+    const t = Math.min(1, m / 8);
+    return `rgba(227,179,65,${0.45 + 0.5 * (1 - t)})`;
+  };
+  const bands = [
+    { key: 'fedcsl', title: '全尺度 FedCSL（m=8）', color: redColor },
+    { key: 'spilter', title: 'Spilter（按周期评分裁剪 m）', color: goldColor },
+  ];
+  const realBands = bands.filter(b => trPipeData[b.key] && trPipeData[b.key].times.length);
+  if (!realBands.length) return;
+  const kDisp = Math.min(10, Math.max(...realBands.map(b => trPipeData[b.key].times.length)));
+  const maxTotal = Math.max(...realBands.map(b => Math.max(...trPipeData[b.key].times))) + wAgg + wDist;
+  const unitPx = (W - labelW - 150) / maxTotal;
+  const bandH = (kDisp + 1) * rowH + 36;
+
+  const drawBand = (y0, b, data) => {
+    const makespan = Math.max(...data.times.slice(0, kDisp));
+    ctx.fillStyle = '#e6edf3'; ctx.font = '12px sans-serif';
+    ctx.fillText(`${b.title} · 实测（每客户端训练秒数，取最后 ${data.nRounds} 轮均值）`, labelW, y0 - 6);
+    for (let i = 0; i < kDisp; i++) {
+      const yy = y0 + i * rowH;
+      const t = data.times[i] != null ? data.times[i] : 1.0;
+      ctx.fillStyle = '#8b949e'; ctx.font = '10px sans-serif';
+      ctx.fillText('客户端 ' + i, 4, yy + 10);
+      const barW = t * unitPx;
+      ctx.fillStyle = b.color(i);
+      ctx.fillRect(labelW, yy + 3, barW - 2, rowH - 6);
+      ctx.strokeStyle = 'rgba(139,148,158,.8)';
+      ctx.beginPath(); ctx.moveTo(labelW + barW, yy); ctx.lineTo(labelW + barW, yy + rowH - 2); ctx.stroke();
+      const waitW = (makespan - t) * unitPx;
+      if (waitW > 3) {
+        ctx.save();
+        ctx.beginPath(); ctx.rect(labelW + barW, yy + 3, waitW - 2, rowH - 6); ctx.clip();
+        ctx.strokeStyle = 'rgba(139,148,158,.35)'; ctx.lineWidth = 1;
+        for (let d = -rowH; d < waitW + rowH; d += 6) {
+          ctx.beginPath(); ctx.moveTo(labelW + barW + d, yy + rowH); ctx.lineTo(labelW + barW + d + rowH, yy); ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+    const serverY = y0 + kDisp * rowH + 2;
+    ctx.fillStyle = '#e3b341'; ctx.font = '10px sans-serif';
+    ctx.fillText('服务器', 4, serverY + 10);
+    const bucketX = labelW + makespan * unitPx;
+    ctx.fillStyle = '#e3b341'; ctx.fillRect(bucketX, serverY + 2, wAgg * unitPx - 2, rowH - 6);
+    ctx.fillStyle = '#58a6ff'; ctx.fillRect(bucketX + wAgg * unitPx, serverY + 2, wDist * unitPx - 2, rowH - 6);
+    ctx.strokeStyle = '#f85149'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(bucketX, y0 - 12); ctx.lineTo(bucketX, serverY + rowH); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#f85149'; ctx.font = '10px sans-serif';
+    ctx.fillText('最慢客户端 ' + makespan.toFixed(1) + 's → 聚合', bucketX + 3, y0 + 8);
+    return makespan;
+  };
+
+  const drawPlaceholderBand = (y0, title) => {
+    const h = (kDisp + 1) * rowH;
+    ctx.strokeStyle = 'rgba(139,148,158,.4)'; ctx.setLineDash([6, 4]);
+    ctx.strokeRect(labelW, y0 - 8, W - labelW - 160, h + 4);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#8b949e'; ctx.font = '12px sans-serif';
+    ctx.fillText(title + '（尚未训练）', labelW + 6, y0 + 4);
+    ctx.fillText('切换算法并点「▶ 开始预训练」，完成后自动补上', labelW + 6, y0 + 22);
+  };
+
+  const makespans = {};
+  bands.forEach((b, bi) => {
+    const y0 = 26 + bi * bandH;
+    const data = trPipeData[b.key];
+    if (data) makespans[b.key] = drawBand(y0, b, data);
+    else drawPlaceholderBand(y0, b.title);
+  });
+  // 双带对比标注
+  if (makespans.spilter && makespans.fedcsl) {
+    const ratio = makespans.spilter / makespans.fedcsl;
+    const y2 = 26 + bandH;
+    ctx.fillStyle = '#e3b341'; ctx.font = 'bold 12px sans-serif';
+    ctx.fillText(`← Spilter 每轮训练耗时 ≈ 全尺度的 ${(ratio * 100).toFixed(0)}%（实测木桶对比）`, labelW + makespans.spilter * unitPx + 20, y2 - 8);
+  }
+  // 图例
+  const lgY = H - 10;
+  ctx.font = '10px sans-serif';
+  ctx.fillStyle = 'rgba(248,81,73,.75)'; ctx.fillRect(labelW, lgY - 8, 12, 8); ctx.fillStyle = '#8b949e'; ctx.fillText('全尺度条', labelW + 16, lgY);
+  ctx.fillStyle = '#e3b341'; ctx.fillRect(labelW + 86, lgY - 8, 12, 8); ctx.fillStyle = '#8b949e'; ctx.fillText('Spilter 条（越亮 m 越小）', labelW + 102, lgY);
+  ctx.fillStyle = '#8b949e'; ctx.fillText('╱╱ 等待（木桶）', labelW + 292, lgY);
+  ctx.fillStyle = '#e3b341'; ctx.fillRect(labelW + 382, lgY - 8, 12, 8); ctx.fillStyle = '#8b949e'; ctx.fillText('聚合（示意）', labelW + 398, lgY);
+  ctx.fillStyle = '#58a6ff'; ctx.fillRect(labelW + 468, lgY - 8, 12, 8); ctx.fillStyle = '#8b949e'; ctx.fillText('分发（示意）', labelW + 484, lgY);
+  const parts = [];
+  for (const b of bands) {
+    const d = trPipeData[b.key];
+    parts.push(d ? `${b.title} 已训练（${d.nRounds} 轮均值，整轮含 eval ≈ ${d.totalSec || '—'}s）` : `${b.title} 未训练`);
+  }
+  $('pipe-meta').textContent = `实测数据（训练日志 [client-time]）：${parts.join('；')}。聚合/分发段为示意长度。`;
+}
+
+/* ---------- 推理页 ---------- */
+let datasets = [], weightsAll = [], curDs = 'HAR', curSample = null;
+async function refreshDatasets() {
+  const r = await api('/inference/datasets');
+  datasets = r.datasets || [];
+  const html = datasets.map(d => `<option value="${d.name}">${d.name}（${d.samples} 样本 · ${d.channels} 通道 · ${d.classes} 类）</option>`).join('');
+  $('s5-dataset').innerHTML = html;
+  try { weightsAll = await api('/weights'); } catch (e) { weightsAll = []; }
+  curDs = datasets.length ? datasets[0].name : '';
+  await onDatasetChanged();
+}
+async function onDatasetChanged() {
+  const pool = weightsAll.filter(w => w.path.toLowerCase().includes(curDs.toLowerCase()) && !w.path.includes('/resume/'));
+  $('s5-ckpt').innerHTML = pool.map(w => `<option value="${w.path}">${w.path.split('/').pop()}</option>`).join('') || '<option value="">（无匹配 checkpoint）</option>';
+  await loadSample(0);
+}
+async function loadSample(i) {
+  const info = datasets.find(d => d.name === curDs); if (!info) return;
+  if (!(i >= 0) || i >= info.samples) i = 0;
+  $('s5-index').value = i;
+  try {
+    curSample = await api(`/inference/sample?dataset=${encodeURIComponent(curDs)}&index=${i}`);
+    drawChart('s5-chart', curSample, true);
+    $('s5-meta').textContent = `样本 #${curSample.index} · ${curSample.channels.length} 通道 × ${curSample.channels[0].length} 长度 · 真实标签 ${curSample.label} · 周期评分选中的长度: ${(curSample.selected_scales || []).map(r => curSample.scale_lengths[r]).join(', ') || '—'}`;
+  } catch (e) { $('s5-meta').textContent = '加载失败: ' + e.message; }
+}
+function randomSample() {
+  const info = datasets.find(d => d.name === curDs); if (!info) return;
+  loadSample(Math.floor(Math.random() * info.samples));
+}
+$('s5-dataset').addEventListener('change', () => { curDs = $('s5-dataset').value; onDatasetChanged(); });
+$('s5-index').addEventListener('change', () => loadSample(parseInt($('s5-index').value) || 0));
+
+function drawChart(cvid, sample, withPeriods) {
+  const cv = $(cvid); const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height; ctx.clearRect(0, 0, W, H);
+  const C = sample.channels.length, T = sample.channels[0].length;
+  const padL = 34, padR = 26, padT = 14, padB = 22;
+  let vmin = Infinity, vmax = -Infinity;
+  for (const ch of sample.channels) for (const v of ch) { if (v < vmin) vmin = v; if (v > vmax) vmax = v; }
+  if (vmax === vmin) vmax = vmin + 1;
+  const plotW = W - padL - padR;
+  const X = i => padL + i / (T - 1) * plotW;
+  const Y = v => padT + (vmax - v) / (vmax - vmin) * (H - padT - padB);
+  ctx.font = '10px monospace'; ctx.fillStyle = '#8b949e';
+  for (let g = 0; g <= 4; g++) {
+    const yy = padT + g / 4 * (H - padT - padB);
+    ctx.strokeStyle = 'rgba(139,148,158,.14)';
+    ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(W - padR, yy); ctx.stroke();
+    ctx.fillText((vmax - g / 4 * (vmax - vmin)).toFixed(2), 3, yy + 3);
+  }
+  const show = Math.min(C, 9);
+  for (let c = 0; c < C; c++) {
+    ctx.strokeStyle = PALETTE[c % PALETTE.length];
+    ctx.globalAlpha = c < show ? 0.9 : 0.22; ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (let t = 0; t < T; t++) { const x = X(t), y = Y(sample.channels[c][t]); t === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  if (withPeriods && sample.periods) {
+    for (let c = 0; c < Math.min(sample.periods.length, show); c++) {
+      const p = sample.periods[c] && sample.periods[c].best;
+      if (!p || p < 2 || p > T) continue;
+      const color = PALETTE[c % PALETTE.length];
+      const wPx = p / (T - 1) * plotW;
+      let x0 = padL + 0.62 * plotW;
+      if (x0 + wPx > W - padR) x0 = Math.max(padL, W - padR - wPx - 4);
+      const t0i = Math.max(0, Math.round((x0 - padL) / plotW * (T - 1)));
+      const t1i = Math.min(T - 1, t0i + Math.max(1, Math.round(p)));
+      ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = 3;
+      ctx.shadowColor = color; ctx.shadowBlur = 8; ctx.globalAlpha = 0.95;
+      ctx.beginPath();
+      for (let t = t0i; t <= t1i; t++) { const x = X(t), y = Y(sample.channels[c][t]); t === t0i ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+      ctx.stroke(); ctx.restore();
+      const yTop = Y(Math.max(...sample.channels[c].slice(t0i, t1i + 1))) - 6;
+      ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.globalAlpha = 0.9;
+      ctx.beginPath(); ctx.moveTo(x0, yTop); ctx.lineTo(x0, yTop + 8); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x0 + wPx, yTop); ctx.lineTo(x0 + wPx, yTop + 8); ctx.stroke();
+      ctx.fillStyle = color; ctx.fillText('T≈' + Math.round(p), x0 + wPx + 3, yTop + 8);
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+async function runInfer() {
+  const ckpt = $('s5-ckpt').value;
+  const idx = parseInt($('s5-index').value) || 0;
+  if (!ckpt) { $('s5-result').innerHTML = '<div class="muted">请先选择模型权重</div>'; return; }
+  const btn = $('s5-run'); btn.disabled = true; btn.textContent = '推理中…';
+  $('s5-result').innerHTML = '<div class="muted">推理中（首次需拟合分类器，约 10~60s）…</div>';
+  try {
+    const r = await api('/inference/predict', {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({dataset: curDs, checkpoint: ckpt, index: idx}),
+    });
+    const top = r.scores[0];
+    $('s5-result').innerHTML = `
+      <div class="badge ${r.correct ? 'ok' : 'bad'}">${r.correct ? '✓' : '✗'} 预测类别: ${r.pred_class}
+        <div style="font-size:13px; font-weight:400; margin-top:4px;">置信度 ${(top.prob * 100).toFixed(1)}%</div>
+      </div>
+      <div class="muted" style="margin-bottom:8px;">类别置信度（Softmax）</div>
+      ${r.scores.map(s => `
+        <div class="bar-row">
+          <span style="width:24px; font-size:12px; color:#8b949e;">${s.class}</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${(s.prob * 100).toFixed(1)}%"></div></div>
+          <span style="width:48px; font-size:12px; text-align:right; color:#8b949e;">${(s.prob * 100).toFixed(1)}%</span>
+        </div>`).join('')}
+      <div class="muted" style="margin-top:12px;">真实标签: ${r.label} · bs=1 前向 ${r.forward_ms} ms · 分类 ${r.svm_ms} ms · 特征维度 ${r.feature_dim}</div>
+      <div class="muted">模型: ${ckpt.split('/').pop()}</div>`;
+  } catch (e) {
+    $('s5-result').innerHTML = `<div class="muted">推理失败: ${e.message}</div>`;
+  } finally { btn.disabled = false; btn.textContent = '▶ 推理'; }
+}
+
+/* ---------- 初始化 ---------- */
 (async () => {
-  try {
-    const h = await api('/health');
-    document.getElementById('project-root').textContent = h.project_root;
-  } catch {}
-  refreshGpus();
+  gpuAutoRefresh();
+  refreshDatasets().catch(e => { $('s5-meta').textContent = '数据集加载失败: ' + e.message; });
+  // 自动化回归测试钩子（?demotest=1 时自动跑 标定→选客户端→选样本 全流程，结果写入 title）
+  if (new URLSearchParams(location.search).has('demotest')) {
+    try {
+      await doCalibrate();
+      if (!trPart) throw new Error('calibrate no partition');
+      pickClient(0);
+      await pickClientSample(0);
+      document.title = 'DEMOTEST-OK: ' + $('tr-chart-meta').textContent + ' | ' + $('tr-scores').innerHTML.length + ' bytes scores';
+    } catch (e) {
+      document.title = 'DEMOTEST-FAIL: ' + e.message;
+    }
+  }
 })();
 </script>
 </body>

@@ -633,10 +633,112 @@ def _plan_unified_milp(nsv_scores, scale_costs, budgets, coverage_target, streng
         ]
         return client_selected, coverage, info_log
 
+    except ImportError:
+        pass  # fall through to scipy.milp (HiGHS)
+    except Exception as _e:  # e.g. GurobiError (license expired) or bad status
+        print(
+            f"_plan_unified_milp: gurobipy failed ({type(_e).__name__}: {_e}); "
+            f"falling back to scipy.milp (HiGHS).",
+            flush=True,
+        )
+
+    # ── scipy.milp (HiGHS) fallback ──
+    try:
+        from scipy.optimize import milp, LinearConstraint, Bounds
+        from scipy.sparse import coo_matrix
+
+        n_bin = N * R
+        n_slack = 2 * R
+        n_var = n_bin + n_slack
+
+        _c = np.zeros(n_var, dtype=np.float64)
+        for _cc in range(N):
+            for _ss in range(R):
+                _c[_cc * R + _ss] = -(
+                    float(nsv_scores[_cc][_ss]) - communication_penalty * float(comm_norm[_ss])
+                )
+        for _ss in range(R):
+            _c[n_bin + _ss] = lam
+            _c[n_bin + R + _ss] = lam
+
+        _integrality = np.zeros(n_var, dtype=np.uint8)
+        _integrality[:n_bin] = 1
+        _lb = np.zeros(n_var, dtype=np.float64)
+        _ub = np.full(n_var, np.inf, dtype=np.float64)
+        _ub[:n_bin] = 1.0
+
+        _rows, _cols, _vals = [], [], []
+        _row_lb, _row_ub = [], []
+        _row = 0
+        for _cc in range(N):
+            for _ss in range(R):
+                _rows.append(_row)
+                _cols.append(_cc * R + _ss)
+                _vals.append(float(scale_costs[_ss]))
+            _row_lb.append(-np.inf)
+            _row_ub.append(float(budgets[_cc]))
+            _row += 1
+        for _ss in range(R):
+            for _cc in range(N):
+                _rows.append(_row)
+                _cols.append(_cc * R + _ss)
+                _vals.append(1.0)
+            _rows.append(_row)
+            _cols.append(n_bin + _ss)
+            _vals.append(1.0)
+            _row_lb.append(float(target_lo))
+            _row_ub.append(np.inf)
+            _row += 1
+            for _cc in range(N):
+                _rows.append(_row)
+                _cols.append(_cc * R + _ss)
+                _vals.append(1.0)
+            _rows.append(_row)
+            _cols.append(n_bin + R + _ss)
+            _vals.append(-1.0)
+            _row_lb.append(-np.inf)
+            _row_ub.append(float(target_hi))
+            _row += 1
+
+        _a = coo_matrix((_vals, (_rows, _cols)), shape=(_row, n_var))
+        res = milp(
+            c=_c,
+            integrality=_integrality,
+            bounds=Bounds(_lb, _ub),
+            constraints=LinearConstraint(_a, np.asarray(_row_lb), np.asarray(_row_ub)),
+            options={"time_limit": 5.0},
+        )
+        if res.status not in (0, 1) or res.x is None:
+            print(
+                f"_plan_unified_milp: scipy.milp failed (status={res.status}, {res.message}); "
+                f"returning None (caller falls back to two-phase knapsack).",
+                flush=True,
+            )
+            return None
+        client_selected = [[] for _ in range(N)]
+        for _cc in range(N):
+            for _ss in range(R):
+                if res.x[_cc * R + _ss] > 0.5:
+                    client_selected[_cc].append(_ss)
+        coverage = np.zeros(R, dtype=np.int64)
+        for sel in client_selected:
+            for _ss in sel:
+                coverage[_ss] += 1
+        total_value = sum(nsv_scores[_cc][_ss] for _cc, sel in enumerate(client_selected) for _ss in sel)
+        total_upload_bytes = sum(comm_costs[_ss] for sel in client_selected for _ss in sel)
+        info_log = [
+            f"  unified-milp (scipy/HiGHS): strength={strength:.2f} lambda={lam:.1f} "
+            f"target=[{target_lo},{target_hi}] comm_penalty={communication_penalty:.3f}",
+            f"  final: coverage={coverage.tolist()} total_NSV={total_value:.4f} "
+            f"costs_per_client={[len(s) for s in client_selected]}",
+            f"  communication: upload={total_upload_bytes / 1024.0 / 1024.0:.3f}MiB "
+            f"round_trip={2.0 * total_upload_bytes / 1024.0 / 1024.0:.3f}MiB",
+        ]
+        return client_selected, coverage, info_log
     except ImportError as e:
         raise RuntimeError(
-            f"_plan_unified_milp: gurobipy not available ({e}). "
-            f"Install gurobipy or disable knapsack_lagrangian mode."
+            f"_plan_unified_milp: scipy.milp not available ({e}). "
+            f"Install scipy>=1.9 or disable knapsack_lagrangian mode."
         ) from e
 
 
@@ -1797,8 +1899,10 @@ def _train_client_worker(
         if device is not None and device.type == "cuda":
             torch.cuda.synchronize(device)
             torch.cuda.reset_peak_memory_stats(device)
+        _train_t0 = time.perf_counter()
         losses = c.train(X_fed[idx], epochs=numEpoch, batch_size=batch_size,
                          epoch_idx=-1, lr=lr)
+        result["train_sec"] = time.perf_counter() - _train_t0
         actual_peak_mem_mb = None
         if device is not None and device.type == "cuda":
             torch.cuda.synchronize(device)
@@ -2973,6 +3077,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         client_scale_states = [None] * numClient
         client_scale_indices = [[] for _ in range(numClient)]
         client_actual_peaks = {i: None for i in range(numClient)}
+        client_train_secs = {i: None for i in range(numClient)}
 
         server_state_cpu = _state_dict_to_cpu(server.model.state_dict())
         client_scale_plans = cached_client_scale_plans
@@ -3063,7 +3168,21 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                     # Collect actual peak for per-round summary
                     if result.get("actual_peak_mem_mb") is not None:
                         client_actual_peaks[idx] = result["actual_peak_mem_mb"]
+                    if result.get("train_sec") is not None:
+                        client_train_secs[idx] = result["train_sec"]
         train_stage_sec = time.perf_counter() - train_stage_t0
+
+        # ----- per-client 实际训练时长（供演示系统流水线时空图使用） -----
+        if any(v is not None for v in client_train_secs.values()):
+            time_str = "  ".join(
+                f"c{cid}:{client_train_secs[cid]:.2f}s"
+                if client_train_secs[cid] is not None else f"c{cid}:N/A"
+                for cid in sorted(client_train_secs)
+            )
+            time_line = f"[client-time] round={round} {time_str}"
+            print(time_line, flush=True)
+            with open(logTxt, mode="a+", encoding="utf-8") as f:
+                f.write(time_line + "\n")
 
         # ----- per-round actual GPU peak memory summary -----
         if any(v is not None for v in client_actual_peaks.values()):

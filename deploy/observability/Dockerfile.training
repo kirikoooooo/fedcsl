@@ -3,9 +3,12 @@
 # Build from the repository root:
 #   docker build -f deploy/observability/Dockerfile.training -t fedcsl-train:observe .
 #
-# The base image tag should match environment.yml (PyTorch 2.4.1 / CUDA 12.1).
-# If your registry mirror differs, change the FROM prefix.
-FROM docker.m.daocloud.io/pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime
+# Override BASE_IMAGE with a reachable registry mirror when needed. The tag
+# should match environment.yml (PyTorch 2.4.1 / CUDA 12.1).
+ARG BASE_IMAGE=docker.m.daocloud.io/pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime
+FROM ${BASE_IMAGE}
+
+ARG PIP_INDEX_URL=https://pypi.org/simple
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
@@ -17,15 +20,19 @@ WORKDIR /opt/fedcsl
 # Code only; datasets and checkpoints live on the fedcsl-work PVC.
 COPY . /opt/fedcsl
 
-# environment.yml is the authoritative pin. These are the runtime deps needed by
-# FedCSL_All.py; adjust versions if you need exact research reproducibility.
-RUN pip install --no-cache-dir \
-      scikit-learn \
-      sktime \
-      tsaug \
-      pandas \
-      pyyaml \
-      psutil \
+# Pin the runtime deps close to the local CSL conda env so the pipeline behaves
+# the same on the workstation and in the cluster. environment.yml is the
+# authoritative lock for full research reproducibility.
+RUN pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" \
+      "numpy==1.26.4" \
+      "scipy==1.10.1" \
+      "pandas==2.0.3" \
+      "scikit-learn==1.3.2" \
+      "sktime==0.29.1" \
+      "tsaug==0.2.1" \
+      "matplotlib==3.7.2" \
+      "pyyaml==6.0.2" \
+      "psutil" \
     && chmod +x /opt/fedcsl/deploy/argo/entrypoint.sh
 
 ENTRYPOINT ["/opt/fedcsl/deploy/argo/entrypoint.sh"]

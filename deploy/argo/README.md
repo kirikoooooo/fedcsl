@@ -7,6 +7,11 @@ YAML-validated on the workstation; a GPU Kubernetes cluster is required to run
 them. The same stage commands can be executed locally with
 `python -m observability.pipeline` (see `docs/observability_argo_prom_grafana_design.md`).
 
+For the **single-node Windows/WSL2 + RTX 4060** cluster, use the k3s overlay in
+[`local/`](local/README.md). It bypasses the NVIDIA device plugin because WSL2
+exposes GPUs via `/dev/dxg`; pretrain/finetune pods mount the WSL driver tree and
+run privileged.
+
 ## Files
 
 | File | Purpose |

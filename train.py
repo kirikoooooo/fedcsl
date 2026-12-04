@@ -124,6 +124,7 @@ class LearningShapeletsCL:
         self.Previous_Model = None
         self.Selected_Scales = None
         self.Cached_Scale_Scores = None
+        self.Capacity_Slot_Masks = None
 
         self.shapelet_weight = shapelet_weight
         self.config = config
@@ -396,6 +397,7 @@ class LearningShapeletsCL:
             "random_topm",
             "local-random-topm",
             "random-local-topm",
+            "capacity_csv",
         ):
             return "stitched"
         mode = str(spilter_cfg.get("selected_scale_training", "per_scale")).strip().lower()
@@ -409,16 +411,17 @@ class LearningShapeletsCL:
         }
         return aliases.get(mode, mode)
 
-    def _forward_spilter_submodel_tensors(self, model, x, selected_scales):
+    def _forward_spilter_submodel_tensors(self, model, x, selected_scales, slot_masks=None):
         """Spilter 子模型：FedCSL ``forward`` 同源管线（LN→按尺度拼 mix），仅在所选尺度上编码。
 
         各分支 ``forward_subset`` 后，对拼接向量做与 ``forward`` 同结构的 layer_norm，再按全局尺度边界拆行并与
         eu/co/cc 拼接；返回 stitched 与 ``per_scale_cat`` 供辅助项复用。
+        slot_masks（容量模式）：全局尺度索引 -> (eu,co,cc) 活跃槽宽，掩码未分配槽位。
         """
         enc = getattr(model, "encode_mix_forward_selected_scales", None)
         if enc is None:
             raise RuntimeError("mix 模型需实现 encode_mix_forward_selected_scales")
-        return enc(x, selected_scales, masking=False)
+        return enc(x, selected_scales, masking=False, slot_masks=slot_masks)
 
     def _encode_stitched_scales(self, model, x, selected_scales):
         # FedCSL 同源：见 encode_mix_forward_selected_scales（非旧的「每分支 LN 再拼」stitched_cat）。
@@ -451,6 +454,11 @@ class LearningShapeletsCL:
         # ``forward_slices``：全尺度 ``forward(optimize=None)`` + 切片（与 FedCSL 表征完全一致的对照）。
         # ``subset_ln_forward_scale``：FedCSL 同源 stitched 编码 + 辅助项再 ``encode_scale`` 一遍（旧版复现）。
         src = self._stitched_feature_source()
+        slot_masks = getattr(self, "Capacity_Slot_Masks", None)
+        if slot_masks is not None and src != "selected_scales_only":
+            raise RuntimeError(
+                "Capacity slot masks require stitched_feature_source=selected_scales_only"
+            )
         use_forward_slices = (
             src in ("forward_slices", "fedcsl", "slice", "slices")
             and hasattr(self.model, "slice_scale_features")
@@ -490,8 +498,12 @@ class LearningShapeletsCL:
             q = self._encode_stitched_scales(self.model, x_q, selected_scales)
             k = self._encode_stitched_scales(self.model, x_k, selected_scales)
         elif has_mix_submodel and teacher_mix_ok:
-            q, pcs_q = self._forward_spilter_submodel_tensors(self.model, x_q, selected_scales)
-            k, pcs_k = self._forward_spilter_submodel_tensors(self.model, x_k, selected_scales)
+            q, pcs_q = self._forward_spilter_submodel_tensors(
+                self.model, x_q, selected_scales, slot_masks=slot_masks
+            )
+            k, pcs_k = self._forward_spilter_submodel_tensors(
+                self.model, x_k, selected_scales, slot_masks=slot_masks
+            )
         else:
             raise RuntimeError(
                 "Spilter stitched 需要 mix-distance 模型（含 shapelets_euclidean/cosine/cross_correlation），"
@@ -518,10 +530,10 @@ class LearningShapeletsCL:
                 k_g = self._encode_stitched_scales(self.Global_Model, x_k, selected_scales)
             else:
                 q_g, pcs_g_q = self._forward_spilter_submodel_tensors(
-                    self.Global_Model, x_q, selected_scales
+                    self.Global_Model, x_q, selected_scales, slot_masks=slot_masks
                 )
                 k_g, pcs_g_k = self._forward_spilter_submodel_tensors(
-                    self.Global_Model, x_k, selected_scales
+                    self.Global_Model, x_k, selected_scales, slot_masks=slot_masks
                 )
             q_g = nn.functional.normalize(q_g, dim=1)
             k_g = nn.functional.normalize(k_g, dim=1)
@@ -1094,7 +1106,19 @@ class LearningShapeletsCL:
                 x = x.to(self.device)
             with torch.no_grad():
             #shapelet_transform = self.model.transform(X)
-                shapelet_transform.append(self.model(x, optimize=None).cpu())
+                cap_masks = getattr(self, "Capacity_Slot_Masks", None)
+                if cap_masks is not None and hasattr(
+                    self.model, "encode_mix_forward_selected_scales"
+                ):
+                    # 容量模式：仅用所有客户端槽位的并集编码（320 维布局不变），
+                    # 避免评估未训练（掩码外）的随机槽位参数。
+                    _all_scales = list(range(len(self.shapelets_size_and_len)))
+                    _feat, _ = self.model.encode_mix_forward_selected_scales(
+                        x, _all_scales, masking=False, slot_masks=cap_masks
+                    )
+                    shapelet_transform.append(_feat.cpu())
+                else:
+                    shapelet_transform.append(self.model(x, optimize=None).cpu())
         
         # 检查shapelet_transform是否为空
         if len(shapelet_transform) == 0:

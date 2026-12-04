@@ -25,6 +25,7 @@ from torch import nn, optim
 
 from algo.client_selection import make_selector, available_methods
 from algo.scale_allocation import knapsack_lagrangian_assign
+from blocks import mix_slot_widths
 from dataset_utils import *   # noqa: F401,F403  (LoadDataset_* 全家桶)
 from fedavg import fedavg
 from fedutil import cal_score, normalize_to_near_one
@@ -129,6 +130,12 @@ parser.add_argument('--final-checkpoint-path', type=str, default=None,
                     help='Explicit path for the final-round checkpoint (used to hand off between Argo steps)')
 parser.add_argument('--load-state', type=str, default=None,
                     help='Load a bare state_dict before training/eval; use with --num-rounds 0 for fine-tune-only runs')
+parser.add_argument('--capacity-csv', type=str, default=None,
+                    help='Per-client capacity CSV (client,s<L>,...; from scripts/tools/discover_capacity.py); '
+                         'enables capacity_csv allocation mode (discovery-based scale/slot plan)')
+parser.add_argument('--capacity-eval', type=str, default='union', choices=['union', 'full'],
+                    help='Capacity-mode server eval features: union = only slots trained by some client (default); '
+                         'full = literal full 8-scale transform')
 
 args = parser.parse_args()
 
@@ -1012,6 +1019,69 @@ def _plan_local_score_random_topm_client_scales(client_scores, top_m=4, seed=Non
     return client_selected, scale_counts
 
 
+def _plan_capacity_csv_client_scales(csv_path, model, y_fed):
+    """从容量 CSV（scripts/tools/discover_capacity.py 输出）读取每客户端计划。
+
+    返回 (plans, scale_hist, slot_masks)：
+      plans[cid]     = 活跃尺度全局索引列表（m>0）
+      scale_hist[s]  = 启用尺度 s 的客户端数
+      slot_masks[cid] = {全局尺度索引: (eu_w, co_w, cc_w) 三分支活跃槽宽}
+    """
+    import csv as _csv
+    lengths = [int(k) for k in model.shapelets_size_and_len.keys()]
+    num_clients, num_scales = len(y_fed), len(lengths)
+    if not os.path.isfile(csv_path):
+        raise SystemExit(f"[capacity] CSV not found: {csv_path}")
+    rows = list(_csv.reader(open(csv_path, newline="", encoding="utf-8")))
+    if not rows:
+        raise SystemExit("[capacity] empty CSV")
+    header = [h.strip() for h in rows[0]]
+    if header[0].lower() != "client":
+        raise SystemExit(f"[capacity] bad CSV header: {header}")
+    col = {}
+    for j, name in enumerate(header[1:], 1):
+        L = int(name.lstrip("s"))
+        if L not in lengths:
+            raise SystemExit(f"[capacity] CSV scale s{L} not in model pool {lengths}")
+        col[L] = j
+    if sorted(col) != sorted(lengths):
+        raise SystemExit(f"[capacity] CSV columns {sorted(col)} != model scales {sorted(lengths)}")
+    plans = [None] * num_clients
+    masks = [None] * num_clients
+    hist = np.zeros(num_scales, dtype=np.int64)
+    for row in rows[1:]:
+        if not row or not row[0].strip():
+            continue
+        cid = int(row[0].strip())
+        if not (0 <= cid < num_clients) or plans[cid] is not None:
+            raise SystemExit(f"[capacity] bad/duplicate client id {cid}")
+        selected, slot_masks = [], {}
+        for si, L in enumerate(lengths):
+            m, cap = int(row[col[L]].strip()), int(model.shapelets_size_and_len[L])
+            if not (0 <= m <= cap):
+                raise SystemExit(f"[capacity] client {cid} scale s{L}: m={m} outside [0,{cap}]")
+            if m > 0:
+                selected.append(si)
+                slot_masks[si] = mix_slot_widths(m, cap)
+                hist[si] += 1
+        if not selected:
+            raise SystemExit(f"[capacity] client {cid} has no active scale")
+        plans[cid], masks[cid] = selected, slot_masks
+    missing = [c for c in range(num_clients) if plans[c] is None]
+    if missing:
+        raise SystemExit(f"[capacity] CSV missing clients: {missing}")
+    return plans, hist, masks
+
+
+def _capacity_union_slot_masks(client_slot_masks, num_scales):
+    """所有客户端槽掩码的并集（每分支取最大活跃宽），用于服务器容量模式评估。"""
+    union = {si: (0, 0, 0) for si in range(num_scales)}
+    for masks in client_slot_masks:
+        for si, tri in masks.items():
+            union[si] = tuple(max(a, b) for a, b in zip(union[si], tri))
+    return union
+
+
 def _spilter_knapsack_lagrangian_params(config, override_memory_budget=None):
     """Extract knapsack-lagrangian parameters from config.spilter.
 
@@ -1743,8 +1813,29 @@ def _spilter_system_extra_scale_count(config, default=2):
     return max(0, int(default))
 
 
-def _aggregate_scale_updates(server_state, client_scale_states, y_fed):
-    """仅聚合每个尺度被上传的参数，其它参数保持 server 原值。"""
+_BRANCH_IDX = {"eu": 0, "co": 1, "cc": 2}
+
+
+def _capacity_slot_spec(key):
+    """容量模式的逐槽聚合键分类: (branch, slot_axis) 或 None（非槽张量，走原整尺度平均）。"""
+    if ".prodictor" in key:
+        return None
+    if "shapelets_euclidean" in key:
+        return "eu", 1
+    if "shapelets_cosine" in key:
+        return "co", 1
+    if "shapelets_cross_correlation" in key:
+        return "cc", 0
+    return None
+
+
+def _aggregate_scale_updates(server_state, client_scale_states, y_fed, capacity_slot_masks=None):
+    """仅聚合每个尺度被上传的参数，其它参数保持 server 原值。
+
+    capacity_slot_masks（可选，容量模式）：per-client {尺度索引: (eu,co,cc) 活跃槽宽}。
+    提供时对槽位张量做逐槽掩码加权平均——槽 j 只对被 m 覆盖到 j 的客户端按样本量加权，
+    无贡献槽保留服务器原值；非槽张量（prodictor 等）仍走整尺度平均。None 时行为与原实现一致。
+    """
     out = {k: v.detach().cpu().clone() for k, v in server_state.items()}
     scale_to_clients = {}
     for cid, payload in enumerate(client_scale_states):
@@ -1757,17 +1848,61 @@ def _aggregate_scale_updates(server_state, client_scale_states, y_fed):
             if state:
                 scale_to_clients.setdefault(int(scale_idx), []).append((cid, state))
 
-    for _, client_items in scale_to_clients.items():
+    for scale_idx, client_items in scale_to_clients.items():
         total = sum(len(y_fed[cid]) for cid, _ in client_items)
         if total <= 0:
             continue
         keys = list(client_items[0][1].keys())
+        if capacity_slot_masks is None:
+            for key in keys:
+                agg = None
+                for cid, state in client_items:
+                    weight = len(y_fed[cid]) / total
+                    value = state[key].detach().cpu()
+                    agg = value * weight if agg is None else agg + value * weight
+                out[key] = agg
+            continue
+        # ---- 容量模式：逐槽掩码加权平均 ----
+        scale_idx = int(scale_idx)
         for key in keys:
-            agg = None
+            spec = _capacity_slot_spec(key)
+            if spec is None:
+                agg = None
+                for cid, state in client_items:
+                    weight = len(y_fed[cid]) / total
+                    value = state[key].detach().cpu()
+                    agg = value * weight if agg is None else agg + value * weight
+                out[key] = agg
+                continue
+            branch, axis = spec
+            base = out[key].float()
+            n_slots = base.shape[axis]
+            acc = torch.zeros_like(base)
+            denom = torch.zeros(n_slots, dtype=torch.float64)
             for cid, state in client_items:
-                weight = len(y_fed[cid]) / total
-                value = state[key].detach().cpu()
-                agg = value * weight if agg is None else agg + value * weight
+                counts = (
+                    capacity_slot_masks[cid].get(scale_idx)
+                    if cid < len(capacity_slot_masks) else None
+                )
+                if counts is None:
+                    continue
+                w_active = min(int(counts[_BRANCH_IDX[branch]]), n_slots)
+                if w_active <= 0:
+                    continue
+                sl = [slice(None)] * base.dim()
+                sl[axis] = slice(0, w_active)
+                sl = tuple(sl)
+                w = float(len(y_fed[cid]))
+                acc[sl] += state[key].detach().cpu().float()[sl] * w
+                denom[:w_active] += w
+            agg = base.clone()
+            for j in range(n_slots):
+                if denom[j] <= 0:
+                    continue  # 无贡献槽：保留服务器原值
+                sl = [slice(None)] * base.dim()
+                sl[axis] = j
+                sl = tuple(sl)
+                agg[sl] = (acc[sl] / denom[j]).to(agg.dtype)
             out[key] = agg
     return out
 
@@ -1793,6 +1928,7 @@ def _train_client_worker(
     shared_kwargs,
     client_scale_plans,
     client_scale_scores,
+    capacity_slot_masks=None,
 ):
     if device.type == "cuda":
         torch.cuda.set_device(device)
@@ -1839,6 +1975,10 @@ def _train_client_worker(
             c.Cached_Scale_Scores = np.asarray(client_scale_scores[idx], dtype=np.float32).copy()
         else:
             c.Cached_Scale_Scores = None
+        if capacity_slot_masks is not None and idx < len(capacity_slot_masks):
+            c.Capacity_Slot_Masks = capacity_slot_masks[idx]
+        else:
+            c.Capacity_Slot_Masks = None
 
         result = {
             "idx": idx,
@@ -1861,6 +2001,7 @@ def _train_client_worker(
             c.Previous_Model = None
             c.Selected_Scales = None
             c.Cached_Scale_Scores = None
+            c.Capacity_Slot_Masks = None
             results.append(result)
             continue
 
@@ -1978,6 +2119,7 @@ def _train_client_worker(
         c.Previous_Model = None
         c.Selected_Scales = None
         c.Cached_Scale_Scores = None
+        c.Capacity_Slot_Masks = None
         results.append(result)
 
     return results
@@ -2831,6 +2973,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
     cached_client_scale_scores = None
     cached_client_scale_plans = None
     cached_scale_hist = None
+    cached_capacity_slot_masks = None
     cached_global_scale_probs = None
     cached_knapsack_info = None
     scale_score_prep_sec = 0.0
@@ -2845,6 +2988,24 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         spilter_allocation_mode = "knapsack_lagrangian"
         if args.description:
             config['description'] = args.description + "_knapsack"
+    # capacity-csv override: discovery-based per-client capacity plan
+    capacity_csv_path = args.capacity_csv
+    if capacity_csv_path:
+        if not _uses_scale_split_algo(algo):
+            raise SystemExit("[capacity] --capacity-csv requires algo=spilter/fedcsl-spilter")
+        if str(dist_measure).lower() != "mix":
+            raise SystemExit("[capacity] --capacity-csv requires dist_measure=mix")
+        if args.spilter_random or args.spilter_knapsack:
+            raise SystemExit(
+                "[capacity] --capacity-csv is incompatible with --spilter-random/--spilter-knapsack"
+            )
+        spilter_allocation_mode = "capacity_csv"
+        _sp_cfg = config.setdefault("spilter", {})
+        _sp_cfg["allocation_mode"] = "capacity_csv"
+        _sp_cfg["selected_scale_training"] = "stitched"
+        _sp_cfg["stitched_feature_source"] = "selected_scales_only"
+        if args.description:
+            config['description'] = args.description + "_capacity"
 
     # ----- 显存采集：优先从缓存加载；否则实时采集并持久化 -----
     scale_costs = None
@@ -2893,7 +3054,28 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         _sp_cfg = config.setdefault("spilter", {})
         _sp_cfg["local_top_m"] = _top_m_val
 
-    if _uses_fedcsl_scale_scores(algo):
+    if spilter_allocation_mode == "capacity_csv":
+        _cap_t0 = time.perf_counter()
+        cached_client_scale_plans, cached_scale_hist, cached_capacity_slot_masks = \
+            _plan_capacity_csv_client_scales(capacity_csv_path, server.model, y_fed)
+        # 容量模式不做 NSV/period-score 打分：ones 分数 → 损失权重均匀，且跳过每批 period_score
+        cached_client_scale_scores = [
+            np.ones(len(server.model.shapelets_size_and_len), dtype=np.float32)
+            for _ in range(len(X_fed))
+        ]
+        if args.capacity_eval == "union":
+            server.Capacity_Slot_Masks = _capacity_union_slot_masks(
+                cached_capacity_slot_masks, len(server.model.shapelets_size_and_len)
+            )
+        prep_msg = (f"[capacity] loaded {capacity_csv_path} in {time.perf_counter() - _cap_t0:.3f}s; "
+                    f"eval={args.capacity_eval}; planned scale coverage: {cached_scale_hist.tolist()}")
+        print(prep_msg, flush=True)
+        _append_text_to_log(logTxt, prep_msg)
+        _scale_lens = list(server.model.shapelets_size_and_len.keys())
+        for cid, masks in enumerate(cached_capacity_slot_masks):
+            detail = ", ".join(f"s{_scale_lens[si]}:{tri}" for si, tri in sorted(masks.items()))
+            _append_text_to_log(logTxt, f"[capacity] client {cid} n={len(y_fed[cid])} slots: {detail}")
+    if _uses_fedcsl_scale_scores(algo) and spilter_allocation_mode != "capacity_csv":
         scale_prep_t0 = time.perf_counter()
         if _uses_scale_split_algo(algo):
             scale_communication_costs_bytes = _scale_communication_costs_bytes(server.model)
@@ -3147,6 +3329,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                     shared_kwargs,
                     client_scale_plans,
                     cached_client_scale_scores,
+                    cached_capacity_slot_masks,
                 ))
             for future in as_completed(futures):
                 for result in future.result():
@@ -3264,7 +3447,10 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                         filtered_payloads.append(payload)
                     else:
                         filtered_payloads.append({})
-                w_global = _aggregate_scale_updates(server_state_cpu, filtered_payloads, y_fed)
+                w_global = _aggregate_scale_updates(
+                    server_state_cpu, filtered_payloads, y_fed,
+                    capacity_slot_masks=cached_capacity_slot_masks,
+                )
                 _load_state_to_model(server.model, w_global)
                 selector.on_round_end(
                     round,
@@ -3273,7 +3459,10 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 )
             else:
                 filtered_payloads = [payload if payload is not None else {} for payload in client_scale_states]
-                w_global = _aggregate_scale_updates(server_state_cpu, filtered_payloads, y_fed)
+                w_global = _aggregate_scale_updates(
+                    server_state_cpu, filtered_payloads, y_fed,
+                    capacity_slot_masks=cached_capacity_slot_masks,
+                )
                 _load_state_to_model(server.model, w_global)
 
             if _SPILTER_DEBUG:

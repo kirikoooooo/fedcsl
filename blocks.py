@@ -17,6 +17,29 @@ def _resolve_device(to_cuda=True, device=None):
 
 
 # ---------------------------------------------------------------------------
+# Capacity-plan slot masking helpers（--capacity-csv 模式专用，默认路径不调用）
+# ---------------------------------------------------------------------------
+def mix_slot_widths(m, num_slots):
+    """容量 m -> (eu, co, cc) 三分支活跃槽数；与 __init__ 的 40 -> 13/13/14 拆分同源。"""
+    m = max(0, min(int(m), int(num_slots)))
+    return m // 3, m // 3, m - 2 * (m // 3)
+
+
+def _masked_layer_norm(x, active, eps=1e-5):
+    """仅对活跃维做 LayerNorm；被掩码维度输出精确为 0、梯度精确为 0。
+
+    active: [W] bool 掩码。活跃维数 <= 1 时标准 LN 会全零化信号，改用恒等回退。
+    """
+    mask = active.to(dtype=x.dtype)
+    count = mask.sum()
+    if float(count) <= 1.0:
+        return x * mask
+    mean = (x * mask).sum(dim=1, keepdim=True) / count
+    var = ((x - mean) ** 2 * mask).sum(dim=1, keepdim=True) / count
+    return (x - mean) / torch.sqrt(var + eps) * mask
+
+
+# ---------------------------------------------------------------------------
 # MAST-style backward profiling wrappers (autograd.Function)
 # _BwRangeOut → reset peak before block.backward
 # _BwRangeIn  → record peak after block.backward
@@ -847,7 +870,25 @@ class LearningShapeletsModelMixDistances(nn.Module):
             )
         return parts
 
-    def encode_mix_forward_selected_scales(self, x, selected_scales, masking=False):
+    def _branch_active_masks(self, scales_int, slot_masks, device):
+        """按 (eu, co, cc) 分支拼接顺序生成活跃槽掩码。
+
+        slot_masks: 全局尺度索引 -> (eu_w, co_w, cc_w) 活跃宽度三元组
+        （来自容量计划的 m，经 mix_slot_widths 拆分）。返回三分支各一维 bool 掩码，
+        顺序与 forward_subset 输出的拼接顺序一致。
+        """
+        dims = list(self.shapelets_size_and_len.values())  # 与 _split_mix_branch_flat 同源：按尺度位置索引
+        parts = {"eu": [], "co": [], "cc": []}
+        for si in scales_int:
+            num = int(dims[int(si)])
+            caps = (num // 3, num // 3, num - 2 * (num // 3))
+            tri = slot_masks.get(int(si), (0, 0, 0))
+            widths = tuple(max(0, min(int(v), cap)) for v, cap in zip(tri, caps))
+            for key, cap, w in zip(("eu", "co", "cc"), caps, widths):
+                parts[key].append(torch.arange(cap, device=device) < w)
+        return torch.cat(parts["eu"]), torch.cat(parts["co"]), torch.cat(parts["cc"])
+
+    def encode_mix_forward_selected_scales(self, x, selected_scales, masking=False, slot_masks=None):
         """FedCSL ``forward(optimize=None)`` 同源顺序：分支 concat → LN → 按尺度切分 → 三分支沿特征维拼接 → 展平。
 
         与全模 ``forward`` 的区别仅为：各分支用 ``forward_subset`` 只计算 ``selected_scales``，
@@ -868,9 +909,15 @@ class LearningShapeletsModelMixDistances(nn.Module):
         co_raw = torch.squeeze(self.shapelets_cosine.forward_subset(x, scales_int, masking), 1)
         cc_raw = torch.squeeze(self.shapelets_cross_correlation.forward_subset(x, scales_int, masking), 1)
 
-        eu_ln = torch.nn.functional.layer_norm(eu_raw, (eu_raw.shape[1],))
-        co_ln = torch.nn.functional.layer_norm(co_raw, (co_raw.shape[1],))
-        cc_ln = torch.nn.functional.layer_norm(cc_raw, (cc_raw.shape[1],))
+        if slot_masks is None:
+            eu_ln = torch.nn.functional.layer_norm(eu_raw, (eu_raw.shape[1],))
+            co_ln = torch.nn.functional.layer_norm(co_raw, (co_raw.shape[1],))
+            cc_ln = torch.nn.functional.layer_norm(cc_raw, (cc_raw.shape[1],))
+        else:
+            eu_m, co_m, cc_m = self._branch_active_masks(scales_int, slot_masks, eu_raw.device)
+            eu_ln = _masked_layer_norm(eu_raw, eu_m)
+            co_ln = _masked_layer_norm(co_raw, co_m)
+            cc_ln = _masked_layer_norm(cc_raw, cc_m)
 
         eu_rows = self._split_mix_branch_flat(eu_ln, scales_int, "eu", sd)
         co_rows = self._split_mix_branch_flat(co_ln, scales_int, "co", sd)

@@ -1,0 +1,69 @@
+model:
+  name: ''
+  params:
+    dist_measure: mix
+    lr: 0.02
+    batch_size: 32
+    wd: 0.0001
+    momentum: 0.9
+    ls: 1
+    l: 0.01
+    beta: 0.4
+    gamma: 0.7
+    loss_base_weight: 1.0
+    loss_joint_weight: 0.5
+    loss_scale_local_weight: 0.04
+    loss_scale_global_weight: 0.02
+dataset: RacketSports
+algo: fedcsl
+federated:
+  numClient: 10
+  numRound: 20
+  numEpoch: 1
+  dirichlet_alpha: 0.1
+  use_client_selection: false
+  client_selection_ratio: 0.6
+  checkpoint_every: 0
+  auto_resume: false
+ablation:
+  UseJointKD: true
+  UseJointCL: true
+  UseScaleKD: true
+  UseScaleCL: true
+  UseProdictor: false
+  UseMTLHomo: false
+  UseACF: true
+  UseDistribution: false
+logPath: ./result/
+description: UEA30_fedcsl_tuned_RacketSports
+evaluation:
+  protocol: svm
+  svm_c_grid:
+  - 0.0001
+  - 0.001
+  - 0.01
+  - 0.1
+  - 1.0
+  - 10.0
+  - 100.0
+  - 1000.0
+  - 10000.0
+  linear_probe:
+    lr: 0.001
+    wd: 0.0001
+    batch_size: 256
+    max_epoch: 30
+    eval_interval: 1
+    seed: 42
+tuning_metadata:
+  source: task_logs/uea30_ft1pct/summary.md
+  sensitivity_rank: 1
+  sensitivity: 0.05375000000000002
+  selected_candidate: lr_high
+  fedavg_alpha_0.1: 0.4079
+  fedavg_alpha_10.0: 0.4496
+  tuned_alpha_0.1: 0.4189
+  tuned_alpha_10.0: 0.4496
+  mean_margin_vs_fedavg: 0.005500000000000005
+  status: beats_fedavg_mean_only
+  selection_metric: mean accuracy margin over alpha=0.1 and alpha=10.0

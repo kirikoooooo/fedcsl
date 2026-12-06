@@ -11,7 +11,7 @@ import random
 import sys
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 import numpy as np
@@ -67,6 +67,30 @@ parser.add_argument('-ls', '--lmd_s', default=1.0, type=float, help='SDL weight'
 parser.add_argument('-a', '--alpha', default=0.5, type=float, help='covariance matrix decay')
 parser.add_argument('-b', '--batch-size', type=int, default=None,
                     help='Batch size (None=use config file value)')
+parser.add_argument('--gamma', type=float, default=None,
+                    help='Override model.params.gamma (local loss weight; zeta=1-gamma)')
+parser.add_argument('--beta', type=float, default=None,
+                    help='Override model.params.beta (ACF period-score fusion coefficient)')
+parser.add_argument('--loss-base-weight', type=float, default=None,
+                    help='Multiplier for the local InfoNCE base loss (default: config/1.0)')
+parser.add_argument('--loss-joint-weight', type=float, default=None,
+                    help='Multiplier for the JointCL/JointKD group (default: config/1.0)')
+parser.add_argument('--loss-scale-local-weight', type=float, default=None,
+                    help='Multiplier for the per-scale local contrastive group (default: config/1.0)')
+parser.add_argument('--loss-scale-global-weight', type=float, default=None,
+                    help='Multiplier for the per-scale global CL/KD group (default: config/1.0)')
+parser.add_argument('--algo', type=str, default=None,
+                    help='Override config.algo, e.g. fedcsl or fedavg')
+parser.add_argument('--disable-joint-cl', action='store_true', default=False,
+                    help='Force ablation.UseJointCL=false for this run')
+parser.add_argument('--disable-joint-kd', action='store_true', default=False,
+                    help='Force ablation.UseJointKD=false for this run')
+parser.add_argument('--disable-scale-cl', action='store_true', default=False,
+                    help='Force ablation.UseScaleCL=false for this run')
+parser.add_argument('--disable-scale-kd', action='store_true', default=False,
+                    help='Force ablation.UseScaleKD=false for this run')
+parser.add_argument('--disable-acf', action='store_true', default=False,
+                    help='Force ablation.UseACF=false for this run')
 parser.add_argument('-g', '--to-cuda', default=True, type=bool)
 parser.add_argument('-e', '--eval-per-x-epochs', default=10, type=int)
 parser.add_argument('-d', '--dist-measure', default='mix', type=str)
@@ -87,6 +111,12 @@ parser.add_argument('--description', type=str, default=None, help='Experiment de
 parser.add_argument('--dirichlet-alpha', type=float, default=None, help='Dirichlet alpha for data heterogeneity (overrides config file)')
 parser.add_argument('--num-client', type=int, default=None, help='Number of federated clients (overrides config file)')
 parser.add_argument('--num-rounds', type=int, default=None, help='Number of federated rounds (overrides config file)')
+parser.add_argument('--sleepedf-train-fraction', type=float, default=1.0,
+                    help='Class-stratified fraction of SleepEDF training data (default: 1.0, full data)')
+parser.add_argument('--sleepedf-test-fraction', type=float, default=1.0,
+                    help='Class-stratified fraction of SleepEDF test data (default: 1.0, full data)')
+parser.add_argument('--sleepedf-subset-seed', type=int, default=42,
+                    help='Deterministic seed for SleepEDF stratified subset selection (default: 42)')
 parser.add_argument('--server-gpu', type=int, default=None, help='GPU id used by the server/model evaluation thread')
 parser.add_argument('--client-gpus', type=str, default=None,
                     help='Comma-separated GPU ids for client worker threads, e.g. "0,1,2"')
@@ -96,6 +126,10 @@ parser.add_argument('--eval-protocol', type=str, default=None, choices=['svm', '
                     help='Override downstream evaluation protocol: svm or linear_probe')
 parser.add_argument('--eval-every-n-rounds', type=int, default=None,
                     help='Run downstream SVM/linear-probe eval every N federated rounds (default: evaluation.round_eval_interval or 1)')
+parser.add_argument('--eval-last-n-rounds', type=int, default=0,
+                    help='Always evaluate the final N training rounds (0 disables; paper uses 10)')
+parser.add_argument('--eval-skip-round0', action='store_true', default=False,
+                    help='Skip the round-0 evaluation when only final/last-N metrics are needed')
 # 下游微调消融（协议 A：冻结 encoder + 线性分类头，见 docs/downstream_finetuning_ablation.md）
 parser.add_argument('--ft-ratios', type=str, default=None,
                     help='Comma-separated label ratios for the downstream fine-tuning ablation, '
@@ -111,6 +145,28 @@ parser.add_argument('--spilter-random', action='store_true', default=False,
                     help='Use random (non-topM) scale selection for spilter allocation (overrides config allocation_mode to local_score_random_topm)')
 parser.add_argument('--spilter-knapsack', action='store_true', default=False,
                     help='Use knapsack-lagrangian global-coverage-aware scale allocation (overrides config allocation_mode to knapsack_lagrangian)')
+parser.add_argument('--spilter-coverage-topm', action='store_true', default=False,
+                    help='Keep fixed-m NSV top-m but tighten an adjustable global coverage envelope; set strength with --coverage-strength')
+parser.add_argument('--spilter-mi-nsv', action='store_true', default=False,
+                    help='Use static initialized-encoder InfoNCE lower bounds to rank scales (selection only; isolated)')
+parser.add_argument('--spilter-mi-batch-size', type=int, default=None,
+                    help='Local batch size for static MI-NSV scale scoring (default 32)')
+parser.add_argument('--spilter-mi-temperature', type=float, default=None,
+                    help='InfoNCE temperature for static MI-NSV scale scoring (default 0.1)')
+parser.add_argument('--spilter-mi-augment-pairs', type=int, default=None,
+                    help='Independent augmented view pairs averaged by MI-NSV scoring (default 3)')
+parser.add_argument('--spilter-mi-null-permutations', type=int, default=None,
+                    help='Per-scale key permutations used to calibrate MI-NSV against length bias (default 16)')
+parser.add_argument('--spilter-length-ig', action='store_true', default=False,
+                    help='Use length-only, permutation-calibrated IG scale allocation (experimental; isolated from other modes)')
+parser.add_argument('--spilter-length-ig-rho', type=float, default=None,
+                    help='Fraction parameter rho in [0,1) for length-level window aggregation')
+parser.add_argument('--spilter-length-ig-max-samples', type=int, default=None,
+                    help='Maximum stratified samples per client for length-IG scoring')
+parser.add_argument('--spilter-length-ig-windows', type=int, default=None,
+                    help='Number of sampled windows used to estimate each length score')
+parser.add_argument('--spilter-length-ig-null-permutations', type=int, default=None,
+                    help='Label permutations used for length-specific null calibration')
 parser.add_argument('--spilter-memory-budget', type=float, default=None,
                     help='Per-client memory budget in MB for knapsack_lagrangian mode (overrides config spilter.memory_budget_mb)')
 parser.add_argument('--spilter-top-m', type=int, default=None,
@@ -138,6 +194,11 @@ parser.add_argument('--capacity-eval', type=str, default='union', choices=['unio
                          'full = literal full 8-scale transform')
 
 args = parser.parse_args()
+
+if not 0.0 < float(args.sleepedf_train_fraction) <= 1.0:
+    raise SystemExit("--sleepedf-train-fraction must be in (0, 1]")
+if not 0.0 < float(args.sleepedf_test_fraction) <= 1.0:
+    raise SystemExit("--sleepedf-test-fraction must be in (0, 1]")
 
 _ACTIVE_RESULT_LOG = None
 _DEFAULT_EXCEPTHOOK = sys.excepthook
@@ -279,6 +340,63 @@ def _resolve_config_path(path):
 _config_path = _resolve_config_path(args.config)
 with open(_config_path, 'r', encoding='utf-8') as f:
     config = yaml.safe_load(f)  # yaml 已返回全新对象，无需再 deepcopy
+
+
+def _apply_loss_weight_overrides(cfg, cli_args):
+    """Apply explicit CLI overrides while preserving legacy defaults."""
+    params = cfg.setdefault('model', {}).setdefault('params', {})
+    mapping = {
+        'gamma': 'gamma',
+        'beta': 'beta',
+        'loss_base_weight': 'loss_base_weight',
+        'loss_joint_weight': 'loss_joint_weight',
+        'loss_scale_local_weight': 'loss_scale_local_weight',
+        'loss_scale_global_weight': 'loss_scale_global_weight',
+    }
+    applied = {}
+    for arg_name, config_key in mapping.items():
+        value = getattr(cli_args, arg_name, None)
+        if value is None:
+            continue
+        value = float(value)
+        if value < 0.0:
+            raise SystemExit(f"--{arg_name.replace('_', '-')} must be >= 0, got {value}")
+        params[config_key] = value
+        applied[config_key] = value
+    return applied
+
+
+_applied_loss_overrides = _apply_loss_weight_overrides(config, args)
+if _applied_loss_overrides:
+    print(f"[loss] effective overrides: {_applied_loss_overrides}", flush=True)
+
+
+def _apply_ablation_overrides(cfg, cli_args):
+    """Apply explicit algorithm/ablation overrides without mutating defaults."""
+    applied = {}
+    algo_override = getattr(cli_args, 'algo', None)
+    if algo_override is not None:
+        cfg['algo'] = str(algo_override).strip().lower()
+        applied['algo'] = cfg['algo']
+
+    ablation = cfg.setdefault('ablation', {})
+    mapping = {
+        'disable_joint_cl': 'UseJointCL',
+        'disable_joint_kd': 'UseJointKD',
+        'disable_scale_cl': 'UseScaleCL',
+        'disable_scale_kd': 'UseScaleKD',
+        'disable_acf': 'UseACF',
+    }
+    for arg_name, config_key in mapping.items():
+        if getattr(cli_args, arg_name, False):
+            ablation[config_key] = False
+            applied[config_key] = False
+    return applied
+
+
+_applied_ablation_overrides = _apply_ablation_overrides(config, args)
+if _applied_ablation_overrides:
+    print(f"[ablation] effective overrides: {_applied_ablation_overrides}", flush=True)
 
 
 def _sanitize_filename(s):
@@ -483,6 +601,77 @@ def _precompute_client_scale_scores(X_fed, model, beta, device=None, batch_size=
             )
         )
     return client_scores
+
+
+def _length_ig_params(config, args=None):
+    cfg = ((config.get("spilter", {}) or {}).get("length_ig", {}) or {})
+    rho = getattr(args, "spilter_length_ig_rho", None)
+    if rho is None:
+        rho = cfg.get("rho", 0.8)
+    max_samples = getattr(args, "spilter_length_ig_max_samples", None)
+    if max_samples is None:
+        max_samples = cfg.get("max_samples", 128)
+    windows = getattr(args, "spilter_length_ig_windows", None)
+    if windows is None:
+        windows = cfg.get("n_windows", 8)
+    null_permutations = getattr(args, "spilter_length_ig_null_permutations", None)
+    if null_permutations is None:
+        null_permutations = cfg.get("n_null_permutations", 16)
+    return {
+        "rho": float(np.clip(float(rho), 0.0, 0.999)),
+        "max_samples": max(2, int(max_samples)),
+        "n_windows": max(1, int(windows)),
+        "n_null_permutations": max(2, int(null_permutations)),
+    }
+
+
+def _precompute_length_ig_client_scores(X_fed, y_fed, model, config, args=None):
+    from algo.scale_allocation.length_ig import length_ig_client_scores
+
+    params = _length_ig_params(config, args)
+    lengths = list(model.shapelets_size_and_len.keys())
+    return length_ig_client_scores(
+        X_fed,
+        y_fed,
+        lengths,
+        seed=42,
+        **params,
+    )
+
+
+def _mi_nsv_params(config, args=None):
+    cfg = ((config.get("spilter", {}) or {}).get("mi_nsv", {}) or {})
+    batch_size = getattr(args, "spilter_mi_batch_size", None)
+    if batch_size is None:
+        batch_size = cfg.get("batch_size", 32)
+    temperature = getattr(args, "spilter_mi_temperature", None)
+    if temperature is None:
+        temperature = cfg.get("temperature", 0.1)
+    augment_pairs = getattr(args, "spilter_mi_augment_pairs", None)
+    if augment_pairs is None:
+        augment_pairs = cfg.get("augment_pairs", 3)
+    null_permutations = getattr(args, "spilter_mi_null_permutations", None)
+    if null_permutations is None:
+        null_permutations = cfg.get("null_permutations", 16)
+    return {
+        "batch_size": max(2, int(batch_size)),
+        "temperature": max(float(temperature), 1e-6),
+        "augment_pairs": max(1, int(augment_pairs)),
+        "null_permutations": max(2, int(null_permutations)),
+    }
+
+
+def _precompute_mi_nsv_client_scores(X_fed, model, device, config, args=None):
+    from algo.scale_allocation.mi_nsv import mi_nsv_client_scores
+
+    params = _mi_nsv_params(config, args)
+    return mi_nsv_client_scores(
+        X_fed,
+        model,
+        device,
+        seed=42,
+        **params,
+    )
 
 
 def _compute_nsv_scores(period_scores, scale_costs):
@@ -1789,6 +1978,10 @@ def _spilter_allocation_mode(config):
         "knapsack_lagrangian": "knapsack_lagrangian",
         "lagrangian": "knapsack_lagrangian",
         "lagrange": "knapsack_lagrangian",
+        "length_ig": "length_ig_topm",
+        "length-ig": "length_ig_topm",
+        "length_ig_topm": "length_ig_topm",
+        "ig_length": "length_ig_topm",
     }
     return aliases.get(mode, mode)
 
@@ -2151,11 +2344,14 @@ def _round_eval_interval(config, args=None):
     return 1
 
 
-def _should_eval_at_round(round_idx, num_rounds, interval):
+def _should_eval_at_round(round_idx, num_rounds, interval, last_n=0, skip_round0=False):
     interval = max(1, int(interval))
-    if round_idx == 0:
+    last_n = max(0, int(last_n or 0))
+    if round_idx == 0 and not skip_round0:
         return True
     if round_idx + 1 >= int(num_rounds):
+        return True
+    if last_n > 0 and round_idx >= int(num_rounds) - last_n:
         return True
     return (round_idx + 1) % interval == 0
 
@@ -2195,17 +2391,32 @@ def _evaluation_config(config, protocol_override=None):
     }
 
 
+def _svm_grid_score(task):
+    c, transformation, y, eval_transformation, eval_y = task
+    clf = SVC(C=float(c), random_state=42)
+    clf.fit(transformation, y)
+    return float(c), float(accuracy_score(clf.predict(eval_transformation), eval_y))
+
+
+def _parallel_svm_grid(transformation, y, eval_transformation, eval_y, grid):
+    workers = max(1, int(os.environ.get("FEDCSL_SVM_WORKERS", min(len(grid), os.cpu_count() or 1))))
+    tasks = [(c, transformation, y, eval_transformation, eval_y) for c in grid]
+    if workers == 1:
+        return [_svm_grid_score(task) for task in tasks]
+    try:
+        with ProcessPoolExecutor(max_workers=workers) as executor:
+            return list(executor.map(_svm_grid_score, tasks))
+    except Exception as exc:
+        print(f"[svm] parallel grid failed ({exc}); falling back to serial", flush=True)
+        return [_svm_grid_score(task) for task in tasks]
+
+
 def _eval_svm_train_test(transformation, transformation_test, y_train, y_test, *, c_grid=None):
     y_train = _to_numpy_labels(y_train)
     y_test = _to_numpy_labels(y_test)
     grid = c_grid or _SVC_C_GRID
-    best_acc, c_best = -1.0, grid[0]
-    for c in grid:
-        clf = SVC(C=float(c), random_state=42)
-        clf.fit(transformation, y_train)
-        acc = accuracy_score(clf.predict(transformation), y_train)
-        if acc > best_acc:
-            best_acc, c_best = acc, float(c)
+    scores = _parallel_svm_grid(transformation, y_train, transformation, y_train, grid)
+    best_acc, c_best = max(scores, key=lambda item: item[1])
     clf = SVC(C=c_best, random_state=42)
     clf.fit(transformation, y_train)
     train_acc = accuracy_score(clf.predict(transformation), y_train)
@@ -2218,13 +2429,10 @@ def _eval_svm_with_val(transformation_train, transformation_test, transformation
     y_test = _to_numpy_labels(y_test)
     y_val = _to_numpy_labels(y_val)
     grid = c_grid or _SVC_C_GRID
-    best_val_acc, c_best = -1.0, grid[0]
-    for c in grid:
-        clf = SVC(C=float(c), random_state=42)
-        clf.fit(transformation_train, y_train)
-        acc_i = accuracy_score(clf.predict(transformation_val), y_val)
-        if acc_i > best_val_acc:
-            best_val_acc, c_best = acc_i, float(c)
+    scores = _parallel_svm_grid(
+        transformation_train, y_train, transformation_val, y_val, grid
+    )
+    best_val_acc, c_best = max(scores, key=lambda item: item[1])
     clf = SVC(C=c_best, random_state=42)
     clf.fit(transformation_train, y_train)
     train_acc = accuracy_score(clf.predict(transformation_train), y_train)
@@ -2711,6 +2919,17 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         f"effective_dataset: {dataset}",
         f"effective_dirichlet_alpha: {dirichlet_alpha}",
         f"effective_eval_every_n_rounds: {round_eval_interval}",
+        f"effective_gamma: {model_cfg.get('gamma', 0.5)}",
+        f"effective_beta: {model_cfg.get('beta', 0.4)}",
+        f"effective_sleepedf_train_fraction: {args.sleepedf_train_fraction}",
+        f"effective_sleepedf_test_fraction: {args.sleepedf_test_fraction}",
+        f"effective_sleepedf_subset_seed: {args.sleepedf_subset_seed}",
+        f"effective_algo: {config.get('algo', 'fedcsl')}",
+        f"effective_ablation: {config.get('ablation', {})}",
+        f"effective_loss_weights: base={model_cfg.get('loss_base_weight', 1.0)} "
+        f"joint={model_cfg.get('loss_joint_weight', 1.0)} "
+        f"scale_local={model_cfg.get('loss_scale_local_weight', 1.0)} "
+        f"scale_global={model_cfg.get('loss_scale_global_weight', 1.0)}",
     ]
     if ft_ratios is not None:
         header_lines += [
@@ -2724,7 +2943,10 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
     ]
     _append_text_to_log(logTxt, "\n".join(header_lines) + "\n")
 
-    shapelet_weight_X = np.load('./algoutils/shapelet_weight_All.npy')
+    shapelet_weight_path = './algoutils/shapelet_weight_All.npy'
+    shapelet_weight_X = (
+        np.load(shapelet_weight_path) if os.path.isfile(shapelet_weight_path) else None
+    )
 
     # ----- 加载数据集（统一入口：HAR / Epilepsy-TSTCC / SleepEDF / FD-A / 其他 UEA）
     has_val = False
@@ -2744,10 +2966,25 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         y_val = val_data["labels"].int()
         has_val = True
     elif dataset == "SleepEDF":
-        X_all, y_all, X_test, y_test, X_fed, y_fed = LoadDataset_SleepEDF(numClient, dirichlet_alpha, scoreX=shapelet_weight_X, scoreY=None)
+        X_all, y_all, X_test, y_test, X_fed, y_fed = LoadDataset_SleepEDF(
+            numClient,
+            dirichlet_alpha,
+            scoreX=shapelet_weight_X,
+            scoreY=None,
+            train_fraction=args.sleepedf_train_fraction,
+            test_fraction=args.sleepedf_test_fraction,
+            subset_seed=args.sleepedf_subset_seed,
+        )
         val_data = torch.load("./sleepEDF/val.pt", weights_only=True)
         X_val = val_data["samples"].float()
         y_val = val_data["labels"].int()
+        val_idx = stratified_fraction_indices(
+            y_val.numpy(), args.sleepedf_train_fraction, args.sleepedf_subset_seed + 2
+        )
+        if len(val_idx) < len(y_val):
+            X_val = X_val[val_idx]
+            y_val = y_val[val_idx]
+            print(f"[subset] SleepEDF val={len(y_val)}", flush=True)
         has_val = True
     elif dataset == "FD-A":
         X_all, y_all, X_test, y_test, X_fed, y_fed = LoadDataset_FDA(numClient, dirichlet_alpha, scoreX=shapelet_weight_X, scoreY=None)
@@ -2801,6 +3038,8 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
             eval_tstcc_fn=eval_tstcc_fn,
             save_model_fn=save_model,
             round_eval_interval=round_eval_interval,
+            eval_last_n_rounds=int(args.eval_last_n_rounds or 0),
+            eval_skip_round0=bool(args.eval_skip_round0),
         )
         return
 
@@ -2832,6 +3071,8 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
             eval_tstcc_fn=eval_tstcc_fn,
             save_model_fn=save_model,
             round_eval_interval=round_eval_interval,
+            eval_last_n_rounds=int(args.eval_last_n_rounds or 0),
+            eval_skip_round0=bool(args.eval_skip_round0),
         )
         return
 
@@ -2976,6 +3217,8 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
     cached_capacity_slot_masks = None
     cached_global_scale_probs = None
     cached_knapsack_info = None
+    coverage_topm_info = None
+    mi_nsv_diagnostics = None
     scale_score_prep_sec = 0.0
     spilter_allocation_mode = _spilter_allocation_mode(config) if _uses_scale_split_algo(algo) else None
     if spilter_allocation_mode and args.spilter_random:
@@ -2999,6 +3242,18 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
             raise SystemExit(
                 "[capacity] --capacity-csv is incompatible with --spilter-random/--spilter-knapsack"
             )
+        if (
+            args.spilter_length_ig
+            or args.spilter_mi_nsv
+            or args.spilter_coverage_topm
+            or os.environ.get("SPILTER_LENGTH_IG", "").strip() == "1"
+            or os.environ.get("SPILTER_MI_NSV", "").strip() == "1"
+            or os.environ.get("SPILTER_COVERAGE_TOPM", "").strip() == "1"
+        ):
+            raise SystemExit(
+                "[capacity] --capacity-csv is incompatible with "
+                "--spilter-length-ig/--spilter-mi-nsv/--spilter-coverage-topm"
+            )
         spilter_allocation_mode = "capacity_csv"
         _sp_cfg = config.setdefault("spilter", {})
         _sp_cfg["allocation_mode"] = "capacity_csv"
@@ -3006,6 +3261,40 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         _sp_cfg["stitched_feature_source"] = "selected_scales_only"
         if args.description:
             config['description'] = args.description + "_capacity"
+    _spilter_lig_env = os.environ.get("SPILTER_LENGTH_IG", "").strip()
+    if spilter_allocation_mode and (args.spilter_length_ig or _spilter_lig_env == "1"):
+        spilter_allocation_mode = "length_ig_topm"
+        config.setdefault("spilter", {})["allocation_mode"] = "length_ig_topm"
+        if args.description:
+            config['description'] = args.description + "_lenig"
+    _spilter_mi_nsv_env = os.environ.get("SPILTER_MI_NSV", "").strip()
+    mi_nsv_enabled = bool(args.spilter_mi_nsv or _spilter_mi_nsv_env == "1")
+    if spilter_allocation_mode and mi_nsv_enabled:
+        spilter_allocation_mode = "local_score_topm"
+        config.setdefault("spilter", {})["allocation_mode"] = "local_score_topm"
+        config.setdefault("spilter", {})["mi_nsv"] = dict(_mi_nsv_params(config, args))
+        if args.description and not args.description.endswith("_minsv"):
+            config['description'] = args.description + "_minsv"
+    _spilter_cov_topm_env = os.environ.get("SPILTER_COVERAGE_TOPM", "").strip()
+    coverage_topm_enabled = bool(args.spilter_coverage_topm or _spilter_cov_topm_env == "1")
+    coverage_topm_strength = 0.5
+    if coverage_topm_enabled:
+        _cov_strength = args.coverage_strength
+        if _cov_strength is None:
+            _env_cov_strength = os.environ.get("COVERAGE_STRENGTH", "").strip()
+            if _env_cov_strength:
+                _cov_strength = float(_env_cov_strength)
+            else:
+                _cov_strength = (config.get("spilter", {}) or {}).get("coverage_strength", 0.5)
+        coverage_topm_strength = max(0.0, min(1.0, float(_cov_strength)))
+    if spilter_allocation_mode and coverage_topm_enabled:
+        spilter_allocation_mode = "local_score_topm"
+        config.setdefault("spilter", {})["allocation_mode"] = "local_score_topm"
+        config.setdefault("spilter", {})["coverage_topm"] = True
+        config.setdefault("spilter", {})["coverage_strength"] = coverage_topm_strength
+        if args.description and not str(config.get('description', '')).endswith("_covtopm"):
+            _desc_base = str(config.get('description') or args.description)
+            config['description'] = _desc_base + "_covtopm"
 
     # ----- 显存采集：优先从缓存加载；否则实时采集并持久化 -----
     scale_costs = None
@@ -3085,16 +3374,34 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 server.model,
             )
         else:
-            cached_client_scale_scores = _precompute_client_scale_scores(
-                X_fed,
-                server.model,
-                beta=beta,
-                device=server_device,
-                batch_size=batch_size,
-            )
+            if mi_nsv_enabled:
+                cached_client_scale_scores, mi_nsv_diagnostics = _precompute_mi_nsv_client_scores(
+                    X_fed,
+                    server.model,
+                    server_device,
+                    config,
+                    args,
+                )
+            elif spilter_allocation_mode == "length_ig_topm":
+                cached_client_scale_scores = _precompute_length_ig_client_scores(
+                    X_fed,
+                    y_fed,
+                    server.model,
+                    config,
+                    args,
+                )
+            else:
+                cached_client_scale_scores = _precompute_client_scale_scores(
+                    X_fed,
+                    server.model,
+                    beta=beta,
+                    device=server_device,
+                    batch_size=batch_size,
+                )
             # ── Phase 1: NSV scores → unified MILP (or two-phase fallback) ──
             _unified_used = False
-            if scale_costs is not None and _uses_scale_split_algo(algo):
+            if (scale_costs is not None and _uses_scale_split_algo(algo)
+                    and spilter_allocation_mode != "length_ig_topm" and not mi_nsv_enabled):
                 _nsv_scores = _compute_nsv_scores(cached_client_scale_scores, scale_costs)
                 cached_client_scale_scores = _nsv_scores
                 _cov_target = args.coverage_target
@@ -3150,6 +3457,21 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                     cached_client_scale_scores,
                     top_m=local_top_m,
                 )
+                if coverage_topm_enabled:
+                    from algo.scale_allocation.coverage_topm import plan_fixed_m_coverage_topm
+                    cached_client_scale_plans, cached_scale_hist, coverage_topm_info = (
+                        plan_fixed_m_coverage_topm(
+                            cached_client_scale_scores,
+                            top_m=local_top_m,
+                            strength=coverage_topm_strength,
+                        )
+                    )
+            elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "length_ig_topm":
+                local_top_m = _spilter_local_top_m(config, default=8)
+                cached_client_scale_plans, cached_scale_hist = _plan_local_score_topm_client_scales(
+                    cached_client_scale_scores,
+                    top_m=local_top_m,
+                )
             elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "local_score_random_topm":
                 local_top_m = _spilter_local_top_m(config, default=8)
                 cached_client_scale_plans, cached_scale_hist = _plan_local_score_random_topm_client_scales(
@@ -3185,6 +3507,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
             "local_score_topm",
             "local_score_random_topm",
             "knapsack_lagrangian",
+            "length_ig_topm",
         ):
             system_extra_scale_count = _spilter_system_extra_scale_count(config, default=2)
             cached_client_scale_plans, cached_scale_hist = _plan_efficiency_aware_client_scales_from_scores(
@@ -3198,7 +3521,12 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "global_score_random_single":
             prep_msg = f"[spilter] planned global-score random single-scale clients in {scale_score_prep_sec:.3f}s"
         elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "local_score_topm":
-            prep_msg = f"[spilter] planned local-score top-m stitched clients in {scale_score_prep_sec:.3f}s"
+            if coverage_topm_enabled:
+                prep_msg = f"[spilter] planned fixed-m NSV top-m with adjustable coverage envelope in {scale_score_prep_sec:.3f}s"
+            else:
+                prep_msg = f"[spilter] planned local-score top-m stitched clients in {scale_score_prep_sec:.3f}s"
+        elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "length_ig_topm":
+            prep_msg = f"[spilter] planned length-only calibrated-IG top-m stitched clients in {scale_score_prep_sec:.3f}s"
         elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "local_score_random_topm":
             prep_msg = f"[spilter] planned local-score RANDOM top-m stitched clients in {scale_score_prep_sec:.3f}s"
         elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "knapsack_lagrangian":
@@ -3213,10 +3541,27 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 "local_score_topm",
                 "local_score_random_topm",
                 "knapsack_lagrangian",
+                "length_ig_topm",
             ):
                 prep_msg += f"; system_extra_scale_count={system_extra_scale_count}"
             if spilter_allocation_mode in ("local_score_topm", "local_score_random_topm"):
                 prep_msg += f"; local_top_m={local_top_m}"
+            if mi_nsv_enabled:
+                prep_msg += "; score_selector=mi_nsv_null_calibrated"
+            if coverage_topm_info is not None:
+                _cov_info = coverage_topm_info
+                prep_msg += (
+                    f"; coverage_topm=fixed_m_envelope"
+                    f" strength={_cov_info['coverage_strength']:.2f}"
+                    f" bounds={_cov_info['coverage_bounds']}"
+                    f" fair_bounds={_cov_info['fair_coverage_bounds']}"
+                    f" total_selections={_cov_info['total_selections']}"
+                    f" before={_cov_info['before_coverage'].tolist()}"
+                    f" local_objective={_cov_info['local_objective']:.4f}"
+                    f" coverage_objective={_cov_info['objective']:.4f}"
+                )
+            if spilter_allocation_mode == "length_ig_topm":
+                prep_msg += f"; local_top_m={local_top_m}; len_ig_params={_length_ig_params(config, args)}"
             if cached_global_scale_probs is not None:
                 prep_msg += f"; global_scale_probs={np.round(cached_global_scale_probs, 4).tolist()}"
             prep_msg += f"; planned scale coverage: {cached_scale_hist.tolist()}"
@@ -3233,11 +3578,26 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         print(prep_msg, flush=True)
         with open(logTxt, mode="a+", encoding="utf-8") as f:
             f.write(prep_msg + "\n")
+        if mi_nsv_enabled and mi_nsv_diagnostics is not None:
+            _mi_parts = []
+            for _cid, _scales in enumerate(cached_client_scale_plans or []):
+                _diag = mi_nsv_diagnostics[_cid] if _cid < len(mi_nsv_diagnostics) else {}
+                _lb = np.asarray(_diag.get("mi_lower_bound", []), dtype=np.float32)
+                _z = np.asarray(_diag.get("z_score", []), dtype=np.float32)
+                _mi_parts.append(
+                    f"c{_cid}:selected={sorted(_scales)} "
+                    f"mi_lb={np.round(_lb, 3).tolist()} "
+                    f"null_z={np.round(_z, 3).tolist()}"
+                )
+            _mi_msg = "[mi-nsv] client selections: " + " | ".join(_mi_parts)
+            print(_mi_msg, flush=True)
+            with open(logTxt, mode="a+", encoding="utf-8") as f:
+                f.write(_mi_msg + "\n")
 
         # ── Phase 1 Step 2: coverage balancing (skip when strength=0 or MILP used) ──
         if (cached_client_scale_plans is not None and cached_scale_hist is not None
                 and _uses_scale_split_algo(algo) and _nsv_scores is not None
-                and not _unified_used):
+                and not _unified_used and not (coverage_topm_enabled and coverage_topm_info is not None)):
             _strength = args.coverage_strength
             if _strength is None:
                 _env_cs = os.environ.get("COVERAGE_STRENGTH", "").strip()
@@ -3251,6 +3611,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 print(f"[nsv-score] Warning: coverage balancing skipped (gurobipy not available). "
                       f"Keeping knapsack-only result.", flush=True)
 
+    train_client_scale_scores = None if mi_nsv_enabled else cached_client_scale_scores
     for round in range(start_round, numRound):
         round_t0 = time.perf_counter()
         avg_loss = 0.0
@@ -3328,7 +3689,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                     beta,
                     shared_kwargs,
                     client_scale_plans,
-                    cached_client_scale_scores,
+                    train_client_scale_scores,
                     cached_capacity_slot_masks,
                 ))
             for future in as_completed(futures):
@@ -3420,19 +3781,20 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
 
         # ----- 分布打分：cal_score(predict) + normalize（UseDistribution=False 时退化为全 1） -----
         dist_stage_t0 = time.perf_counter()
-        scores = []
-        for idx, c in enumerate(clientList):
-            if len(X_fed[idx]) == 0:
-                scores.append(1.0)
-                continue
-            features = c.predict(X_fed[idx])
-            if features.size == 0 or (features.ndim > 0 and features.shape[0] == 0):
-                scores.append(1.0)
-                continue
-            scores.append(cal_score(features))
-        scores = normalize_to_near_one(scores)
         if not use_distribution:
             scores = [1] * numClient
+        else:
+            scores = []
+            for idx, c in enumerate(clientList):
+                if len(X_fed[idx]) == 0:
+                    scores.append(1.0)
+                    continue
+                features = c.predict(X_fed[idx], batch_size=batch_size)
+                if features.size == 0 or (features.ndim > 0 and features.shape[0] == 0):
+                    scores.append(1.0)
+                    continue
+                scores.append(cal_score(features))
+            scores = normalize_to_near_one(scores)
         dist_stage_sec = time.perf_counter() - dist_stage_t0
 
         # ----- 客户端选择 + 聚合（策略见 algo/client_selection/）-----
@@ -3505,7 +3867,13 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
 
         # ----- 下游 SVC 评估 -----
         eval_stage_t0 = time.perf_counter()
-        do_eval = _should_eval_at_round(round, numRound, round_eval_interval)
+        do_eval = _should_eval_at_round(
+            round,
+            numRound,
+            round_eval_interval,
+            last_n=int(args.eval_last_n_rounds or 0),
+            skip_round0=bool(args.eval_skip_round0),
+        )
         if do_eval:
             transformation = server.transform(X_all, result_type='numpy', normalize=True, batch_size=batch_size)
             transformation_test = server.transform(X_test, result_type='numpy', normalize=True, batch_size=batch_size)
@@ -3799,4 +4167,4 @@ def _try_load_resume_ckpt(path, server, clientList):
 
 
 if __name__ == '__main__':
-    train(dataset=args.dataset, seed=args.seed)
+    train(dataset=args.dataset, seed=args.seed, checkpoint=args.checkpoint)

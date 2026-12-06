@@ -1,0 +1,57 @@
+model:
+  name: ''
+  params:
+    dist_measure: mix
+    lr: 0.01
+    batch_size: 32
+    wd: 0.0001
+    momentum: 0.9
+    ls: 1
+    l: 0.01
+    beta: 0.4
+    gamma: 0.7
+    loss_base_weight: 2.0
+    loss_joint_weight: 0.5
+    loss_scale_local_weight: 0.04
+    loss_scale_global_weight: 0.02
+dataset: HAR
+algo: fedcsl
+federated:
+  numClient: 10
+  numRound: 200
+  numEpoch: 1
+  dirichlet_alpha: 0.1
+  use_client_selection: false
+  client_selection_ratio: 0.6
+  checkpoint_every: 0
+  auto_resume: false
+ablation:
+  UseJointKD: true
+  UseJointCL: true
+  UseScaleKD: true
+  UseScaleCL: true
+  UseProdictor: false
+  UseMTLHomo: false
+  UseACF: true
+  UseDistribution: false
+logPath: ./result/
+description: HAR_har_sleep_recent_tuned
+evaluation:
+  protocol: svm
+  svm_c_grid:
+  - 0.0001
+  - 0.001
+  - 0.01
+  - 0.1
+  - 1.0
+  - 10.0
+  - 100.0
+  - 1000.0
+  - 10000.0
+  linear_probe:
+    lr: 0.001
+    wd: 0.0001
+    batch_size: 256
+    max_epoch: 30
+    eval_interval: 1
+    seed: 42

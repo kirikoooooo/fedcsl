@@ -535,6 +535,8 @@ def run_ssl_baseline(
     eval_tstcc_fn: Callable,
     save_model_fn: Callable,
     round_eval_interval: int = 1,
+    eval_last_n_rounds: int = 0,
+    eval_skip_round0: bool = False,
 ) -> None:
     algo = str(algo).lower()
     if algo == "fedu2-byol":
@@ -675,11 +677,18 @@ def run_ssl_baseline(
         avg_loss = float(np.mean(client_losses)) if client_losses else float("nan")
 
         interval = max(1, int(round_eval_interval))
-        do_eval = (
-            round_idx == 0
-            or round_idx + 1 >= int(num_rounds)
-            or (round_idx + 1) % interval == 0
-        )
+        last_n = max(0, int(eval_last_n_rounds or 0))
+        is_final_round = round_idx + 1 >= int(num_rounds)
+        if last_n == 1 and eval_skip_round0:
+            # Fast downstream mode: evaluate exactly once, on the final round.
+            do_eval = is_final_round
+        else:
+            do_eval = (
+                (round_idx == 0 and not eval_skip_round0)
+                or is_final_round
+                or (last_n > 0 and round_idx >= int(num_rounds) - last_n)
+                or (round_idx + 1) % interval == 0
+            )
         if not do_eval:
             print(
                 f"[{algo.upper()}] round {round_idx + 1}/{int(num_rounds)} "

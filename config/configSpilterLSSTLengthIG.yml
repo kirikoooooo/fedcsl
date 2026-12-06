@@ -1,0 +1,57 @@
+model:
+  name: ""
+  params:
+    dist_measure: "mix"
+    lr: 0.01
+    batch_size: 32
+    wd: 0.0001
+    momentum: 0.9
+    ls: 1
+    l: 0.01
+    beta: 0.4
+    gamma: 0.7
+dataset: "LSST"
+algo: "spilter"
+federated:
+  numClient: 10
+  numRound: 3
+  numEpoch: 1
+  dirichlet_alpha: 0.1
+  use_client_selection: False
+  client_selection_ratio: 0.6
+  checkpoint_every: 0
+  auto_resume: false
+spilter:
+  allocation_mode: "local_score_topm"
+  local_top_m: 2
+  selected_scale_training: "stitched"
+  stitched_feature_source: "selected_scales_only"
+  system_extra_scale_count: 2
+  communication_penalty: 0.1
+  length_ig:
+    rho: 0.8
+    max_samples: 128
+    n_windows: 8
+    n_null_permutations: 16
+ablation:
+  UseJointKD: True
+  UseJointCL: True
+  UseScaleKD: True
+  UseScaleCL: True
+  UseProdictor: False
+  UseMTLHomo: False
+  UseACF: True
+  UseDistribution: False
+logPath: "./result/"
+description: "lsst-length-ig-ab"
+evaluation:
+  protocol: "linear_probe"
+  round_eval_interval: 10000
+  svm_c_grid: [0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0]
+  linear_probe:
+    lr: 0.001
+    wd: 0.0001
+    batch_size: 256
+    max_epoch: 30
+    eval_interval: 1
+    seed: 42

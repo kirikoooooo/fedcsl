@@ -153,6 +153,11 @@ class LearningShapeletsCL:
     def _algo_name(self):
         return str(self.config.get('algo', 'fedcsl')).lower()
 
+    def _loss_weight(self, name):
+        """Return an optional loss-group multiplier (default 1.0)."""
+        params = (self.config.get('model') or {}).get('params') or {}
+        return float(params.get(name, 1.0))
+
     def _is_spilter_algo(self):
         return self._algo_name() in (
             'spilter',
@@ -321,6 +326,10 @@ class LearningShapeletsCL:
         loss_local_jointCLKD = torch.tensor(0.0, device=device)
         loss_global_CLKD_mutiscale = torch.tensor(0.0, device=device)
         loss_local_CLKD_mutiscale = torch.tensor(0.0, device=device)
+        base_weight = self._loss_weight('loss_base_weight')
+        joint_weight = self._loss_weight('loss_joint_weight')
+        scale_local_weight = self._loss_weight('loss_scale_local_weight')
+        scale_global_weight = self._loss_weight('loss_scale_global_weight')
 
         for scale_idx in selected_scales:
             q = self.model.encode_scale(x_q, scale_idx, masking=False)
@@ -328,7 +337,7 @@ class LearningShapeletsCL:
             q = nn.functional.normalize(q, dim=1)
             k = nn.functional.normalize(k, dim=1)
 
-            loss += local_infonce_loss(q, k, self.loss_func, self.T) * gamma
+            loss += local_infonce_loss(q, k, self.loss_func, self.T) * gamma * base_weight
             scale_weight = scale_weights.get(int(scale_idx), 5.0)
             loss_local_CLKD_mutiscale += local_infonce_loss(q, k, self.loss_func, self.T) * scale_weight
 
@@ -358,9 +367,9 @@ class LearningShapeletsCL:
         loss_global_CLKD_mutiscale = loss_global_CLKD_mutiscale / num_selected
         loss_local_CLKD_mutiscale = loss_local_CLKD_mutiscale / num_selected
 
-        scaled_global = loss_global_CLKD_mutiscale * zeta * 0.1
-        scaled_joint = loss_local_jointCLKD * gamma * 0.5
-        scaled_local = loss_local_CLKD_mutiscale * gamma * 0.1
+        scaled_global = loss_global_CLKD_mutiscale * zeta * 0.1 * scale_global_weight
+        scaled_joint = loss_local_jointCLKD * gamma * 0.5 * joint_weight
+        scaled_local = loss_local_CLKD_mutiscale * gamma * 0.1 * scale_local_weight
         loss += scaled_global
         loss += scaled_joint
         loss += scaled_local
@@ -398,6 +407,9 @@ class LearningShapeletsCL:
             "local-random-topm",
             "random-local-topm",
             "capacity_csv",
+            "length_ig_topm",
+            "length-ig",
+            "ig_length",
         ):
             return "stitched"
         mode = str(spilter_cfg.get("selected_scale_training", "per_scale")).strip().lower()
@@ -513,7 +525,11 @@ class LearningShapeletsCL:
         q = nn.functional.normalize(q, dim=1)
         k = nn.functional.normalize(k, dim=1)
 
-        loss_base = local_infonce_loss(q, k, self.loss_func, self.T) * gamma
+        base_weight = self._loss_weight('loss_base_weight')
+        joint_weight = self._loss_weight('loss_joint_weight')
+        scale_local_weight = self._loss_weight('loss_scale_local_weight')
+        scale_global_weight = self._loss_weight('loss_scale_global_weight')
+        loss_base = local_infonce_loss(q, k, self.loss_func, self.T) * gamma * base_weight
         loss = loss_base.clone()
         loss_local_jointCLKD = torch.tensor(0.0, device=device)
         loss_global_CLKD_mutiscale = torch.tensor(0.0, device=device)
@@ -584,9 +600,9 @@ class LearningShapeletsCL:
         loss_local_CLKD_mutiscale = loss_local_CLKD_mutiscale / num_selected
         loss_global_CLKD_mutiscale = loss_global_CLKD_mutiscale / num_selected
 
-        scaled_global = loss_global_CLKD_mutiscale * zeta * 0.1
-        scaled_joint = loss_local_jointCLKD * gamma * 0.5
-        scaled_local = loss_local_CLKD_mutiscale * gamma * 0.1
+        scaled_global = loss_global_CLKD_mutiscale * zeta * 0.1 * scale_global_weight
+        scaled_joint = loss_local_jointCLKD * gamma * 0.5 * joint_weight
+        scaled_local = loss_local_CLKD_mutiscale * gamma * 0.1 * scale_local_weight
         loss += scaled_global
         loss += scaled_joint
         loss += scaled_local
@@ -685,6 +701,10 @@ class LearningShapeletsCL:
         with torch.autograd.set_detect_anomaly(False):
             gamma = config['model']['params'].get('gamma', 0.5)  # local, 默认值0.5
             zeta = 1 - gamma  # global
+            base_weight = self._loss_weight('loss_base_weight')
+            joint_weight = self._loss_weight('loss_joint_weight')
+            scale_local_weight = self._loss_weight('loss_scale_local_weight')
+            scale_global_weight = self._loss_weight('loss_scale_global_weight')
 
             if self._uses_selected_scale_algo():
                 loss, loss_cca, loss_sdl, loss_breakdown = self._compute_selected_scale_losses(
@@ -706,7 +726,7 @@ class LearningShapeletsCL:
             k = nn.functional.normalize(k, dim=1)
 
             # [基础项] 局部 InfoNCE (algo/contrastive/local_infonce.py)
-            loss = local_infonce_loss(q, k, self.loss_func, self.T) * gamma
+            loss = local_infonce_loss(q, k, self.loss_func, self.T) * gamma * base_weight
             loss_base = loss.clone()
             loss_local_jointCLKD = torch.tensor(0.0, device=self.device)
 
@@ -808,12 +828,14 @@ class LearningShapeletsCL:
                     q_sum = q_sum + qi
                     q_square_sum = q_square_sum + qi * qi
 
-                C_mini_q = torch.matmul(qi.t(), qi) / (qi.shape[0] - 1)
-                C_accu_t_q = self.alpha * C_accu_q[length_i] + C_mini_q
-                C_appx_q = C_accu_t_q / c_normalising_factor_q
-                loss_sdl += torch.norm(C_appx_q.flatten()[:-1].view(C_appx_q.shape[0] - 1, C_appx_q.shape[0] + 1)[:, 1:], 1).sum()
-                #print(length_i)
-                C_accu_q[length_i] = C_accu_t_q.detach()
+                # 单样本 batch 无法估计协方差（B-1=0）。直接跳过本尺度累积，
+                # 避免 inf/NaN 经聚合扩散到全局模型。
+                if qi.shape[0] > 1:
+                    C_mini_q = torch.matmul(qi.t(), qi) / (qi.shape[0] - 1)
+                    C_accu_t_q = self.alpha * C_accu_q[length_i] + C_mini_q
+                    C_appx_q = C_accu_t_q / c_normalising_factor_q
+                    loss_sdl += torch.norm(C_appx_q.flatten()[:-1].view(C_appx_q.shape[0] - 1, C_appx_q.shape[0] + 1)[:, 1:], 1).sum()
+                    C_accu_q[length_i] = C_accu_t_q.detach()
                 if k_sum == None:
                     k_sum = ki
                     k_square_sum = ki * ki
@@ -821,12 +843,12 @@ class LearningShapeletsCL:
                     k_sum = k_sum + ki
                     k_square_sum = k_square_sum + ki * ki
 
-                C_mini_k = torch.matmul(ki.t(), ki) / (ki.shape[0] - 1)
-                C_accu_t_k = self.alpha * C_accu_k[length_i] + C_mini_k
-                C_appx_k = C_accu_t_k / c_normalising_factor_k
-                loss_sdl += torch.norm(C_appx_k.flatten()[:-1].view(C_appx_k.shape[0] - 1, C_appx_k.shape[0] + 1)[:, 1:], 1).sum()
-                #print(length_i)
-                C_accu_k[length_i] = C_accu_t_k.detach()
+                if ki.shape[0] > 1:
+                    C_mini_k = torch.matmul(ki.t(), ki) / (ki.shape[0] - 1)
+                    C_accu_t_k = self.alpha * C_accu_k[length_i] + C_mini_k
+                    C_appx_k = C_accu_t_k / c_normalising_factor_k
+                    loss_sdl += torch.norm(C_appx_k.flatten()[:-1].view(C_appx_k.shape[0] - 1, C_appx_k.shape[0] + 1)[:, 1:], 1).sum()
+                    C_accu_k[length_i] = C_accu_t_k.detach()
 
                 # 计算对应scale的方差不确定性权重
 
@@ -850,9 +872,9 @@ class LearningShapeletsCL:
             scaled_joint_clkd = torch.tensor(0.0, device=self.device)
             scaled_local_clkd = torch.tensor(0.0, device=self.device)
             if _is_fedcsl_like:
-                scaled_global_clkd = loss_global_CLKD_mutiscale * zeta * 0.1
-                scaled_joint_clkd = loss_local_jointCLKD * gamma * 0.5
-                scaled_local_clkd = loss_local_CLKD_mutiscale * gamma * 0.1
+                scaled_global_clkd = loss_global_CLKD_mutiscale * zeta * 0.1 * scale_global_weight
+                scaled_joint_clkd = loss_local_jointCLKD * gamma * 0.5 * joint_weight
+                scaled_local_clkd = loss_local_CLKD_mutiscale * gamma * 0.1 * scale_local_weight
                 loss += scaled_global_clkd
                 #print("loss_global_CLKD_mutiscale",loss_global_CLKD_mutiscale.item())
                 loss += scaled_joint_clkd

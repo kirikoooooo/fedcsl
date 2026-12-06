@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 import torch
 from torch import nn
@@ -6,6 +8,13 @@ from collections import OrderedDict
 from utils import compute_gap_scores
 
 from utils import generate_binomial_mask
+
+
+_EUCLID_CDIST_MODE = (
+    "use_mm_for_euclid_dist"
+    if os.environ.get("FEDCSL_EUCLID_MM", "0").strip().lower() in {"1", "true", "yes", "on"}
+    else "donot_use_mm_for_euclid_dist"
+)
 
 
 def _resolve_device(to_cuda=True, device=None):
@@ -161,7 +170,7 @@ class MinEuclideanDistBlock(nn.Module):
             self._retained_activation_bytes = x.numel() * x.element_size()
 
         # calculate euclidean distance
-        x = torch.cdist(x, self.shapelets, p=2, compute_mode='donot_use_mm_for_euclid_dist')
+        x = torch.cdist(x, self.shapelets, p=2, compute_mode=_EUCLID_CDIST_MODE)
 
         # add up the distances of the channels in case of
         # multivariate time series

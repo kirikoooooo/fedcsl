@@ -4,7 +4,34 @@ import os
 from utils import *
 from sktime.datasets import load_from_tsfile_to_dataframe,load_UCR_UEA_dataset
 
-def LoadDataset_SleepEDF(numClient,dirchlet_alpha=0.1,scoreX=None,scoreY=None):
+
+def stratified_fraction_indices(labels, fraction=1.0, seed=42):
+    """Return deterministic class-stratified indices for a fraction of data."""
+    labels = np.asarray(labels)
+    fraction = float(fraction)
+    if not 0.0 < fraction <= 1.0:
+        raise ValueError(f"fraction must be in (0, 1], got {fraction}")
+    if fraction >= 1.0:
+        return np.arange(len(labels))
+    rng = np.random.default_rng(int(seed))
+    selected = []
+    for cls in np.unique(labels):
+        cls_idx = np.flatnonzero(labels == cls)
+        rng.shuffle(cls_idx)
+        take = max(1, int(round(len(cls_idx) * fraction)))
+        selected.append(cls_idx[:take])
+    return np.sort(np.concatenate(selected))
+
+
+def LoadDataset_SleepEDF(
+    numClient,
+    dirchlet_alpha=0.1,
+    scoreX=None,
+    scoreY=None,
+    train_fraction=1.0,
+    test_fraction=1.0,
+    subset_seed=42,
+):
     # 加载HAR数据集
     X = torch.load("./sleepEDF/train.pt", weights_only=True)
     X_all = X["samples"].float()
@@ -12,6 +39,21 @@ def LoadDataset_SleepEDF(numClient,dirchlet_alpha=0.1,scoreX=None,scoreY=None):
     X2= torch.load("./sleepEDF/test.pt", weights_only=True)
     X_test= X2["samples"].float()
     y_test = X2["labels"].int()
+
+    train_idx = stratified_fraction_indices(y_all.numpy(), train_fraction, subset_seed)
+    test_idx = stratified_fraction_indices(y_test.numpy(), test_fraction, subset_seed + 1)
+    if len(train_idx) < len(y_all) or len(test_idx) < len(y_test):
+        X_all = X_all[train_idx]
+        y_all = y_all[train_idx]
+        X_test = X_test[test_idx]
+        y_test = y_test[test_idx]
+        print(
+            f"[subset] SleepEDF train={len(y_all)}/{len(X['labels'])} "
+            f"test={len(y_test)}/{len(X2['labels'])} "
+            f"train_fraction={float(train_fraction):.3f} "
+            f"test_fraction={float(test_fraction):.3f} seed={subset_seed}",
+            flush=True,
+        )
 
     X_fed = []
     y_fed = []

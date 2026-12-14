@@ -3,6 +3,7 @@
 > 状态：阶段 1（discovery）+ 训练接入（`--capacity-csv`）已实现并验证；HAR 剪枝率对比实验进行中（2026-12-02）
 > 程序：`scripts/tools/discover_capacity.py`（生成容量表） + `FedCSL_All.py --capacity-csv`（训练接入）
 > 输出：`result/discovery/<数据集>_K<k>_alpha<a>[_rho<r>]/`
+> 多种剪枝解码（topk / spread / joint / mass75）中文方案：`docs/discovery_prune_decodes.md`
 
 ## 1. 目标与边界
 

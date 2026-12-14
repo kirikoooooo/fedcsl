@@ -26,6 +26,16 @@ from algo.contrastive import (
     scale_contrastive_loss,
     scale_distill_loss,
 )
+from algo.contrastive.scale_batched import (
+    batched_scale_local_infonce,
+    batched_scale_contrastive,
+    batched_scale_distill,
+)
+
+# 环境变量 FEDCSL_BATCHED_SCALE=1 时，多尺度 InfoNCE/KL 走 bmm 批量化（数值对齐逐尺度循环）。
+_BATCHED_SCALE = os.environ.get("FEDCSL_BATCHED_SCALE", "").strip().lower() in {
+    "1", "true", "yes", "on",
+}
 
 
 class LearningShapeletsCL:
@@ -737,18 +747,33 @@ class LearningShapeletsCL:
                 'spilter',
                 'fedcsl-spilter',
             )
-            if self.Global_Model is not None and _is_fedcsl_like:
+            ab = config["ablation"]
+            use_joint_cl = bool(ab.get("UseJointCL", False))
+            use_joint_kd = bool(ab.get("UseJointKD", False))
+            use_scale_cl = bool(ab.get("UseScaleCL", False))
+            use_scale_kd = bool(ab.get("UseScaleKD", False))
+            # 仅当任一依赖教师特征的损失开启时才做 Global_Model 前向，
+            # 否则 disable-* 只关 loss、不关算力，计时消融会失真。
+            need_teacher_feats = (
+                self.Global_Model is not None
+                and _is_fedcsl_like
+                and (use_joint_cl or use_joint_kd or use_scale_cl or use_scale_kd)
+            )
+            need_scale_local = float(scale_local_weight) > 1e-12
+            q_g = None
+            k_g = None
+            if need_teacher_feats:
                 k_g = self.Global_Model(x_k, optimize=None, masking=False)
                 k_g = nn.functional.normalize(k_g, dim=1)
                 q_g = self.Global_Model(x_q, optimize=None, masking=False)
                 q_g = nn.functional.normalize(q_g, dim=1)
 
                 # [UseJointCL] 全局↔本地 InfoNCE (algo/contrastive/joint_cl.py)
-                if config["ablation"]["UseJointCL"]:
+                if use_joint_cl:
                     loss_local_jointCLKD += joint_contrastive_loss(q_g, k, self.loss_func, self.T)
 
                 # [UseJointKD] 全局↔本地 KL 蒸馏 (algo/contrastive/joint_kd.py)
-                if config["ablation"]["UseJointKD"]:
+                if use_joint_kd:
                     loss_local_jointCLKD += joint_distill_loss(q, q_g, k, k_g, zeta)
 
 
@@ -776,13 +801,8 @@ class LearningShapeletsCL:
             loss_global_CLKD_mutiscale = torch.tensor(0.0,device=self.device)
             loss_local_CLKD_mutiscale = torch.tensor(0.0,device=self.device)
 
-            # 多尺度本地与全局对齐（见 algo/contrastive/*）。
+            # 先填齐各尺度权重（ACF 或常数），供批量化 / 逐尺度循环共用。
             for length_i in range(num_shapelet_lengths):
-                # 提取对应 scale 的表征切片
-                qi = q[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
-                ki = k[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
-
-                # 尺度不确定性权重：UseACF=True 时用 pscore，否则常数 1。
                 if config['ablation']['UseACF'] and pscore is not None:
                     self.shapelet_weight = pscore
                     w = float(pscore[length_i]) if length_i < len(pscore) else 1.0
@@ -794,26 +814,58 @@ class LearningShapeletsCL:
                 else:
                     precisions[length_i] = 1.0
 
-                # [基础项] 本地 scale 对比 (algo/contrastive/local_infonce.py)
-                loss_local_CLKD_mutiscale += precisions[length_i] * local_infonce_loss(
-                    qi, ki, self.loss_func, self.T
-                )
+            precision_tensor = torch.tensor(
+                [float(p) for p in precisions],
+                device=self.device,
+                dtype=q.dtype,
+            )
 
-                if self.Global_Model is not None and _is_fedcsl_like:
-                    qi_g = q_g[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
-                    ki_g = k_g[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
+            # 多尺度 CL/KD：默认逐尺度小矩阵；FEDCSL_BATCHED_SCALE=1 时 bmm 批量化。
+            if _BATCHED_SCALE and (
+                need_scale_local
+                or (need_teacher_feats and (use_scale_cl or use_scale_kd))
+            ):
+                if need_scale_local:
+                    loss_local_CLKD_mutiscale = batched_scale_local_infonce(
+                        q, k, num_shapelet_lengths, self.T, precision_tensor
+                    )
+                if need_teacher_feats and use_scale_cl:
+                    loss_global_CLKD_mutiscale = loss_global_CLKD_mutiscale + batched_scale_contrastive(
+                        q_g, k, num_shapelet_lengths, self.T, precision_tensor
+                    )
+                if need_teacher_feats and use_scale_kd:
+                    loss_global_CLKD_mutiscale = loss_global_CLKD_mutiscale + batched_scale_distill(
+                        q_g, q, k_g, k, num_shapelet_lengths, precision_tensor, zeta
+                    )
 
-                    # [UseScaleCL] 多尺度全局↔本地 InfoNCE (algo/contrastive/scale_cl.py)
-                    if config["ablation"]["UseScaleCL"]:
-                        loss_global_CLKD_mutiscale += scale_contrastive_loss(
-                            qi_g, ki, self.loss_func, self.T, weight=precisions[length_i]
+            # 多尺度本地与全局对齐 + CCA/SDL 结构项（结构项仍逐尺度，状态依赖 C_accu）。
+            for length_i in range(num_shapelet_lengths):
+                # 提取对应 scale 的表征切片
+                qi = q[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
+                ki = k[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
+
+                if not _BATCHED_SCALE:
+                    # [基础项] 本地 scale 对比；权重为 0 时跳过算力
+                    if need_scale_local:
+                        loss_local_CLKD_mutiscale += precisions[length_i] * local_infonce_loss(
+                            qi, ki, self.loss_func, self.T
                         )
 
-                    # [UseScaleKD] 多尺度全局↔本地 KL 蒸馏 (algo/contrastive/scale_kd.py)
-                    if config["ablation"]["UseScaleKD"]:
-                        loss_global_CLKD_mutiscale += scale_distill_loss(
-                            qi_g, qi, ki_g, ki, weight=precisions[length_i], zeta=zeta
-                        )
+                    if need_teacher_feats and (use_scale_cl or use_scale_kd):
+                        qi_g = q_g[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
+                        ki_g = k_g[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
+
+                        # [UseScaleCL] 多尺度全局↔本地 InfoNCE (algo/contrastive/scale_cl.py)
+                        if use_scale_cl:
+                            loss_global_CLKD_mutiscale += scale_contrastive_loss(
+                                qi_g, ki, self.loss_func, self.T, weight=precisions[length_i]
+                            )
+
+                        # [UseScaleKD] 多尺度全局↔本地 KL 蒸馏 (algo/contrastive/scale_kd.py)
+                        if use_scale_kd:
+                            loss_global_CLKD_mutiscale += scale_distill_loss(
+                                qi_g, qi, ki_g, ki, weight=precisions[length_i], zeta=zeta
+                            )
 
 
                 # if q_sum!=None:

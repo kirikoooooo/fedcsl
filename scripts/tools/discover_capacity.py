@@ -247,6 +247,101 @@ def decode_budget_capacity(per_scale, scale_pool, max_cap, ratio):
     return OrderedDict((s, m[s]) for s in scale_pool), pruned
 
 
+def allocate_by_weight(weights, scale_pool, max_cap, budget):
+    """按非负权重把预算 B 分到各尺度（最大余数，单尺度上限 max_cap）。
+
+    权重全 0 时退化为均匀分配。被上限截断后分不完的预算直接丢弃，
+    避免在已满的尺度上死循环。返回 (plan, pruned_scales)。
+    """
+    R = len(scale_pool)
+    B = int(budget)
+    cap_total = R * int(max_cap)
+    if B >= cap_total:
+        return OrderedDict((s, int(max_cap)) for s in scale_pool), set()
+    if B <= 0:
+        return OrderedDict((s, 0) for s in scale_pool), set(scale_pool)
+    w = {s: max(0.0, float(weights.get(s, 0.0))) for s in scale_pool}
+    w_sum = sum(w.values())
+    if w_sum <= 0:
+        base, extra = divmod(B, R)
+        plan = OrderedDict(
+            (s, min(int(max_cap), base + (1 if i < extra else 0)))
+            for i, s in enumerate(scale_pool)
+        )
+        return plan, {s for s in scale_pool if plan[s] == 0}
+    q = {s: B * w[s] / w_sum for s in scale_pool}
+    m = {s: min(int(np.floor(q[s])), int(max_cap)) for s in scale_pool}
+    rem = {s: q[s] - m[s] for s in scale_pool}
+    left = B - sum(m.values())
+    order = sorted(scale_pool, key=lambda s: (-rem[s], -w[s], s))
+    i = 0
+    while left > 0 and i < R * (int(max_cap) + 2):
+        s = order[i % R]
+        if m[s] < int(max_cap):
+            m[s] += 1
+            left -= 1
+        i += 1
+    plan = OrderedDict((s, int(m[s])) for s in scale_pool)
+    return plan, {s for s in scale_pool if plan[s] == 0}
+
+
+def decode_topk(per_scale, scale_pool, max_cap, k):
+    """按边缘 p(s) 取 top-k 尺度，每尺度给满 max_cap，其余剪掉。
+
+    与 ACF-STFT local_top_m 同容量（k=2 → 80 槽，k=4 → 160 槽），
+    只把打分从 period_score 换成 discovery 的 p(s)。
+    """
+    k = max(1, min(int(k), len(scale_pool)))
+    ranked = sorted(
+        scale_pool,
+        key=lambda s: (
+            -float(per_scale[s]["p_s"]),
+            -int(per_scale[s]["h_hat"]),
+            -float(per_scale[s]["g_total"]),
+            s,
+        ),
+    )
+    chosen = set(ranked[:k])
+    plan = OrderedDict((s, int(max_cap) if s in chosen else 0) for s in scale_pool)
+    return plan, set(scale_pool) - chosen
+
+
+def decode_joint_budget(per_scale, scale_pool, max_cap, rho, tau=0.8):
+    """二维联合解码：槽位需求 = p(s) × cumthr_m(s)，再归一化到预算 B。
+
+    cumthr_m 来自 p(m|s) 的累积增益，因此尺度内的形状（要几个 motif 才解释
+    tau 的显著性）和尺度间的边缘 p(s) 同时起作用。rho 语义与 spread 相同。
+    """
+    raw = decode_capacity(per_scale, scale_pool, mode="cumthr", tau=tau)
+    total = len(scale_pool) * int(max_cap)
+    B = int(np.ceil((1.0 - float(rho)) * total))
+    weights = {s: float(per_scale[s]["p_s"]) * float(raw[s]) for s in scale_pool}
+    return allocate_by_weight(weights, scale_pool, max_cap, B)
+
+
+def decode_mass_prune(per_scale, scale_pool, max_cap, rho, keep_mass=0.75):
+    """按 p(s) 从高到低保留尺度，直到累积质量达到 keep_mass，再在保留集上分预算。
+
+    客户端分布越尖，保留的尺度越少（向 top-k 收缩）；越平，保留得越多。
+    """
+    total = len(scale_pool) * int(max_cap)
+    B = int(np.ceil((1.0 - float(rho)) * total))
+    ranked = sorted(
+        scale_pool,
+        key=lambda s: (-float(per_scale[s]["p_s"]), -int(per_scale[s]["h_hat"]), s),
+    )
+    kept = []
+    acc = 0.0
+    for s in ranked:
+        kept.append(s)
+        acc += float(per_scale[s]["p_s"])
+        if acc >= float(keep_mass):
+            break
+    keep = set(kept)
+    weights = {s: (float(per_scale[s]["p_s"]) if s in keep else 0.0) for s in scale_pool}
+    return allocate_by_weight(weights, scale_pool, max_cap, B)
+
+
 # ----------------------------------------------------------------------------
 # 可视化
 # ----------------------------------------------------------------------------
@@ -351,9 +446,12 @@ def plot_summary(plans_cum, scale_pool, dataset, out_path):
 # 数据加载（只读复用 dataset_utils）
 # ----------------------------------------------------------------------------
 def load_dataset(dataset, K, alpha):
+    # Keep loaders aligned with FedCSL_All.py:
+    #   Epilepsy-TSTCC -> LoadDataset_Epilepsy (T≈178)
+    #   Epilepsy       -> LoadDataset_UEA     (T≈206)
     if dataset == "HAR":
         return dataset_utils.LoadDataset_HAR(K, dirchlet_alpha=alpha)
-    if dataset == "Epilepsy":
+    if dataset == "Epilepsy-TSTCC":
         return dataset_utils.LoadDataset_Epilepsy(K, dirchlet_alpha=alpha)
     return dataset_utils.LoadDataset_UEA(dataset, K, dirchlet_alpha=alpha)
 

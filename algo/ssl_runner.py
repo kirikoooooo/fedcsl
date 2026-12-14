@@ -663,6 +663,28 @@ def run_ssl_baseline(
     from sklearn.preprocessing import RobustScaler
 
     original_after = server.after_round
+    original_train_one_round = server.train_one_round
+    # 与主路径 FedCSL_All 对齐的 per-round 计时，供 timing 消融解析。
+    _round_timing = {"train": 0.0}
+
+    def _wrapped_train_one_round():
+        round_idx = int(server.current_epoch)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        packages = original_train_one_round()
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        train_sec = time.perf_counter() - t0
+        _round_timing["train"] = float(train_sec)
+        print(
+            f"[{algo.upper()}] round {round_idx + 1}/{int(num_rounds)} "
+            f"local_train done in {train_sec:.1f}s",
+            flush=True,
+        )
+        return packages
+
+    server.train_one_round = _wrapped_train_one_round
 
     def _after_round(client_packages):
         original_after(client_packages)
@@ -689,7 +711,14 @@ def run_ssl_baseline(
                 or (last_n > 0 and round_idx >= int(num_rounds) - last_n)
                 or (round_idx + 1) % interval == 0
             )
+        train_sec = float(_round_timing.get("train", 0.0))
         if not do_eval:
+            total_sec = train_sec
+            timing_line = (
+                f"[round {round_idx}] timing train={train_sec:.3f}s "
+                f"distribution=0.000s agg=0.000s eval=0.000s total={total_sec:.3f}s"
+            )
+            print(timing_line, flush=True)
             print(
                 f"[{algo.upper()}] round {round_idx + 1}/{int(num_rounds)} "
                 f"avg_loss={avg_loss} eval_skipped (every {interval} rounds)",
@@ -701,9 +730,10 @@ def run_ssl_baseline(
                     f"dataset: {dataset}round:{round_idx} server aggregation  "
                     f"avg_loss:{loss_str} eval_skipped:interval={interval}\n"
                 )
+                f.write(timing_line + "\n")
             return
 
-        t_eval = time.time()
+        t_eval = time.perf_counter()
         try:
             transformation = server_model.transform(
                 X_all, batch_size=int(batch_size), normalize=True, result_type="numpy"
@@ -734,17 +764,23 @@ def run_ssl_baseline(
         except Exception as e:
             print(f"[{algo.upper()}] round {round_idx + 1} eval failed: {type(e).__name__}: {e}", flush=True)
             train_acc, test_acc = float("nan"), float("nan")
-        eval_dt = time.time() - t_eval
+        eval_sec = time.perf_counter() - t_eval
 
         if np.isfinite(test_acc) and test_acc > best["acc"]:
             best["acc"] = float(test_acc)
             best["round"] = round_idx
 
+        total_sec = train_sec + eval_sec
+        timing_line = (
+            f"[round {round_idx}] timing train={train_sec:.3f}s "
+            f"distribution=0.000s agg=0.000s eval={eval_sec:.3f}s total={total_sec:.3f}s"
+        )
+        print(timing_line, flush=True)
         print(
             f"[{algo.upper()}] round {round_idx + 1}/{int(num_rounds)} "
             f"train_acc={train_acc:.4f} test_acc={test_acc:.4f} "
             f"best={best['acc']:.4f}@r{best['round'] + 1 if best['round'] >= 0 else -1} "
-            f"avg_loss={avg_loss} eval={eval_dt:.1f}s",
+            f"avg_loss={avg_loss} eval={eval_sec:.1f}s",
             flush=True,
         )
         with open(logTxt, mode="a+", encoding="utf-8") as f:
@@ -753,6 +789,7 @@ def run_ssl_baseline(
                 f"dataset: {dataset}round:{round_idx} server aggregation  "
                 f"testACC:{test_acc} trainACC:{train_acc} avg_loss:{loss_str}\n"
             )
+            f.write(timing_line + "\n")
 
     server.after_round = _after_round
 

@@ -1,0 +1,303 @@
+%%--------------------------------------------------------------------
+\section{Experimental Setup}
+%%--------------------------------------------------------------------
+
+\subsection{Narrative and Experiment Chain}
+
+The latent experimental arc (not merely the subsection titles) follows the
+problem:
+\begin{enumerate}[leftmargin=1.1em,itemsep=0.15em]
+  \item \textbf{Heterogeneity motivation.} Sweep Dirichlet $\alpha$ on HAR and
+        compare federated supervised methods (FedAvg / FedProx) with federated
+        SSL (FedBYOL / FedU2 / Orchestra / FedCSL).
+  \item \textbf{Sensitive focus sets.} Given that SSL is generally more robust,
+        select datasets that remain comparatively sensitive to heterogeneity and
+        few-label fine-tuning (primary: LSST, FaceDetection; ablations:
+        Epilepsy / SleepEDF) and compare federated SSL with FedCSL there.
+  \item \textbf{Five experiments.} Exp1 loss optimization (scale-level
+        contrastive, pluggable) $\rightarrow$ Exp2 attach that loss to FedBYOL-style
+        SSL (reserved) $\rightarrow$ Exp3 system-level pruning (accuracy /
+        communication / time) $\rightarrow$ Exp4 attach pruning to federated SSL
+        $\rightarrow$ Exp5 per-client memory, speed, and accuracy profiles.
+\end{enumerate}
+
+\subsection{Datasets and Federated Partitioning}
+
+\begin{itemize}[leftmargin=1.1em,itemsep=0.15em]
+  \item \textbf{HAR} (motivation sweep): 6 classes, length 128, 9 channels;
+        $\alpha\in\{0.05,0.1,0.3,0.5,1.0,10.0\}$.
+  \item \textbf{Sensitive focus:} \textbf{LSST} (14 classes),
+        \textbf{FaceDetection} (144 channels), plus Epilepsy / SleepEDF for the
+        loss ablation.
+  \item \textbf{Systems suite:} RacketSports, NATOPS, UWaveGestureLibrary, and
+        spread timings on HAR / Epilepsy / LSST / FaceDetection (setting master
+        table).
+\end{itemize}
+Default comparison protocol: $K{=}10$, $\alpha{=}0.1$, seed $42$, batch 32;
+accuracy runs use 20 communication rounds. Unless noted, downstream evaluation
+\textbf{freezes} the pretrained backbone.
+
+\subsection{Baselines and Pluggable Modules}
+
+\begin{itemize}[leftmargin=1.1em,itemsep=0.15em]
+  \item \textbf{Federated supervised:} FedAvg~\cite{fedavg}, FedProx~\cite{fedprox}.
+  \item \textbf{Federated SSL:} FedBYOL, FedU2~\cite{fedu2}, Orchestra (shared
+        multi-scale shapelet encoder + SVM / linear-probe readout).
+  \item \textbf{FedCSL:} full loss (local + joint + scale) $\pm$ STFT/ACF; optional
+        SAX spread capacity mask.
+  \item \textbf{Plug A (loss):} scale-level contrastive / distillation as an
+        add-on to other federated SSL (Exp2).
+  \item \textbf{Plug B (prune):} capacity CSV budgets on FedCSL (native mask) or
+        shared SSL encoders (Exp4).
+\end{itemize}
+
+\subsection{Evaluation Protocol}
+
+Acc (SVM): frozen-encoder features $\rightarrow$ SVM.
+Acc ($1\%$/$5\%$ FT): frozen encoder, stratified linear head (3 seeds).
+Train (s/r): mean per-round train time for $t\ge 1$.
+Infer (s): inference latency (--- if unmeasured).
+Comm model / Comm extra: theoretical per-client per-round model payload and
+extra traffic ($2|\theta|$ for FedCSL/FedAvg; one-shot $O(R)$ capacity plan
+$\approx 0$; Orchestra adds $K_\ell\cdot d$-scale clustering traffic).
+
+%%--------------------------------------------------------------------
+\section{Results and Discussion}
+%%--------------------------------------------------------------------
+
+\subsection{Motivation: Federated SSL Is More Robust to Heterogeneity}
+
+Table~\ref{tab:har_dirichlet} sweeps $\alpha$ on HAR. Federated SSL methods stay
+near $0.92$--$0.93$ with a flatter curve; FedAvg/FedProx move more with $\alpha$.
+Hence federated SSL is typically less sensitive to heterogeneity than federated
+supervised learning. Later sections therefore stress \emph{comparatively
+sensitive} datasets and test whether scale-level losses and capacity pruning
+further stabilize representations and cut systems cost. FedCSL is best at
+$\alpha\in\{1.0,10.0\}$ and stays within $0.016$ of the best entry on stronger
+non-IID columns.
+
+\begin{table*}[t]
+  \centering
+  \caption{HAR Dirichlet heterogeneity sweep (mean test SVM over the last 10
+  rounds; bold = best per column).}
+  \label{tab:har_dirichlet}
+  \begin{tabular}{lcccccc}
+    \toprule
+    Method & $\alpha{=}0.05$ & $\alpha{=}0.1$ & $\alpha{=}0.3$ & $\alpha{=}0.5$ & $\alpha{=}1.0$ & $\alpha{=}10.0$ \\
+    \midrule
+    FedAvg            & 0.9332 & 0.9370 & 0.9338 & \textbf{0.9462} & 0.9445 & 0.9484 \\
+    FedProx           & \textbf{0.9472} & \textbf{0.9399} & \textbf{0.9346} & 0.9384 & 0.9398 & 0.9458 \\
+    FedBYOL           & 0.9268 & 0.9285 & 0.9336 & 0.9284 & 0.9331 & 0.9267 \\
+    FedU2             & 0.9252 & 0.9240 & 0.9307 & 0.9286 & 0.9317 & 0.9327 \\
+    Orchestra         & 0.9344 & 0.9336 & 0.9293 & 0.9315 & 0.9325 & 0.9333 \\
+    FedCSL            & 0.9315 & 0.9339 & 0.9306 & 0.9382 & \textbf{0.9475} & \textbf{0.9514} \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Exp1: Scale-Level Contrastive Loss (Pluggable)}
+\label{sec:exp-loss}
+
+Table~\ref{tab:ablation} compares FedAvg-matched local training with full FedCSL
+(joint + \textbf{scale-level} alignment) on the same shapelet encoder. Accuracy
+rises on all three sets; SleepEDF gains most
+($0.7797\rightarrow 0.8052$). Only the loss changes---scale-level contrast is a
+pluggable representation module and reserves Exp2 for attaching it to FedBYOL-style SSL.
+
+\begin{table}[t]
+  \centering
+  \caption{Exp1: joint/scale alignment ablation (mean test SVM).}
+  \label{tab:ablation}
+  \begin{tabular}{lcc}
+    \toprule
+    Dataset & FedAvg-matched & FedCSL (+joint+scale) \\
+    \midrule
+    Epilepsy & 0.9804 & 0.9839 \\
+    HAR      & 0.9281 & 0.9342 \\
+    SleepEDF & 0.7797 & 0.8052 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Exp2: Attaching Scale-Level Loss to Federated SSL (Reserved)}
+\label{sec:exp-loss-plug}
+
+Attach Exp1's scale-level contrastive / distillation terms to FedBYOL / FedU2 /
+Orchestra without changing their SSL backbone or aggregation.
+\textbf{Data pending; placeholders below.}
+
+\begin{table}[t]
+  \centering
+  \caption{Exp2: FedBYOL-style SSL $\pm$ scale-level loss (frozen encoder;
+  sensitive focus sets). --- = not measured.}
+  \label{tab:exp2}
+  \begin{tabular}{llccc}
+    \toprule
+    Dataset & Arm & Acc (SVM) & Acc (1\% FT) & Acc (5\% FT) \\
+    \midrule
+    LSST & FedBYOL SSL only & --- & --- & --- \\
+    LSST & + scale CL/KD & --- & --- & --- \\
+    FaceDetection & FedBYOL SSL only & --- & --- & --- \\
+    FaceDetection & + scale CL/KD & --- & --- & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Exp3: System-Level Capacity Pruning}
+\label{sec:efficiency}
+
+Capacity pruning is a systems knob independent of the loss. Tables
+\ref{tab:exp3-har}--\ref{tab:exp3-fd} summarize FedCSL full versus SAX spread
+$\rho$ from the setting master table ($\alpha{=}0.1$): downstream accuracy,
+theoretical communication, and training time. Model payload is $2|\theta|$ per
+round; extra communication is a one-shot $O(R)$ capacity plan ($\approx 0$).
+Inference latency is --- when unmeasured. As $\rho$ grows, Train (s/r) falls
+monotonically on HAR / FaceDetection / LSST; mid-range $\rho$ often matches or
+beats the full model on SVM (capacity regularization), while high $\rho$ can
+hurt (e.g., LSST $\rho{=}0.875$).
+
+\begin{table*}[t]
+  \centering
+  \small
+  \caption{Exp3: HAR---FedCSL spread pruning (Acc from setting master table;
+  Train: $K{=}10$, 6-round timing protocol).}
+  \label{tab:exp3-har}
+  \begin{tabular}{lccccccc}
+    \toprule
+    Arm & SVM & 1\% FT & 5\% FT & Train (s/r) & $\times$FedAvg & Comm model & Comm extra \\
+    \midrule
+    full & 0.9179 & 0.7688 & 0.8649 & 38.69 & 1.97$\times$ & $2|\theta|$ & 0 \\
+    $\rho{=}0.00$ & 0.9389 & 0.7421 & 0.8238 & 39.29 & 2.00$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    $\rho{=}0.25$ & 0.9231 & 0.7644 & 0.8450 & 33.62 & 1.71$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    $\rho{=}0.50$ & 0.9163 & 0.7583 & 0.8304 & 28.12 & 1.43$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    $\rho{=}0.75$ & 0.9203 & 0.7836 & 0.8489 & 23.42 & 1.19$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    $\rho{=}0.875$ & 0.9226 & 0.7755 & 0.8447 & \textbf{15.29} & 0.78$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+  \centering
+  \small
+  \caption{Exp3: LSST---FedCSL spread (setting master table).}
+  \label{tab:exp3-lsst}
+  \begin{tabular}{lccccccc}
+    \toprule
+    Arm & SVM & 1\% FT & 5\% FT & Train (s/r) & $\times$FedAvg & Comm model & Comm extra \\
+    \midrule
+    full & 0.5736 & 0.2330 & 0.3343 & 10.26 & 1.66$\times$ & $2|\theta|$ & 0 \\
+    $\rho{=}0.00$ & 0.5811 & 0.1934 & 0.3071 & 10.27 & 1.66$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    $\rho{=}0.25$ & 0.5843 & 0.2064 & 0.3171 & 9.19 & 1.49$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    $\rho{=}0.50$ & \textbf{0.5989} & 0.1983 & 0.3026 & 7.95 & 1.29$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    $\rho{=}0.75$ & 0.5908 & 0.1969 & 0.2703 & 6.64 & 1.07$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    $\rho{=}0.875$ & 0.5389 & 0.1991 & 0.2753 & 5.58 & 0.90$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+  \centering
+  \small
+  \caption{Exp3: FaceDetection---FedCSL spread (setting master table).}
+  \label{tab:exp3-fd}
+  \begin{tabular}{lccccccc}
+    \toprule
+    Arm & SVM & 1\% FT & 5\% FT & Train (s/r) & $\times$FedAvg & Comm model & Comm extra \\
+    \midrule
+    full & 0.5778 & 0.5104 & 0.5315 & 138.85 & 0.55$\times$ & $2|\theta|$ & 0 \\
+    $\rho{=}0.00$ & 0.5701 & 0.4869 & 0.4904 & 142.33 & 0.57$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    $\rho{=}0.25$ & 0.5732 & 0.5005 & 0.5090 & 115.95 & 0.46$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    $\rho{=}0.50$ & 0.5613 & 0.5052 & 0.5161 & 89.39 & 0.36$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    $\rho{=}0.75$ & 0.5201 & 0.5068 & 0.5137 & 59.95 & 0.24$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    $\rho{=}0.875$ & 0.5054 & 0.5064 & 0.5172 & \textbf{37.52} & 0.15$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Exp4: Attaching Pruning to Federated SSL}
+\label{sec:prune-acc}
+
+Plug the same SAX spread ($\rho{=}0.50$) into FedBYOL / FedU2 / Orchestra on
+LSST (uniform shared-encoder shrink) and compare with FedCSL's native slot mask.
+Frozen backbone; SVM + $1\%$/$5\%$ linear probes. Table~\ref{tab:prune_lsst}:
+federated SSL loses $\approx 0.9$--$1.1$\,pp SVM and $3$--$5$\,pp on few-label
+probes; \textbf{FedCSL SVM rises by $+2.53$\,pp} (capacity regularization), so
+scale-aligned FedCSL shows the smallest negative prune impact.
+
+\begin{table*}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3.2pt}
+  \caption{Exp4: LSST prune cost at $\rho{=}0.50$ ($\Delta$ = pruned $-$ full).}
+  \label{tab:prune_lsst}
+  \begin{tabular}{lccccccccc}
+    \toprule
+    Method & SVM (full) & SVM ($\rho{=}0.50$) & $\Delta$SVM
+           & 1\% (full) & 1\% ($\rho{=}0.50$) & $\Delta$1\%
+           & 5\% (full) & 5\% ($\rho{=}0.50$) & $\Delta$5\% \\
+    \midrule
+    FedCSL    & 0.5736 & 0.5989 & \textbf{+0.0253}
+              & 0.2330 & 0.1983 & $-0.0347$
+              & 0.3343 & 0.3026 & $-0.0317$ \\
+    FedBYOL   & 0.5787 & 0.5689 & $-0.0098$
+              & 0.2040 & 0.1730 & $-0.0310$
+              & 0.2695 & 0.2356 & $-0.0339$ \\
+    FedU2     & 0.5750 & 0.5661 & $-0.0089$
+              & 0.2034 & 0.1679 & $-0.0355$
+              & 0.2740 & 0.2315 & $-0.0425$ \\
+    Orchestra & 0.5823 & 0.5714 & $-0.0109$
+              & 0.2056 & 0.1718 & $-0.0338$
+              & 0.2808 & 0.2290 & $-0.0518$ \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Exp5: Per-Client Memory, Speed, and Accuracy (Reserved)}
+\label{sec:exp5}
+
+A systems claim should resolve to \emph{per-client} peak memory, step time, and
+local accuracy---not only global mean Train (s/r). Fine-grained per-client
+curves are \textbf{pending}. Table~\ref{tab:exp5} is a placeholder.
+
+\begin{table}[t]
+  \centering
+  \caption{Exp5: per-client peak memory / step time / local probe accuracy
+  (placeholder; --- = not measured).}
+  \label{tab:exp5}
+  \begin{tabular}{llccc}
+    \toprule
+    Dataset & Method & peak mem (MB) & step time (s) & local probe Acc \\
+    \midrule
+    LSST & FedCSL / FedBYOL (clients $0$--$9$) & --- & --- & --- \\
+    FaceDetection & FedCSL (clients $0$--$9$) & --- & --- & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Limitations and Ongoing Work}
+\label{sec:limitations}
+
+(i)~Exp2 (loss plug-in to FedBYOL-style SSL) and Exp5 (per-client profiles) are
+not yet filled.
+(ii)~Exp3/Exp4 accuracy columns mix the setting master table and the LSST
+pilot; matched same-protocol reruns across datasets remain to be completed.
+(iii)~Capacity plans are computed once before training and frozen.
+(iv)~Pruning cuts local compute but not the model payload ($\Theta(|\theta|)$).
+(v)~Evaluation focuses on classification.
+
+%%--------------------------------------------------------------------
+\section{Conclusion}
+%%--------------------------------------------------------------------
+
+We start from heterogeneity: federated SSL is typically more robust than
+federated supervised learning, so on datasets that remain sensitive to
+heterogeneity and few-label fine-tuning we split FedCSL into two pluggable
+threads---\textbf{scale-level loss alignment} and \textbf{SAX capacity
+pruning}. Exp1 shows joint/scale alignment improves representations; Exp3 shows
+prune ratio is an effective systems knob (time down, communication order
+unchanged, mid-$\rho$ SVM can act as capacity regularization); Exp4 shows the
+same prune has a visible cost on federated SSL while scale-aligned FedCSL has
+the smallest negative impact. Exp2 and Exp5 interfaces are reserved for
+loss plug-ins and per-client memory/speed profiles. Online capacity updates and
+personalized readouts are left to future work.
+

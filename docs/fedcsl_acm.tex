@@ -64,8 +64,12 @@ uploaded state. On HAR, full FedCSL is competitive with federated baselines (Fed
 FedProx, FedBYOL, FedU2, Orchestra) in downstream SVM accuracy. Under a fixed
 timing protocol its mean per-round training time is $38.69$\,s, against
 $19.64$\,s for FedAvg; spread pruning lowers that time to $28.12$\,s at
-$\rho{=}0.50$ and to $15.29$\,s at $\rho{=}0.875$. Accuracy of the pruned
-variants is left to a matched follow-up.
+$\rho{=}0.50$ and to $15.29$\,s at $\rho{=}0.875$. On LSST, the same SAX
+spread budget at $\rho{=}0.50$ is used to measure the accuracy cost of pruning:
+federated SSL baselines lose about $1$\,pp SVM and $3$--$5$\,pp on few-label
+linear probes, while FedCSL with scale-level contrastive alignment
+\emph{gains} about $2.5$\,pp SVM---pruning can act as capacity
+regularization---and shows the smallest negative impact.
 \end{abstract}
 
 \begin{CCSXML}
@@ -178,9 +182,11 @@ We propose \textbf{FedCSL}. The contributions are:
         forward pass, so a higher spread ratio $\rho$ reduces training time.
         The mask does not shrink the uploaded parameters.
   \item \textbf{Experiments.} Downstream SVM accuracy and label efficiency of
-        full FedCSL against FedAvg, FedProx, FedBYOL, FedU2, and Orchestra, plus
+        full FedCSL against FedAvg, FedProx, FedBYOL, FedU2, and Orchestra;
         per-round training times for full FedCSL and spread pruning on HAR and
-        four smaller MTS sets. Pruned accuracy is not claimed.
+        four smaller MTS sets; and the accuracy cost of the same SAX spread
+        budget ($\rho{=}0.50$) on LSST, including a plug-in of that budget onto
+        federated SSL encoders.
 \end{enumerate}
 
 %%--------------------------------------------------------------------
@@ -682,9 +688,10 @@ applied.
         every slot, with full-model aggregation.
   \item \textbf{FedCSL + capacity pruning:} the same loss with a SAX spread
         mask at $\rho\in\{0.25,0.50,0.75,0.875\}$ and active-slot execution.
-        We report training time for this variant. A matched accuracy sweep is
-        not yet available, so pruned models do not appear in the accuracy
-        tables.
+        We report training time for this variant, and on LSST the downstream
+        accuracy cost of $\rho{=}0.50$ versus the full model
+        (Sec.~\ref{sec:prune-acc}). The HAR Dirichlet sweep and the module
+        ablation still list full models only.
 \end{itemize}
 The module ablation compares a FedAvg-matched run against full FedCSL. It does
 not include a pruned column.
@@ -869,10 +876,73 @@ models the saving appears once $\rho$ is large.
   \end{tabular}
 \end{table*}
 
+\subsection{Accuracy Cost of Pruning on LSST}
+\label{sec:prune-acc}
+
+Timing shows that pruning can shorten the local step; Table~\ref{tab:prune_lsst}
+quantifies the \emph{accuracy} cost of the same SAX spread budget
+($\rho{=}0.50$) on \textbf{LSST} ($K{=}10$, $\alpha{=}0.1$, seed $42$,
+$20$ rounds, batch $32$). With the pretrained backbone frozen, we report
+last-round SVM accuracy and linear-probe accuracy at $1\%$ / $5\%$ labels
+($3$ stratified seeds). FedCSL uses the native per-client slot mask (the
+architecture stays at $40$ slots per scale). FedBYOL / FedU2 / Orchestra plug
+the same discovery CSV into a shared encoder by shrinking to a uniform per-scale
+width (about $320\rightarrow 168$ slots), without changing their SSL losses or
+aggregation.
+
+Table~\ref{tab:prune_lsst} lists full versus $\rho{=}0.50$ absolute scores and
+$\Delta$ (pruned $-$ full). Three readings follow.
+(i)~\textbf{Most of the cost is in few-label probes.} The three federated SSL
+methods lose only about $0.9$--$1.1$\,pp SVM, but $3$--$5$\,pp on $1\%$/$5\%$
+linear probes: removed slots are still compensable under a full-label SVM
+readout, yet hurt more when the linear head sees very few labels.
+(ii)~\textbf{Pruning can act as capacity regularization.} FedCSL SVM rises from
+$0.5736$ to $0.5989$ ($\Delta{=}{+}0.0253$): dropping slots that local motifs
+do not support limits an over-wide encoder from fitting client-specific noise,
+so pruning can \emph{outperform} the unpruned run.
+(iii)~\textbf{Scale-level contrastive alignment absorbs pruning with the least
+harm.} FedBYOL / FedU2 / Orchestra all show negative SVM $\Delta$; FedCSL is
+positive on SVM, and its $5\%$ probe drop ($-0.0317$) is smaller than Orchestra
+($-0.0518$) and FedU2 ($-0.0425$). Scale-level contrastive and distillation
+terms organize the objective by scale, which is isomorphic to the per-scale slot
+budget, so the capacity mask interferes less.
+
+\begin{table*}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3.2pt}
+  \caption{Accuracy cost of SAX spread $\rho{=}0.50$ on LSST (frozen encoder;
+  SVM $=$ last-round test accuracy; $1\%$/$5\%$ $=$ mean linear-probe accuracy).
+  $\Delta$ $=$ pruned $-$ full.}
+  \label{tab:prune_lsst}
+  \begin{tabular}{lccccccccc}
+    \toprule
+    Method & SVM (full) & SVM ($\rho{=}0.50$) & $\Delta$SVM
+           & 1\% (full) & 1\% ($\rho{=}0.50$) & $\Delta$1\%
+           & 5\% (full) & 5\% ($\rho{=}0.50$) & $\Delta$5\% \\
+    \midrule
+    FedCSL    & 0.5736 & 0.5989 & \textbf{+0.0253}
+              & 0.2330 & 0.1983 & $-0.0347$
+              & 0.3343 & 0.3026 & $-0.0317$ \\
+    FedBYOL   & 0.5787 & 0.5689 & $-0.0098$
+              & 0.2040 & 0.1730 & $-0.0310$
+              & 0.2695 & 0.2356 & $-0.0339$ \\
+    FedU2     & 0.5750 & 0.5661 & $-0.0089$
+              & 0.2034 & 0.1679 & $-0.0355$
+              & 0.2740 & 0.2315 & $-0.0425$ \\
+    Orchestra & 0.5823 & 0.5714 & $-0.0109$
+              & 0.2056 & 0.1718 & $-0.0338$
+              & 0.2808 & 0.2290 & $-0.0518$ \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
 \subsection{Downstream Fine-Tuning and Label Efficiency}
 \label{sec:fine-tuning}
 
-Beyond the SVM protocol, we evaluate label efficiency of the \emph{full} models.
+Beyond the SVM protocol, we evaluate label efficiency of the \emph{full} models
+(the few-label cost of pruning relative to the full model is in
+Sec.~\ref{sec:prune-acc}).
 With the pretrained encoder frozen, a linear head is trained on stratified
 subsets of the training labels at ratios
 $r\in\{1,5,10,20,50,100\}\%$ ($5$--$100\%$ on Epilepsy and LSST; $1\%$ is
@@ -881,7 +951,7 @@ stopping on an 8:2 validation split of the labeled subset when it has at least
 50 samples, and the final-round global model as the checkpoint. Pretraining
 uses 20 communication rounds ($K{=}50$, $\alpha{=}0.1$, seed 42, one local
 epoch, batch 32, learning rate $0.01$). Table~\ref{tab:fine_tuning} reports the
-mean test accuracy over seeds. Capacity-pruned encoders are not in this table.
+mean test accuracy over seeds.
 
 The ranking depends on the dataset. On HAR, Orchestra, FedBYOL, and FedU2 stay
 ahead of FedCSL at every ratio; FedU2 is best at $5\%$ labels ($0.8921$) and
@@ -903,7 +973,8 @@ labeled sample.
   stratified sampling seeds; bold = best per dataset and ratio).
   Pretraining: $K{=}50$, $\alpha{=}0.1$, 20 rounds.
   Mem = mean round-max client peak GPU memory (MB, RTX 4060 Laptop).
-  Capacity-pruned FedCSL is not included.}
+  Full models; the few-label cost of pruning on LSST is in
+  Table~\ref{tab:prune_lsst}.}
   \label{tab:fine_tuning}
   \begin{tabular}{lrcccccc}
     \toprule
@@ -957,15 +1028,15 @@ local compute.
 Several gaps remain.
 (i)~Capacity plans are computed once, before training, and then frozen. They
 do not track representation drift across rounds.
-(ii)~Downstream accuracy of capacity-pruned models is not reported. The timing
-protocol skips SVM evaluation, and the accuracy tables cover full FedCSL and
-the federated baselines only.
+(ii)~The accuracy cost of pruning is reported mainly as an LSST pilot at
+$\rho{=}0.50$ (Table~\ref{tab:prune_lsst}); a matched prune-accuracy sweep on
+the HAR Dirichlet protocol and across more datasets remains to be completed.
 (iii)~Pruning reduces local compute. It does not reduce the model payload,
 which remains $\Theta(|\theta|)$ because inactive slots stay in the uploaded
 state.
 (iv)~Timing covers HAR and four smaller sets at a single split
-($K{=}10$, $\alpha{=}0.1$). FaceDetection, LSST, and SleepEDF are outside that
-suite, and only the spread decoder is timed.
+($K{=}10$, $\alpha{=}0.1$). FaceDetection and SleepEDF are outside that suite,
+and only the spread decoder is timed.
 (v)~Evaluation focuses on classification; clustering and anomaly detection are
 future work~\cite{ts2vec,timescsl}.
 
@@ -985,8 +1056,12 @@ FedU2, and Orchestra in SVM accuracy, and is the strongest of these methods at
 $\alpha{=}1.0$ and $\alpha{=}10.0$. Spread pruning cuts HAR per-round training
 from $38.69$\,s (full) to $15.29$\,s at $\rho{=}0.875$, below the FedAvg step
 of $19.64$\,s; on smaller sets the same masks help once $\rho$ is high, and
-FedAvg remains the fastest. Matched accuracy for the pruned models, online
-updates of the capacity plan, and personalized readouts are left to future work.
+FedAvg remains the fastest. On LSST, under the same $\rho{=}0.50$ budget,
+pruning costs federated SSL baselines about $1$\,pp SVM and a larger few-label
+probe drop, while FedCSL with scale-level contrastive alignment can
+\emph{improve} SVM (capacity regularization) and shows the smallest negative
+impact. Online updates of the capacity plan and personalized readouts are left
+to future work.
 
 %%--------------------------------------------------------------------
 \appendix

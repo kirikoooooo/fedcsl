@@ -187,8 +187,13 @@ parser.add_argument('--final-checkpoint-path', type=str, default=None,
 parser.add_argument('--load-state', type=str, default=None,
                     help='Load a bare state_dict before training/eval; use with --num-rounds 0 for fine-tune-only runs')
 parser.add_argument('--capacity-csv', type=str, default=None,
-                    help='Per-client capacity CSV (client,s<L>,...; from scripts/tools/discover_capacity.py); '
-                         'enables capacity_csv allocation mode (discovery-based scale/slot plan)')
+                    help='Per-client capacity CSV (client,s<L>,...; from scripts/tools/discover_capacity.py). '
+                         'For spilter/fedcsl: capacity_csv allocation + slot masks. '
+                         'For SSL baselines (byol/fedu2/orchestra): pluggable prune — shrink shared '
+                         'shapelets_size_and_len (uniform width over kept scales).')
+parser.add_argument('--capacity-arch-plug', action='store_true',
+                    help='With --capacity-csv: shrink shared encoder architecture (for SSL plug / FT of '
+                         'pruned SSL ckpt). Skips fedcsl slot-mask capacity_csv mode.')
 parser.add_argument('--capacity-eval', type=str, default='union', choices=['union', 'full'],
                     help='Capacity-mode server eval features: union = only slots trained by some client (default); '
                          'full = literal full 8-scale transform')
@@ -1260,6 +1265,70 @@ def _plan_capacity_csv_client_scales(csv_path, model, y_fed):
     if missing:
         raise SystemExit(f"[capacity] CSV missing clients: {missing}")
     return plans, hist, masks
+
+
+def _prune_shapelets_size_and_len_from_capacity_csv(csv_path, shapelets_size_and_len):
+    """Pluggable prune for shared-encoder SSL: shrink pool from capacity CSV.
+
+    Scales with max m == 0 are dropped. Remaining scales use a **uniform**
+    slot width (mean of per-scale max m, rounded up to a multiple of 3 for mix
+    branch balance). MixModelShapelets.forward reshapes as (B, n_scales, -1),
+    so unequal per-scale widths are invalid for the shared SSL encoder.
+    """
+    import csv as _csv
+
+    if not os.path.isfile(csv_path):
+        raise SystemExit(f"[capacity-plug] CSV not found: {csv_path}")
+    rows = list(_csv.reader(open(csv_path, newline="", encoding="utf-8")))
+    if not rows:
+        raise SystemExit("[capacity-plug] empty CSV")
+    header = [h.strip() for h in rows[0]]
+    if not header or header[0].lower() != "client":
+        raise SystemExit(f"[capacity-plug] bad CSV header: {header}")
+    lengths = [int(k) for k in shapelets_size_and_len.keys()]
+    col = {}
+    for j, name in enumerate(header[1:], 1):
+        L = int(str(name).lstrip("s"))
+        col[L] = j
+    if sorted(col) != sorted(lengths):
+        raise SystemExit(
+            f"[capacity-plug] CSV scales {sorted(col)} != model pool {sorted(lengths)}"
+        )
+    max_m = {L: 0 for L in lengths}
+    for row in rows[1:]:
+        if not row or not str(row[0]).strip():
+            continue
+        for L in lengths:
+            m = int(row[col[L]].strip())
+            cap = int(shapelets_size_and_len[L])
+            if not (0 <= m <= cap):
+                raise SystemExit(
+                    f"[capacity-plug] scale s{L}: m={m} outside [0,{cap}]"
+                )
+            if m > max_m[L]:
+                max_m[L] = m
+    kept = [L for L in lengths if max_m[L] > 0]
+    if not kept:
+        raise SystemExit("[capacity-plug] all scales pruned to 0")
+    mean_m = sum(max_m[L] for L in kept) / float(len(kept))
+    # Mix splits each scale into //3 + //3 + remainder; keep width % 3 == 0.
+    # Floor the mean so total slots stay ≤ sum(max_m) (capacity upper bound).
+    uniform = int(max(3, (int(mean_m) // 3) * 3))
+    orig_cap = min(int(shapelets_size_and_len[L]) for L in kept)
+    uniform = min(uniform, orig_cap)
+    pruned = {L: uniform for L in kept}
+    return pruned, max_m
+
+
+def _is_ssl_baseline_algo(algo_name):
+    return str(algo_name).lower() in (
+        "byol",
+        "orchestra",
+        "fedu2",
+        "fedu2-byol",
+        "patchtst",
+        "fedpatchtst",
+    )
 
 
 def _capacity_union_slot_masks(client_slot_masks, num_scales):
@@ -3010,8 +3079,27 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
     }
     print("shapelet initialized!")
 
+    # Pluggable capacity prune for shared-encoder SSL / FT of pruned SSL ckpt.
+    if args.capacity_csv and (_is_ssl_baseline_algo(algo) or bool(args.capacity_arch_plug)):
+        _full_slots = sum(int(v) for v in shapelets_size_and_len.values())
+        shapelets_size_and_len, _cap_max = _prune_shapelets_size_and_len_from_capacity_csv(
+            args.capacity_csv, shapelets_size_and_len
+        )
+        _pruned_slots = sum(int(v) for v in shapelets_size_and_len.values())
+        _plug_msg = (
+            f"[capacity-plug] algo={algo.lower()} csv={args.capacity_csv} "
+            f"slots {_full_slots}->{_pruned_slots} "
+            f"scales={list(shapelets_size_and_len.keys())} "
+            f"caps={list(shapelets_size_and_len.values())} "
+            f"per_scale_max={_cap_max}"
+        )
+        print(_plug_msg, flush=True)
+        _append_text_to_log(logTxt, _plug_msg)
+
     # 有监督 FL-bench 风格基线：SCAFFOLD / FedProto 不走 CSL 多尺度对比流程，直接接入。
     if algo.lower() in ('scaffold', 'fedproto'):
+        if args.capacity_csv:
+            raise SystemExit("[capacity] --capacity-csv not supported for scaffold/fedproto")
         from algo.baseline_runner import run_baseline
         run_baseline(
             algo=algo.lower(),
@@ -3232,8 +3320,9 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         if args.description:
             config['description'] = args.description + "_knapsack"
     # capacity-csv override: discovery-based per-client capacity plan
+    # (--capacity-arch-plug already shrank the architecture; skip slot-mask mode)
     capacity_csv_path = args.capacity_csv
-    if capacity_csv_path:
+    if capacity_csv_path and not bool(args.capacity_arch_plug):
         if not _uses_scale_split_algo(algo):
             raise SystemExit("[capacity] --capacity-csv requires algo=spilter/fedcsl-spilter")
         if str(dist_measure).lower() != "mix":

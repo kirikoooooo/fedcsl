@@ -1,0 +1,52 @@
+model:
+  name: ''
+  params:
+    dist_measure: mix
+    lr: 0.01
+    batch_size: 32
+    wd: 0
+    ls: 1
+    l: 0.01
+    beta: 0.4
+    gamma: 0.5
+dataset: RacketSports
+algo: fedprox
+federated:
+  numClient: 10
+  numRound: 20
+  numEpoch: 1
+  dirichlet_alpha: 1
+  checkpoint_every: 0
+  auto_resume: false
+  use_client_selection: false
+ablation:
+  UseJointKD: false
+  UseJointCL: false
+  UseScaleKD: false
+  UseScaleCL: false
+  UseProdictor: false
+  UseMTLHomo: false
+  UseACF: false
+  UseDistribution: false
+logPath: ./result/
+description: fedprox+selection
+evaluation:
+  protocol: svm
+  svm_c_grid:
+  - 0.0001
+  - 0.001
+  - 0.01
+  - 0.1
+  - 1.0
+  - 10.0
+  - 100.0
+  - 1000.0
+  - 10000.0
+  linear_probe:
+    lr: 0.001
+    wd: 0.0001
+    batch_size: 256
+    max_epoch: 200
+    eval_interval: 1
+    seed: 42
+  round_eval_interval: 10000

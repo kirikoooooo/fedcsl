@@ -25,6 +25,8 @@ try:
 except Exception:  # pragma: no cover
     tsaug = None
 
+from .contrastive.joint_cl import joint_contrastive_loss
+from .contrastive.scale_cl import scale_contrastive_loss
 from .flbench_compat import AttrDict, FedAvgClient, FedAvgServer, SequentialTrainer, TensorBaseDataset
 from .fedu2_utils import eua_aggregate_state_dicts, fur_uot_loss
 from .patchtst_model import PatchTSTSSLModel
@@ -113,6 +115,23 @@ def _build_args(
             "attn_dropout": float(ssl_cfg.get("attn_dropout", 0.0)),
             "head_dropout": float(ssl_cfg.get("head_dropout", 0.1)),
             "mask_ratio": float(ssl_cfg.get("mask_ratio", 0.4)),
+        }),
+        # Pluggable SCALA / JointCL onto federated SSL (Exp2).
+        "ablation": AttrDict(dict(config.get("ablation") or {})),
+        "loss_weights": AttrDict({
+            "scale_global": float(
+                ((config.get("model") or {}).get("params") or {}).get(
+                    "loss_scale_global_weight", 1.0
+                )
+            ),
+            "joint": float(
+                ((config.get("model") or {}).get("params") or {}).get(
+                    "loss_joint_weight", 1.0
+                )
+            ),
+            "scala_temperature": float(
+                ((config.get("model") or {}).get("params") or {}).get("T", 0.1)
+            ),
         }),
     })
 
@@ -291,6 +310,78 @@ class SSLClient(FedAvgClient):
         self.personal_params_name = [
             name for name, _ in self.model.named_parameters() if name not in agg_names
         ]
+        self._teacher_encoder = None
+        self._ce = torch.nn.CrossEntropyLoss()
+
+    def _snapshot_teacher_encoder(self) -> None:
+        """Freeze round-start global encoder for pluggable SCALA/JointCL."""
+        enc = getattr(self.model, "encoder", None)
+        if enc is None:
+            self._teacher_encoder = None
+            return
+        import copy as _copy
+
+        teacher = _copy.deepcopy(enc).eval()
+        for p in teacher.parameters():
+            p.requires_grad_(False)
+        self._teacher_encoder = teacher
+
+    def set_parameters(self, package: dict[str, Any]) -> None:
+        super().set_parameters(package)
+        self._snapshot_teacher_encoder()
+
+    def _scala_enabled(self) -> bool:
+        ab = getattr(self.args, "ablation", None) or {}
+        return bool(ab.get("UseScaleCL", False)) or bool(ab.get("UseJointCL", False))
+
+    def _aux_scala_loss(self, x: torch.Tensor) -> torch.Tensor:
+        """Add SCALA (+ optional JointCL) vs frozen global encoder on shapelet feats."""
+        if not self._scala_enabled() or self._teacher_encoder is None:
+            return torch.zeros((), device=self.device)
+        ab = getattr(self.args, "ablation", None) or {}
+        use_scale = bool(ab.get("UseScaleCL", False))
+        use_joint = bool(ab.get("UseJointCL", False))
+        lw = getattr(self.args, "loss_weights", None) or AttrDict({})
+        scale_w = float(getattr(lw, "scale_global", 1.0))
+        joint_w = float(getattr(lw, "joint", 1.0))
+        temperature = float(getattr(lw, "scala_temperature", 0.1))
+        # Match shapelet-path scaling: ζ·0.1·w / γ·0.5·w with γ=0.5 → ζ=0.5.
+        gamma, zeta = 0.5, 0.5
+
+        x_q, x_k = make_two_views(x, self.device)
+        q = self.model.get_last_features(x_q, detach=False)
+        k = self.model.get_last_features(x_k, detach=False)
+        with torch.no_grad():
+            q_g = self._teacher_encoder(x_q, optimize=None, masking=False)
+            k_g = self._teacher_encoder(x_k, optimize=None, masking=False)
+        q = F.normalize(q, dim=1)
+        k = F.normalize(k, dim=1)
+        q_g = F.normalize(q_g, dim=1)
+        k_g = F.normalize(k_g, dim=1)
+
+        aux = torch.zeros((), device=self.device)
+        if use_joint and joint_w > 1e-12:
+            aux = aux + joint_contrastive_loss(q_g, k, self._ce, temperature) * (
+                gamma * 0.5 * joint_w
+            )
+        if use_scale and scale_w > 1e-12:
+            shape = getattr(self.model.encoder, "shapelets_size_and_len", None)
+            if not shape:
+                return aux
+            num_scales = len(shape)
+            dim = int(q.shape[1])
+            if num_scales <= 0 or dim % num_scales != 0:
+                return aux
+            per = dim // num_scales
+            scale_term = torch.zeros((), device=self.device)
+            for i in range(num_scales):
+                qi_g = q_g[:, i * per : (i + 1) * per]
+                ki = k[:, i * per : (i + 1) * per]
+                scale_term = scale_term + scale_contrastive_loss(
+                    qi_g, ki, self._ce, temperature, weight=1.0
+                )
+            aux = aux + scale_term * (zeta * 0.1 * scale_w)
+        return aux
 
     def _compute_loss(self, x: torch.Tensor) -> torch.Tensor:
         raise NotImplementedError
@@ -304,7 +395,7 @@ class SSLClient(FedAvgClient):
                 if len(x) <= 1:
                     continue
                 x = x.to(self.device, non_blocking=True).float()
-                loss = self._compute_loss(x)
+                loss = self._compute_loss(x) + self._aux_scala_loss(x)
                 self.optimizer.zero_grad()
                 loss.backward()
                 self.optimizer.step()
@@ -342,6 +433,7 @@ class PatchTSTClient(SSLClient):
 
 class FedU2Client(SSLClient):
     def set_parameters(self, package: dict[str, Any]) -> None:
+        # SSLClient.set_parameters snapshots teacher before local steps.
         super().set_parameters(package)
         self.model.reset_target_network()
 
@@ -397,6 +489,7 @@ class OrchestraClient(SSLClient):
                 x_q, x_k = make_two_views(x, self.device)
                 x_deg, y_deg = make_labeled_view(x, self.device)
                 loss = self.model.orchestra_loss(x_q, x_k, x_deg, y_deg)
+                loss = loss + self._aux_scala_loss(x)
                 self.optimizer.zero_grad()
                 loss.backward()
                 self.optimizer.step()

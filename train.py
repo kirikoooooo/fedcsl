@@ -741,6 +741,7 @@ class LearningShapeletsCL:
             loss_local_jointCLKD = torch.tensor(0.0, device=self.device)
 
             # 全局模型与本地模型的 Joint CL/KD
+            # ScaleCL/JointCL 可插到 fedavg/fedprox 等：只要 ablation 打开且有教师。
             _cur_algo = algo_name
             _is_fedcsl_like = _cur_algo in (
                 'fedcsl',
@@ -756,7 +757,6 @@ class LearningShapeletsCL:
             # 否则 disable-* 只关 loss、不关算力，计时消融会失真。
             need_teacher_feats = (
                 self.Global_Model is not None
-                and _is_fedcsl_like
                 and (use_joint_cl or use_joint_kd or use_scale_cl or use_scale_kd)
             )
             need_scale_local = float(scale_local_weight) > 1e-12
@@ -923,20 +923,16 @@ class LearningShapeletsCL:
             scaled_global_clkd = torch.tensor(0.0, device=self.device)
             scaled_joint_clkd = torch.tensor(0.0, device=self.device)
             scaled_local_clkd = torch.tensor(0.0, device=self.device)
-            if _is_fedcsl_like:
+            # FedCSL 原路径始终挂三项；其它算法仅在对应 ablation/权重开启时挂上（可插拔）。
+            if _is_fedcsl_like or use_scale_cl or use_scale_kd:
                 scaled_global_clkd = loss_global_CLKD_mutiscale * zeta * 0.1 * scale_global_weight
-                scaled_joint_clkd = loss_local_jointCLKD * gamma * 0.5 * joint_weight
-                scaled_local_clkd = loss_local_CLKD_mutiscale * gamma * 0.1 * scale_local_weight
                 loss += scaled_global_clkd
-                #print("loss_global_CLKD_mutiscale",loss_global_CLKD_mutiscale.item())
+            if _is_fedcsl_like or use_joint_cl or use_joint_kd:
+                scaled_joint_clkd = loss_local_jointCLKD * gamma * 0.5 * joint_weight
                 loss += scaled_joint_clkd
-                #print("loss_local_jointCLKD:",loss_local_jointCLKD.item())
+            if _is_fedcsl_like or need_scale_local:
+                scaled_local_clkd = loss_local_CLKD_mutiscale * gamma * 0.1 * scale_local_weight
                 loss += scaled_local_clkd
-                #print("loss_local_CLKD_mutiscale",loss_local_CLKD_mutiscale.item())
-                #print("loss_cca",loss_cca.item())
-                #print("loss_sdl",loss_sdl.item())
-                #print("loss",loss)
-                #print("")
 
             loss_proximal = torch.tensor(0.0, device=self.device)
 

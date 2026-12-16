@@ -1,61 +1,68 @@
 # FedCSL Dashboard
 
-一个独立的轻量 Web 控制台，用于：
+轻量 Web 控制台，对齐论文流程：hetero 分区 → SCALA / SAX-prune 可视化 → 预训练 / 微调；并支持私有数据集上传做分区与 SAX 演示。
 
-1. **配置训练选项**：在线编辑 `config/*.yml`，查看实时训练日志。
-2. **监控 GPU**：解析 `nvidia-smi`，展示每张卡的利用率、显存与计算进程。
-3. **脚本启动**：扫描 `scripts/` 与根目录下可运行的 `.sh` / `.py`，展示脚本首部注释作为说明，并支持一键启动、查看日志、终止任务。
+主要能力：
 
-**完全独立**：不改动任何训练代码，只调用 `nvidia-smi` 与现有脚本。
+1. **论文流程实验页**：Dirichlet 分区校准、SAX 槽预算、真实预训练子进程与 FT。
+2. **SAX capacity**：按尺度长度展示挖掘槽分布（均值柱、客户端总量、单客户端 plan + heatmap）。
+3. **私有数据**：ZIP（`X_train.npy`/`y_train.npy`）或 CSV/TSV 上传；用于分区 / SAX；GPU 预训练仍走内置数据集名。
+4. **系统**：`nvidia-smi` GPU 监控；旧版控制台见 `/legacy`。
 
 ---
 
 ## 安装
 
 ```bash
-cd dashboard
-pip install -r requirements.txt
+# 推荐在 CSL conda 环境
+pip install -r dashboard/requirements.txt
 ```
 
 ## 启动
 
 ```bash
 # 在项目根目录执行（推荐）
-python -m dashboard.app --host 0.0.0.0 --port 8765
+python -m dashboard.app --host 127.0.0.1 --port 8765
 
 # 或
-cd dashboard && python app.py --host 0.0.0.0 --port 8765
+cd dashboard && python app.py --host 127.0.0.1 --port 8765
 ```
 
 浏览器打开 <http://localhost:8765>
 
-> 远程服务器用法：`python -m dashboard.app --host 0.0.0.0 --port 8765` 后，
-> 在本地执行 `ssh -L 8765:localhost:8765 <user>@<server>`，然后访问 <http://localhost:8765>。
+> 远程：`--host 0.0.0.0` 后，本地 `ssh -L 8765:localhost:8765 <user>@<server>`。
+
+SAX Discover 粗估：小数据集约 30–90s，UEA 长序列约 1–3min（结果有进程内缓存）。
 
 ## 目录说明
 
 ```
 dashboard/
 ├── app.py               # FastAPI 主程序
+├── sax_capacity.py      # SAX 挖掘 + 槽预算 JSON
+├── private_data.py      # 私有上传 / 分区加载
+├── training.py          # 分区校准与训练辅助
+├── requirements.txt
 ├── static/
 │   └── index.html       # 单页前端（无需构建）
-├── runs.json            # 运行时生成：记录启动过的任务
-└── logs/                # 运行时生成：每个任务一个日志文件
+├── uploads/             # 私有数据集落盘
+├── runs.json            # 任务记录
+└── logs/                # 任务日志
 ```
 
 ## API 速览
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/gpus` | nvidia-smi 状态（卡 / 利用率 / 显存 / 进程） |
-| GET | `/api/scripts` | 扫描 `scripts/**/*.sh` 并提取首部注释作为说明 |
-| GET | `/api/configs` | 列出 `config/*.yml` |
-| GET | `/api/configs/{name}` | 读取某个 YAML 原文 |
-| PUT | `/api/configs/{name}` | 保存 YAML（会做 yaml.safe_load 校验） |
-| POST | `/api/runs` | 启动脚本：`{script, env:{...}}`，返回 run_id |
-| GET | `/api/runs` | 列出历史与在跑任务 |
-| GET | `/api/runs/{id}/log?tail=500` | 读取日志末尾 N 行 |
-| POST | `/api/runs/{id}/stop` | 终止任务（含子进程组） |
+| GET | `/api/datasets` | 内置 + 私有数据集列表 |
+| POST | `/api/datasets/upload` | 私有 ZIP/CSV 上传（multipart） |
+| POST | `/api/sax/discover` | SAX motif → 槽/长度分布 |
+| GET | `/api/gpus` | nvidia-smi 状态 |
+| GET | `/api/scripts` | 扫描可启动脚本 |
+| GET/PUT | `/api/configs` … | YAML 读写 |
+| POST | `/api/runs` | 启动脚本 |
+| GET | `/api/runs/{id}/log` | 日志尾 |
+| POST | `/api/runs/{id}/stop` | 终止任务 |
 
 ## 安全
 

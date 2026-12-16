@@ -91,6 +91,14 @@ parser.add_argument('--disable-scale-kd', action='store_true', default=False,
                     help='Force ablation.UseScaleKD=false for this run')
 parser.add_argument('--disable-acf', action='store_true', default=False,
                     help='Force ablation.UseACF=false for this run')
+parser.add_argument('--enable-joint-cl', action='store_true', default=False,
+                    help='Force ablation.UseJointCL=true (pluggable JointCL on baselines)')
+parser.add_argument('--enable-scale-cl', action='store_true', default=False,
+                    help='Force ablation.UseScaleCL=true (pluggable ScaleCL on baselines)')
+parser.add_argument('--enable-joint-kd', action='store_true', default=False,
+                    help='Force ablation.UseJointKD=true')
+parser.add_argument('--enable-scale-kd', action='store_true', default=False,
+                    help='Force ablation.UseScaleKD=true')
 parser.add_argument('-g', '--to-cuda', default=True, type=bool)
 parser.add_argument('-e', '--eval-per-x-epochs', default=10, type=int)
 parser.add_argument('-d', '--dist-measure', default='mix', type=str)
@@ -385,17 +393,27 @@ def _apply_ablation_overrides(cfg, cli_args):
         applied['algo'] = cfg['algo']
 
     ablation = cfg.setdefault('ablation', {})
-    mapping = {
+    disable_mapping = {
         'disable_joint_cl': 'UseJointCL',
         'disable_joint_kd': 'UseJointKD',
         'disable_scale_cl': 'UseScaleCL',
         'disable_scale_kd': 'UseScaleKD',
         'disable_acf': 'UseACF',
     }
-    for arg_name, config_key in mapping.items():
+    enable_mapping = {
+        'enable_joint_cl': 'UseJointCL',
+        'enable_joint_kd': 'UseJointKD',
+        'enable_scale_cl': 'UseScaleCL',
+        'enable_scale_kd': 'UseScaleKD',
+    }
+    for arg_name, config_key in disable_mapping.items():
         if getattr(cli_args, arg_name, False):
             ablation[config_key] = False
             applied[config_key] = False
+    for arg_name, config_key in enable_mapping.items():
+        if getattr(cli_args, arg_name, False):
+            ablation[config_key] = True
+            applied[config_key] = True
     return applied
 
 
@@ -2197,7 +2215,13 @@ def _train_client_worker(
 
     teacher = None
     algo_name = str(shared_kwargs.get("config", {}).get("algo", "fedcsl")).lower()
+    ab = (shared_kwargs.get("config", {}) or {}).get("ablation", {}) or {}
     need_teacher = algo_name in ("fedcsl", "spilter", "fedcsl-spilter", "fedprox", "moon")
+    # Pluggable Joint/Scale CL/KD on fedavg (and any other shapelet-path algo).
+    if any(bool(ab.get(k, False)) for k in (
+        "UseJointCL", "UseJointKD", "UseScaleCL", "UseScaleKD",
+    )):
+        need_teacher = True
     if need_teacher and round_idx != 0:
         teacher = LearningShapeletsCL(**{**shared_kwargs, "device": device})
         _load_state_to_model(teacher.model, server_state_cpu)

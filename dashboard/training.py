@@ -33,17 +33,38 @@ _DATASET_DISPLAY = {
     "Epilepsy-TSTCC": "Epilepsy-TSTCC",
     "FaceDetection": "FaceDetection",
     "LSST": "LSST",
+    "Epilepsy": "Epilepsy",
+    "UWaveGestureLibrary": "UWaveGestureLibrary",
+    "SelfRegulationSCP1": "SelfRegulationSCP1",
+    "NATOPS": "NATOPS",
+    "RacketSports": "RacketSports",
 }
 ALLOWED_DATASETS = set(_DATASET_DISPLAY)
 
 
+def _is_allowed(dataset: str) -> bool:
+    return dataset in ALLOWED_DATASETS or dataset.startswith("private_")
+
+
 def _load_partition(dataset: str, k: int, alpha: float):
     """与 FedCSL_All 数据加载分支一致，返回 (X_all, y_all, X_test, y_test, X_fed, y_fed)。"""
+    if dataset.startswith("private_"):
+        try:
+            from dashboard import private_data
+        except ImportError:
+            import private_data  # type: ignore
+
+        X_fed, y_fed, _T = private_data.load_fed_partition(dataset, k, alpha)
+        X_all = np.concatenate([np.asarray(x) for x in X_fed], axis=0)
+        y_all = np.concatenate([np.asarray(y).ravel() for y in y_fed], axis=0)
+        # demo: use train as test stub
+        return X_all, y_all, X_all, y_all, X_fed, y_fed
+
     shapelet_weight_X = np.load(str(PROJECT_ROOT / "algoutils" / "shapelet_weight_All.npy"))
     if dataset == "HAR":
         from dataset_utils import LoadDataset_HAR
         return LoadDataset_HAR(k, alpha, scoreX=shapelet_weight_X, scoreY=None)
-    if dataset == "Epilepsy-TSTCC":
+    if dataset in ("Epilepsy", "Epilepsy-TSTCC"):
         from dataset_utils import LoadDataset_Epilepsy
         return LoadDataset_Epilepsy(k, alpha, scoreX=shapelet_weight_X, scoreY=None)
     from dataset_utils import LoadDataset_UEA
@@ -68,7 +89,7 @@ def compute_partition(dataset: str, k: int, alpha: float, m: int) -> Dict[str, A
     {key, dataset, k, alpha, m, n_train, n_classes, seq_len, channels,
      clients: [{cid, n, label_dist: [{label, count}], scores[8], selected[m]}]}
     """
-    if dataset not in ALLOWED_DATASETS:
+    if not _is_allowed(dataset):
         raise KeyError(f"unsupported dataset: {dataset}")
     k = max(2, min(int(k), 100))
     alpha = float(alpha)

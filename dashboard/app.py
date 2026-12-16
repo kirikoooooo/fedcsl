@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 import psutil
 import yaml
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -1128,6 +1128,123 @@ def api_training_partition(body: PartitionRequest) -> Dict[str, Any]:
         return training.compute_partition(body.dataset, body.k, body.alpha, body.m)
     except (KeyError, IndexError, FileNotFoundError, ValueError) as e:
         raise HTTPException(400, str(e))
+
+
+# ---- SAX capacity discovery + private datasets ------------------------------
+class SaxDiscoverRequest(BaseModel):
+    dataset: str = "HAR"
+    k: int = 10
+    alpha: float = 0.1
+    rho: float = 0.5
+    max_capacity: int = 40
+    windows_per_scale: int = 200
+
+
+@app.post("/api/sax/discover")
+def api_sax_discover(body: SaxDiscoverRequest) -> Dict[str, Any]:
+    """SAX motif discovery + SAX-spread slot budgets for visualization."""
+    try:
+        from dashboard import sax_capacity
+    except ImportError:
+        sys.path.insert(0, str(DASHBOARD_DIR))
+        import sax_capacity
+    try:
+        return sax_capacity.discover_sax(
+            body.dataset,
+            k=body.k,
+            alpha=body.alpha,
+            rho=body.rho,
+            max_capacity=body.max_capacity,
+            windows_per_scale=body.windows_per_scale,
+        )
+    except (KeyError, FileNotFoundError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"SAX discover failed: {e}")
+
+
+class SaxRebudgetRequest(BaseModel):
+    base_key: str
+    rho: float = 0.5
+
+
+@app.post("/api/sax/rebudget")
+def api_sax_rebudget(body: SaxRebudgetRequest) -> Dict[str, Any]:
+    """Re-apply prune ratio ρ on a cached discovery (no re-mining)."""
+    try:
+        from dashboard import sax_capacity
+    except ImportError:
+        sys.path.insert(0, str(DASHBOARD_DIR))
+        import sax_capacity
+    try:
+        return sax_capacity.rebudget_sax(body.base_key, body.rho)
+    except KeyError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"SAX rebudget failed: {e}")
+
+
+@app.get("/api/datasets")
+def api_datasets_list() -> Dict[str, Any]:
+    """Built-in + uploaded private datasets for experiment dropdowns."""
+    builtin = [
+        {"id": "HAR", "name": "HAR", "kind": "builtin"},
+        {"id": "Epilepsy", "name": "Epilepsy", "kind": "builtin"},
+        {"id": "Epilepsy-TSTCC", "name": "Epilepsy-TSTCC", "kind": "builtin"},
+        {"id": "LSST", "name": "LSST", "kind": "builtin"},
+        {"id": "FaceDetection", "name": "FaceDetection", "kind": "builtin"},
+        {"id": "UWaveGestureLibrary", "name": "UWaveGestureLibrary", "kind": "builtin"},
+        {"id": "SelfRegulationSCP1", "name": "SelfRegulationSCP1", "kind": "builtin"},
+        {"id": "NATOPS", "name": "NATOPS", "kind": "builtin"},
+        {"id": "RacketSports", "name": "RacketSports", "kind": "builtin"},
+    ]
+    try:
+        from dashboard import private_data
+    except ImportError:
+        sys.path.insert(0, str(DASHBOARD_DIR))
+        import private_data
+    private = [
+        {
+            "id": m["id"],
+            "name": m.get("name", m["id"]),
+            "kind": "private",
+            "n_train": m.get("n_train"),
+            "channels": m.get("channels"),
+            "seq_len": m.get("seq_len"),
+            "n_classes": m.get("n_classes"),
+        }
+        for m in private_data.list_private_datasets()
+    ]
+    return {"datasets": builtin + private}
+
+
+@app.post("/api/datasets/upload")
+async def api_datasets_upload(
+    file: UploadFile = File(...),
+    name: str = Form(""),
+    channels: int = Form(1),
+) -> Dict[str, Any]:
+    """Upload private MTS for demo (ZIP with npy or CSV/TSV)."""
+    try:
+        from dashboard import private_data
+    except ImportError:
+        sys.path.insert(0, str(DASHBOARD_DIR))
+        import private_data
+    raw = await file.read()
+    if len(raw) > 80 * 1024 * 1024:
+        raise HTTPException(413, "file too large (max 80MB)")
+    try:
+        meta = private_data.ingest_upload(
+            file.filename or "upload.bin",
+            raw,
+            name=name or "",
+            channels=channels,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"upload failed: {e}")
+    return {"ok": True, "dataset": meta}
 
 
 @app.get("/api/training/client-sample")

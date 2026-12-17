@@ -15,7 +15,7 @@ PY = str(Path(r"E:\code_tools\miniconda3\envs\CSL\python.exe"))
 OUT = ROOT / "result" / "setting_table_fill"
 STATUS = OUT / "status.jsonl"
 LOG_DIR = OUT / "logs"
-FT_RATIOS = "0.01,0.05"
+FT_RATIOS = "0.01,0.05,1.0"
 
 # (dataset, method_id, name_in_table) — skip if fine_tuning already covers
 GAPS = [

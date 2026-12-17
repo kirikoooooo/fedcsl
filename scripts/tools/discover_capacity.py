@@ -90,14 +90,25 @@ def extract_windows(X_client, s, cap, rng):
 # Step 2/3: 聚类 + 簇显著性打分
 # ----------------------------------------------------------------------------
 def _auto_eps(W, k=5, percentile=10.0):
-    """DBSCAN eps 启发式：5-NN 距离分布的 percentile 分位点。"""
+    """DBSCAN eps 启发式：5-NN 距离分布的 percentile 分位点。
+
+    sklearn>=1.4 要求 ``eps ∈ (0, +∞)``；窗口几乎相同时百分位可能为 0，
+    因此夹到基于维度的正下限。
+    """
     from sklearn.neighbors import NearestNeighbors
+    dim = max(int(W.shape[1]), 1)
+    floor = max(1e-6, 1e-3 * float(np.sqrt(dim)))
     if W.shape[0] <= k + 1:
-        return np.sqrt(W.shape[1]) * 0.5  # 窗口太少，宽松 eps
+        return max(float(np.sqrt(dim)) * 0.5, floor)  # 窗口太少，宽松 eps
     nn = NearestNeighbors(n_neighbors=min(k + 1, W.shape[0]), n_jobs=-1)
     nn.fit(W)
     d, _ = nn.kneighbors(W)
-    return float(np.percentile(d[:, -1], percentile))
+    eps = float(np.percentile(d[:, -1], percentile))
+    if not np.isfinite(eps) or eps <= 0.0:
+        # 全零距离 / 退化分布：用均值距离或维度尺度兜底
+        mean_nn = float(np.mean(d[:, 1:])) if d.shape[1] > 1 else 0.0
+        eps = mean_nn if mean_nn > 0.0 else float(np.sqrt(dim)) * 0.1
+    return max(eps, floor)
 
 
 def cluster_scale(W, min_cluster_size, eps_percentile, rng):
@@ -112,7 +123,7 @@ def cluster_scale(W, min_cluster_size, eps_percentile, rng):
     except ImportError:
         from sklearn.cluster import DBSCAN
         eps = _auto_eps(W, percentile=eps_percentile)
-        labels = DBSCAN(eps=eps, min_samples=5, n_jobs=-1).fit_predict(W)
+        labels = DBSCAN(eps=float(eps), min_samples=5, n_jobs=-1).fit_predict(W)
     # 过滤：噪声 + 过小簇
     counts = Counter(labels)
     keep = {c for c, cnt in counts.items() if c >= 0 and cnt >= min_cluster_size}

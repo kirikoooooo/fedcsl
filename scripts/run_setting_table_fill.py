@@ -56,7 +56,7 @@ PAPER = {"HAR", "LSST", "FaceDetection"}
 BASELINES = ("fedavg", "fedprox", "fedbyol", "fedu2", "orchestra", "fedcsl")
 SPREAD_RHO = (0.00, 0.25, 0.50, 0.75, 0.875)
 SSL_METHODS = {"fedbyol", "fedu2", "orchestra"}
-FT_RATIOS = "0.01,0.05"
+FT_RATIOS = "0.01,0.05,1.0"  # Acc 1%/5%/100% = linear probe (not SVM)
 STRIP_DIR = OUT / "stripped"
 
 ALGO = {
@@ -544,13 +544,27 @@ def run_timing_job(dataset: str, job: dict) -> dict:
         if mid == "fedcsl":
             cfg = "config/configHARScaleBest.yml" if dataset == "HAR" else "config/configUEA30Hetero.yml"
             extra = ["--algo", "fedcsl"]
+        elif mid == "fedavg":
+            # Align local epochs with FedCSL/SSL (legacy configAVG.yml has numEpoch=3).
+            cfg = "config/configUEA30FedAvg.yml"
+            extra = ["--algo", "fedavg", *_OFF_ALL]
         else:
             cfg = BASE_CFG[mid]
             extra = ["--algo", ALGO[mid], *_OFF_ALL]
+    # Force numEpoch=1 for fair Train comparison (FedProx/legacy yamls still use 3).
+    cfg_path = Path(cfg)
+    if not cfg_path.is_absolute():
+        cfg_path = ROOT / cfg
+    aligned = CFG_DIR / f"time_{dataset}_{mid}_e1.yml"
+    aligned.parent.mkdir(parents=True, exist_ok=True)
+    cfg_obj = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg_obj.setdefault("federated", {})
+    cfg_obj["federated"]["numEpoch"] = 1
+    aligned.write_text(yaml.safe_dump(cfg_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
     cmd = [
         PY, "-u", "FedCSL_All.py",
         "-dataset", dataset,
-        "--config", cfg,
+        "--config", str(aligned),
         "--num-client", "10",
         "--num-rounds", "6",
         "--dirichlet-alpha", "0.1",

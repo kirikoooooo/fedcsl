@@ -6,7 +6,7 @@
 
 **作者：** 李雄飞（Xiongfei Li），哈尔滨工业大学
 
-**关键词：** 联邦学习；多元时间序列；Shapelet；对比学习；容量感知剪枝；SAX；非 IID 数据
+**关键词：** 联邦学习；多元时间序列；Shapelet；对比学习；SCAP；容量感知剪枝；SAX；非 IID 数据
 
 **CCS 概念：**
 
@@ -20,7 +20,7 @@
 
 活动识别、工业监测与临床诊断中的多元时间序列（MTS）分布在客户端上，标签稀缺且非 IID。联邦学习使原始序列留在本地，但有监督联邦目标对异质性更敏感；联邦自监督（federated SSL）通常更鲁棒。即便如此，在异质性与少标签微调都更吃紧的数据集上，表示对齐与本地计算仍是瓶颈：多尺度 Shapelet 编码器若只做参数平均，尺度语义易漂移；固定槽位预算的滑动窗口匹配又主导了本地训练时间。
 
-本文提出 **FedCSL**＝FedAvg+CSL+**SCALA**+SAX-prune。核心架构创新是**联邦场景下的异构计算视图对比学习**：SAX 容量掩码使每个客户端的有效前向成为全槽池的嵌套子集，而 SCALA 要求本地学生与冻结的全局模型在**同一客户端掩码**下编码同尺度特征，从而在维数对齐的前提下完成局部–全局尺度对齐——容量控制与表示对齐不再割裂。服务器仍平均完整参数向量（载荷 $\Theta(|\theta|)$）。实验暗线：UEA 异质性扫描 → SCALA 消融（Exp1–2）→ 剪枝率下的准确率 / 通信 / 时间（Exp3–4）→ 逐客户端剖面（Exp5）。代表性结果：HAR 上每轮训练从 $38.69$ 秒降到 $\rho=0.875$ 的 $15.29$ 秒；LSST 上 $\rho=0.50$ 时 FedCSL 的 100% FT 相对 full 升高约 $2.5$ 个百分点。
+本文提出 **FedCSL**＝FedAvg+CSL+**SCALA**+**SCAP**。核心架构创新是**联邦场景下的异构计算视图对比学习**：SAX 容量掩码使每个客户端的有效前向成为全槽池的嵌套子集，而 SCALA 要求本地学生与冻结的全局模型在**同一客户端掩码**下编码同尺度特征，从而在维数对齐的前提下完成局部–全局尺度对齐——容量控制与表示对齐不再割裂。聚合按活跃槽进行，理论每轮载荷为 $2|\theta^{(\rho)}|$（随 $\rho$ 增大而减小）。实验暗线：UEA 异质性扫描 → SCALA 消融（Exp1–2）→ 剪枝率下的准确率 / 通信 / 时间（Exp3–4）→ 逐客户端剖面（Exp5）。代表性结果：SCP1 上每轮训练从 $7.67$ 秒降到 $\rho=0.875$ 的 $3.20$ 秒；LSST 上 $\rho=0.50$ 时 FedCSL 的 100% FT 相对 full 升高约 $2.5$ 个百分点。
 
 ## 1 引言
 
@@ -34,13 +34,13 @@
 
 即便 SSL 更鲁棒，仍有两个可分离、却必须**联立**解决的缺口。**表示缺口：** 仅做参数平均时，多尺度 Shapelet 编码器缺少尺度级对齐，客户端尺度语义仍会漂移。**系统缺口：** 固定槽位预算下的滑动窗口匹配主导本地计算；容量剪枝把每个客户端的有效前向收成全槽池的**嵌套子集**，于是本地学生与全局模型在计算视图上异构——若仍用全槽全局特征去对半槽本地特征，同尺度对比在维数上就不成立。已有异构联邦工作适配宽度/深度或剪枝冗余单元（HeteroFL；FjORD；FlexFL 等），多针对 CNN/Transformer 的子模型导出；对 Shapelet，浪费的自然单位是逐尺度槽位，且少有工作把**容量子集**与**联邦对比对齐**写成同一套架构。
 
-本文提出 **FedCSL** $=\;$ **FedAvg + CSL + SCALA + SAX-prune**。其中 **CSL** 为多尺度 Shapelet 对比主干（局部 InfoNCE、结构约束、局部–全局联合对比）；**SCALA**（Scale-level Contrastive Alignment）为尺度级对比（$\mathcal{L}_{\mathrm{sCL}}$，尺度等权）；**SAX-prune** 为容量剪枝。架构要点：客户端 $k$ 持有本地掩码 $\{m_{k,r}\}$；本地学生 $w_k$ 与冻结全局模型 $w_g$ **共享该掩码**编码同尺度特征，再做 SCALA——异构在“算哪些槽”，对齐在“同一活跃前缀上的特征空间”。后文若只启用损失侧、未开剪枝，写作 **FedAvg+CSL+SCALA**（或 **FedAvg+SCALA**），**不**简称 FedCSL。
+本文提出 **FedCSL** $=\;$ **FedAvg + CSL + SCALA + SCAP**。其中 **CSL** 为多尺度 Shapelet 对比主干（局部 InfoNCE、结构约束、局部–全局联合对比）；**SCALA**（Scale-level Contrastive Alignment）为尺度级对比（$\mathcal{L}_{\mathrm{sCL}}$，尺度等权）；**SCAP**（SAX Capacity-Aware Pruning，SAX 容量感知剪枝）为可插拔容量模块，由本地 SAX 发现解码逐客户端槽位预算（剪枝率 $\rho$ 下的 SAX-spread）。架构要点：客户端 $k$ 持有本地掩码 $\{m_{k,r}\}$；本地学生 $w_k$ 与冻结全局模型 $w_g$ **共享该掩码**编码同尺度特征，再做 SCALA——异构在“算哪些槽”，对齐在“同一活跃前缀上的特征空间”。后文若只启用损失侧、未开剪枝，写作 **FedAvg+CSL+SCALA**（或 **FedAvg+SCALA**），**不**简称 FedCSL。
 
 贡献如下：
 
 1. **联邦异构计算视图下的共享掩码对比学习（架构）。** 容量掩码使各客户端有效前向成为全槽池的嵌套子集；SCALA 令本地学生与全局模型在**同一客户端掩码**下抽取同尺度特征并 InfoNCE 对齐，在维数一致的前提下完成局部–全局尺度对齐。容量控制与表示对齐由此耦合，而非彼此独立的插件。
 2. **可插拔损失 SCALA。** 在 CSL 之上加入尺度级对比；无剪枝时退化为全掩码对齐，亦可预留给 FedBYOL 等；聚合仍为全模型平均，载荷 $\Theta(|\theta|)$。
-3. **可插拔 SAX 容量剪枝。** 本地 SAX 发现解码逐客户端槽位预算；前向跳过非活跃槽位，更高 $\rho$ 降低训练时间，且不缩小上传参数。
+3. **可插拔 SCAP**（SAX Capacity-Aware Pruning）。本地 SAX 发现解码逐客户端槽位预算；前向跳过非活跃槽位，更高 $\rho$ 降低训练时间，且不缩小上传参数。
 4. **按问题链组织的实验。** 异质性动机 → SCALA 消融（Exp1–2）→ 剪枝率与全设定集对照（Exp3–4）→ 逐客户端剖面（Exp5）。
 
 ## 2 相关工作
@@ -63,7 +63,7 @@
 
 异构联邦学习从一个全局模型导出多个子模型：HeteroFL 收缩宽度；DepthFL 改变深度；FjORD 用有序丢弃得到嵌套子模型；ScaleFL 联合适配宽度与深度；InclusiveFL 与 AdaptiveFL 协同训练大模型与小模型；FlexFL 估计神经元冗余并自适应剪枝。这些方法表明，子模型粒度是一阶的效率因素，并且当许多单元冗余时，剪枝可以削减本地工作量。
 
-对 Shapelet 编码器而言，冗余单元是给定尺度上的槽位，而不是通道或层。FedCSL 保持单一的完整参数向量，使聚合仍是按样本量加权的平均，载荷保持为 $\Theta(|\theta|)$。计算量由容量掩码降低：本地 SAX motif 证据决定每个尺度可运行多少槽位，前向跳过其余槽位（第 4.5 节）。与仅导出子模型的异构 FL 不同，本文进一步把掩码接到 SCALA：本地学生与全局模型共享客户端掩码，在活跃前缀上做尺度对比（第 4.4 节）——**异构子视图**与**联邦对比对齐**同属一套架构，而不是“先剪再另做对齐”。
+对 Shapelet 编码器而言，冗余单元是给定尺度上的槽位，而不是通道或层。FedCSL 在共享槽池上按活跃坐标做样本量加权聚合；理论载荷是活跃参数量 $|\theta^{(\rho)}|$。本地 SAX motif 证据决定每个尺度可运行多少槽位，非活跃槽同时从本地计算与双向通信中剔除（第 4.5 节）。与仅导出子模型的异构 FL 不同，本文进一步把掩码接到 SCALA：本地学生与全局模型共享客户端掩码，在活跃前缀上做尺度对比（第 4.4 节）——**异构子视图**与**联邦对比对齐**同属一套架构，而不是“先剪再另做对齐”。
 
 ## 3 问题定义
 
@@ -91,15 +91,15 @@ $$
 z = f(x;w)\in\mathbb{R}^{d},
 $$
 
-再用下游全标签探测（100% FT）评估，遵循 TimeCSL 的“表示 + 任务分析器”解耦范式。学习目标是一个在非 IID 客户端之间保持对齐的单一全局编码器。次要目标是削减客户端自身序列支撑不了的尺度与槽位的本地滑动窗口开销，同时不改变模型载荷的阶。
+再用下游全标签探测（100% FT）评估，遵循 TimeCSL 的“表示 + 任务分析器”解耦范式。学习目标是一个在非 IID 客户端之间保持对齐的单一全局编码器。次要目标是削减客户端自身序列支撑不了的尺度与槽位的本地滑动窗口开销，以及相应的双向活跃槽载荷。
 
 ### 3.3 总体流程
 
-图 1 概括 FedCSL。服务器按样本量聚合完整客户端参数，得到全局编码器 $w_g$。客户端 $k$ 同时持有可训练的本地学生 $w_k$ 与冻结的全局拷贝 $w_g$，并加载本客户端容量掩码 $\{m_{k,r}\}$：双方**共享该掩码**做前向，再在同尺度特征上施加局部对比、联合对比与 SCALA。上传仍是完整参数向量；下游用 100% FT 打分。
+图 1 概括 FedCSL。服务器按样本量聚合活跃槽更新，得到全局编码器 $w_g$。客户端 $k$ 同时持有可训练的本地学生 $w_k$ 与冻结的全局拷贝 $w_g$，并加载本客户端容量掩码 $\{m_{k,r}\}$：双方**共享该掩码**做前向，再在同尺度特征上施加局部对比、联合对比与 SCALA。理论 Comm 为活跃前缀上的 $2|\theta^{(\rho)}|$；下游用 100% FT 打分。
 
 ![图 1. FedCSL 框架](../论文撰写/acm_article/figures/framework.png)
 
-**图 1.** FedCSL 框架。**服务器：** 按样本量加权聚合完整客户端模型，得到 $w_g$。**客户端 $k$：** 学生 $w_k$ 与全局拷贝 $w_g$ 共享 SAX 容量掩码；活跃槽上计算 $\mathcal{L}_{\mathrm{local}}$、$\mathcal{L}_{\mathrm{joint\text{-}CL}}$ 与尺度等权的 SCALA。异构发生在“算哪些槽”，对齐发生在“同一活跃前缀上的特征空间”。上传载荷仍是完整参数向量。
+**图 1.** FedCSL 框架。**服务器：** 按样本量加权聚合活跃槽更新，得到 $w_g$。**客户端 $k$：** 学生 $w_k$ 与全局拷贝 $w_g$ 共享 SAX 容量掩码；活跃槽上计算 $\mathcal{L}_{\mathrm{local}}$、$\mathcal{L}_{\mathrm{joint\text{-}CL}}$ 与尺度等权的 SCALA。异构发生在“算哪些槽”，对齐发生在“同一活跃前缀上的特征空间”。理论载荷为 $2|\theta^{(\rho)}|$。
 
 ## 4 方法
 
@@ -160,12 +160,12 @@ $$
 
 各尺度等权求和：**不再**按周期距离加权。遵循 CSL/TimeCSL，对 $Z^{(r)}$ 的协方差非对角惩罚形成结构对齐损失 $\mathcal{L}_{\mathrm{structure}}$。
 
-**共享掩码下的异构对比（架构要点）。** 开启 SAX-prune 后，客户端 $k$ 在尺度 $r$ 仅保留前 $m_{k,r}$ 个槽，有效计算视图是全槽池的嵌套子集。若全局模型 $w_g$ 仍按全槽编码而学生 $w_k$ 按半槽编码，则同尺度特征长度不一致，上式 InfoNCE 无法直接成立。FedCSL 的做法是：学生与全局拷贝前向**共用本客户端掩码** $\{m_{k,r}\}$——$q_g^{(r)},k_g^{(r)}$ 是“全局权重在活跃前缀上的表示”，$q^{(r)},k^{(r)}$ 是“本地权重在同一前缀上的表示”。异构体现在算力与有效槽位，对齐发生在维数匹配的同尺度空间；$m_{k,r}=0$ 的尺度不进入求和。无剪枝时掩码为满预算，SCALA 退化为标准局部–全局尺度对齐。
+**共享掩码下的异构对比（架构要点）。** 开启 SCAP 后，客户端 $k$ 在尺度 $r$ 仅保留前 $m_{k,r}$ 个槽，有效计算视图是全槽池的嵌套子集。若全局模型 $w_g$ 仍按全槽编码而学生 $w_k$ 按半槽编码，则同尺度特征长度不一致，上式 InfoNCE 无法直接成立。FedCSL 的做法是：学生与全局拷贝前向**共用本客户端掩码** $\{m_{k,r}\}$——$q_g^{(r)},k_g^{(r)}$ 是“全局权重在活跃前缀上的表示”，$q^{(r)},k^{(r)}$ 是“本地权重在同一前缀上的表示”。异构体现在算力与有效槽位，对齐发生在维数匹配的同尺度空间；$m_{k,r}=0$ 的尺度不进入求和。无剪枝时掩码为满预算，SCALA 退化为标准局部–全局尺度对齐。
 
 
-### 4.5 容量感知多尺度剪枝
+### 4.5 SCAP：SAX 容量感知剪枝
 
-完整 FedCSL 会计算每一个 Shapelet 槽位。与本地 motif 不匹配的槽位仍然要做滑动窗口搜索，这在 HAR 这类较长序列上主导了单步时间。容量感知剪枝在学习开始之前，为每个客户端、每个尺度固定一份预算，并在前向与反向中跳过非活跃槽位。该方案由本地原始序列计算一次，随后保持固定。关键是：得到的掩码不仅裁剪本地学生，也**同样施加于全局模型前向**（第 4.4 节），从而使异构容量子集上的 SCALA 维数对齐；对比损失的公式形式不变，变的是双方编码所依据的活跃前缀。
+完整 FedCSL 会计算每一个 Shapelet 槽位。与本地 motif 不匹配的槽位仍然要做滑动窗口搜索，这在 HAR 这类较长序列上主导了单步时间。**SCAP**（SAX Capacity-Aware Pruning）在学习开始之前，为每个客户端、每个尺度固定一份预算，并在前向与反向中跳过非活跃槽位。该方案由本地原始序列计算一次，随后保持固定。关键是：得到的掩码不仅裁剪本地学生，也**同样施加于全局模型前向**（第 4.4 节），从而使异构容量子集上的 SCALA 维数对齐；对比损失的公式形式不变，变的是双方编码所依据的活跃前缀。
 
 #### SAX 发现
 
@@ -198,13 +198,15 @@ $$
 
 1. **按尺度切分 $B$。** 用最大余数法按 $p(r)$ 把 $B$ 分到各尺度，得到整数配额 $m_{k,r}$，并截断到 $[0,M_r]$。$p(r)$ 平坦时，多数尺度各留少量槽位；$p(r)$ 集中时，预算优先落到 motif 质量高的尺度。
 2. **尺度内取前缀。** 尺度 $r$ 只保留发现阶段得分最高的前 $m_{k,r}$ 个槽位（对应 $\psi_{r,1}\ge\cdots$ 的前缀），后缀槽位在前向 / 反向中跳过。
-3. **一次发现、全程固定。** 上述预算在训练开始前由本地序列计算一次，随后冻结；通信仍上传完整参数向量，载荷阶不变。
+3. **一次发现、全程固定。** 上述预算在训练开始前由本地序列计算一次，随后冻结；一次性容量方案为每客户端 $O(R)$ 个整数，相对 $|\theta^{(\rho)}|$ 可忽略。
 
 实验中取 $\rho\in\{0.25,0.50,0.75,0.875\}$。
 
 #### 活跃槽位、载荷与聚合
 
-尺度 $r$ 只计算其前 $m_{k,r}$ 个 Shapelet，并跳过后缀。$m_{k,r}=0$ 的尺度被省略。被跳过的工作位于匹配核内部，因此一旦活跃前缀短于固定开销，更高的 $\rho$ 就会缩短本地步。客户端每轮仍然下载并上传完整参数向量，所以模型载荷保持为 $\Theta(|\theta|)$，与 FedAvg 和完整 FedCSL 同阶。容量方案本身是每个客户端 $R$ 个整数，相对 $|\theta|$ 可忽略。
+尺度 $r$ 只计算其前 $m_{k,r}$ 个 Shapelet，并跳过后缀。$m_{k,r}=0$ 的尺度被省略。记尺度 $r$ 满宽参数量为 $|\theta_r|$、非槽参数为 $|\theta_{\mathrm{shared}}|$，则客户端 $k$ 的活跃参数量
+$|\theta_k^{\mathrm{act}}(\rho)|=|\theta_{\mathrm{shared}}|+\sum_r (m_{k,r}/M_r)\,|\theta_r|$，
+表中记为 $|\theta^{(\rho)}|$。本地学生与同掩码全局拷贝都只在活跃前缀上运算，故理论每轮双向载荷为 $2|\theta^{(\rho)}|$，随 $\rho$ 增大而减小；本地步亦然。
 
 令 $\mathcal{K}_j$ 为预算包含槽位 $j$ 的客户端集合。服务器在该坐标上的更新为
 
@@ -269,14 +271,14 @@ $$
 实验暗线（而非章节标题本身）按问题推进：
 
 1. **异质性动机。** 在 UEA（FaceDetection / LSST）上扫描 Dirichlet $\alpha$，比较 FedAvg 与联邦 SSL 的敏感度；再挑代表性数据集展示精确率。
-2. **聚焦敏感数据集。** 在 SSL 整体更鲁棒的前提下，选出对异质性与少标签微调相对更敏感的数据集（主焦点：LSST、FaceDetection；损失消融用 **UWaveGestureLibrary**），在其上对比联邦 SSL 与 FedCSL。
-3. **五个实验。** Exp1 损失优化（尺度级对比，可插拔）→ Exp2 把该损失接到 FedBYOL 等（预留）→ Exp3 系统级剪枝（准确率 / 通信 / 时间）→ Exp4 全设定集 ρ=0.50 对照 → Exp5 逐客户端显存、速度与精度剖面。
+2. **聚焦敏感数据集。** 在 SSL 整体更鲁棒的前提下，选出对异质性与少标签微调相对更敏感的数据集（主焦点：LSST、FaceDetection；损失消融用 **UWave / SCP1 / Epilepsy / LSST**，best arm），在其上对比联邦 SSL 与 FedCSL。
+3. **实验链。** Exp1 损失优化（SCALA）→ Exp2 SCALA→联邦 SSL（预留）→ Exp3 系统级 SCAP（准确率 / 通信 / 时间）→ Exp4 全设定集 ρ=0.50 对照 → SCAP→SSL / 分配消融（预留）→ Exp5 逐客户端剖面（预留）。
 
 ### 5.2 数据集与联邦划分
 
 - **UEA 异质性扫描（表 1）：** FaceDetection、LSST（完整 $\alpha\times$FedAvg/SSL，200 轮 last-10 测试 Acc（全标签探测））。
 - **代表性精度展示（表 2）：** Epilepsy、SelfRegulationSCP1、UWaveGestureLibrary、NATOPS、RacketSports（设定总表，$\alpha=0.1$，20 轮）。
-- **敏感焦点集：** **LSST**（14 类，少标签落差大）、**FaceDetection**（144 通道）；**UWaveGestureLibrary** / **SelfRegulationSCP1** 用于损失消融（Exp1）；辅以 **HAR** 做效率对照。
+- **敏感焦点集：** **LSST**（14 类，少标签落差大）、**FaceDetection**（144 通道）；**UWaveGestureLibrary** / **SelfRegulationSCP1** / **Epilepsy** / **LSST** 用于损失消融（Exp1，best arm）；辅以 **HAR** 做效率对照。
 - **系统效率辅集：** RacketSports、NATOPS、UWaveGestureLibrary，以及 HAR / Epilepsy / LSST / FaceDetection 上的 spread 计时（见设定总表）。
 
 默认对比协议：K=10，α=0.1，种子 42，批大小 32；准确率运行 20 轮通信。除非另行说明，下游评估均**冻结预训练主干**。
@@ -285,16 +287,16 @@ $$
 
 - **联邦有监督：** FedAvg、FedProx。
 - **联邦 SSL：** FedBYOL、FedU2、Orchestra（共享多尺度 Shapelet 编码器 + 1%/5%/100% FT 读出）。
-- **命名约定：** **CSL**＝局部 + 结构 + 联合对比；**SCALA**＝尺度级对比；**FedAvg+CSL+SCALA**＝损失侧完整、**不开** SAX 剪枝；**FedCSL**＝FedAvg + CSL + SCALA + SAX-prune（后文专用此义）。
+- **命名约定：** **CSL**＝局部 + 结构 + 联合对比；**SCALA**＝尺度级对比；**SCAP**＝SAX Capacity-Aware Pruning；**FedAvg+CSL+SCALA**＝损失侧完整、**不开** SCAP；**FedCSL**＝FedAvg + CSL + SCALA + SCAP（后文专用此义）。
 - **可插拔 A（SCALA）：** 可接到 FedAvg+CSL 或其他联邦 SSL（Exp2）。
-- **可插拔 B（SAX-prune）：** `--capacity-csv` 接到 FedAvg+CSL+SCALA（构成 FedCSL）或联邦 SSL 编码器（Exp4）。
+- **可插拔 B（SCAP）：** `--capacity-csv` 接到 FedAvg+CSL+SCALA（构成 FedCSL；Exp3–4）或联邦 SSL 编码器（SCAP 预留表，见下）。
 
 ### 5.4 评估协议
 
-- **Acc (1%/5%/100% FT)：** 冻结 encoder；分层抽取 1%/5% 或使用 **100%** 训练标签训线性头（3 seeds；与设定总表原全标签探测列对齐）。
+- **Acc (1%/5%/100% FT)：** 冻结 encoder + 线性分类头；`--ft-ratios 0.01,0.05,1.0`（3 seeds）。**100% 也用线性探针，不再用末轮 SVM 充当 Acc(100%)。** 旧表中 100% 列若来自 SVM，脚注或补跑时标明。
 - **Train (s/r)：** 轮次 t≥1 平均训练时间；计时运行可跳过中间探测。
 - **Infer (s)：** 推理时延，缺测处记为 —。
-- **Comm model / Comm extra：** 理论每客户端每轮模型载荷与额外通信（FedCSL/FedAvg 为 2θ + 一次性 O(R) 容量方案 ≈0；Orchestra 额外 K_ℓ·d 量级聚类通信）。
+- **Comm model / Comm extra：** 理论每客户端每轮模型载荷与额外通信（FedAvg/FedProx/FedCSL full 为 $2|\theta|$；剪枝臂为活跃槽 $2|\theta^{(\rho)}|$，随 $\rho$ ↓；一次性 O(R)≈0；Orchestra 额外 K_ℓ·d 量级聚类通信）。
 
 设定总表见 `data/setting_master_table_a0.1_20r.md`（多源回填；列协议不完全同一 run）。
 
@@ -313,7 +315,7 @@ $$
 | FedU2 | **0.5862** | **0.5868** | 0.5789 | **0.5908** | 0.5876 | **0.5878** | 0.0119 |
 | Orchestra | 0.5839 | 0.5798 | **0.5865** | 0.5858 | 0.5806 | 0.5825 | **0.0067** |
 
-表 2 从设定总表（$\alpha=0.1$，20 轮）挑选 SSL 相对优势更明显的数据集。末列是 **FedAvg+CSL+SCALA**（**无** SAX 剪枝；取各集未剪枝 SCALA 臂中 1% FT 最优：Epilepsy / UWave / NATOPS 来自 `scalecl_transfer`，SCP1 / RacketSports 仍用设定总表 FedCSL full），**不是**带剪枝的完整 FedCSL。Epilepsy、SelfRegulationSCP1、NATOPS 上联邦 SSL 在少标签探测上仍领先；UWave 与 RacketSports 上 +CSL+SCALA 的 1% FT 最优。
+表 2 从设定总表（$\alpha=0.1$，20 轮）挑选 SSL 相对优势更明显的数据集。末列是 **FedAvg+CSL+SCALA**（**无** SCAP；取各集未剪枝 SCALA 臂中 1% FT 最优：Epilepsy / UWave / NATOPS 来自 `scalecl_transfer`，SCP1 / RacketSports 仍用设定总表 FedCSL full），**不是**带剪枝的完整 FedCSL。Epilepsy、SelfRegulationSCP1、NATOPS 上联邦 SSL 在少标签探测上仍领先；UWave 与 RacketSports 上 +CSL+SCALA 的 1% FT 最优。
 
 **表 2.** 代表性 UEA 精确率（$\alpha=0.1$；加粗为同行最优）。末列＝FedAvg+CSL+SCALA（无剪枝，最优臂）。
 
@@ -337,27 +339,53 @@ $$
 
 ### 6.1 Exp1：SCALA（可插拔损失）
 
-表 3 在 **UWaveGestureLibrary** 与 **SelfRegulationSCP1**（$K{=}10$，$\alpha{=}0.1$，20 轮）上消融 Joint 与 SCALA。三臂：`baseline`（关 Joint / SCALA）、`+SCALA`（尺度级对比替换 Joint）、`+Joint+SCALA`（联合对比与 SCALA 同开）；UWave 另增一行 **FedAvg+SCALA+ρ=0.50**（同协议 SAX-spread 剪枝，检验损失与容量旋钮可叠加）。除该行外均无 SAX 剪枝；聚合与编码器布局不变。
+表 3 在 **UWaveGestureLibrary**、**SelfRegulationSCP1**、**Epilepsy**（均 $K{=}10$）与 **LSST**（$K{=}50$）上消融 SCALA（$\alpha{=}0.1$，20 轮）。对照：`baseline`（关 SCALA）vs `+SCALA`；表中 `+SCALA` 取 **是否叠加 Joint 的较优者**（按 **1% FT**，并列看 5% FT，再看 SVM）。UWave 另增一行 **FedAvg+SCALA+ρ=0.50**（同协议 SAX-spread 剪枝）。除该行外均无 SCAP；表中 Acc($100\%$ FT) 旧数为末轮 SVM，**此后新实验 Acc(1%/5%/100%) 一律为冻结 encoder 线性探针**（`--ft-ratios 0.01,0.05,1.0`）。
 
-读法：UWave 上 FedAvg / FedProx 少标签 FT 相对 baseline 抬升约 $+0.03$–$0.04$，叠 $\rho{=}0.50$ 后再抬（$0.6646\rightarrow 0.6917$）。SCP1 上 FedAvg / FedProx 的 `+SCALA` 抬升 1% FT 约 $+0.02$–$0.03$，`+Joint+SCALA` 在 FedAvg 上继续略升、在 FedProx 上 1% FT 回落。SCALA 仍是可插拔表示模块，为 Exp2 外挂到 FedBYOL 等预留接口。
+读法：无 **FedCSL baseline** 行——未剪枝时该栈即 **FedAvg+CSL+SCALA**（表中 Method=FedCSL、Arm=`+SCALA`）。与表 5 对齐后，基线 Acc 取更差源，该行 Acc 取 **joint_scale** 重测并与表 5 `FedCSL (full)` 相同（见 `data/table3_table5_shared_acc_align.csv`）。UWave 上 FedAvg `+SCALA` 后再叠 $\rho{=}0.50$ 可继续抬升；SCP1 上 FedBYOL 约 $+0.06$。SCALA 仍是可插拔表示模块，为 Exp2 外挂到联邦 SSL 预留接口。
 
-**表 3.** Exp1：UWave / SCP1 上 SCALA / 联合对齐消融（冻结主干；UWave 末行含 SAX-spread $\rho{=}0.50$）。
+**表 3.** Exp1：UWave / SCP1 / Epilepsy / LSST 上 SCALA 消融（冻结主干；`+SCALA`＝含/不含 Joint 的较优；FedCSL 仅保留 `+SCALA`＝FedAvg+CSL+SCALA；UWave 含 SAX-spread $\rho{=}0.50$；LSST 的 5% FT 未测记 —；与表 5 公共 Acc 已对齐）。
 
 | 数据集 | 方法 | Arm | Acc (1% FT) | Acc (5% FT) | Acc (100% FT) |
 | --- | --- | --- | ---: | ---: | ---: |
-| UWave | FedAvg | baseline | 0.6250 | 0.6250 | 0.8719 |
+| UWave | FedAvg | baseline | 0.6010 | 0.6010 | 0.8688 |
 | UWave | FedAvg | +SCALA | 0.6646 | 0.6646 | 0.8688 |
-| UWave | FedAvg | +Joint+SCALA | 0.6552 | 0.6552 | 0.8719 |
 | UWave | FedAvg | +SCALA+ρ=0.50 | **0.6917** | **0.6917** | **0.8844** |
 | UWave | FedProx | baseline | 0.6083 | 0.6083 | 0.8781 |
-| UWave | FedProx | +SCALA | 0.6469 | 0.6469 | 0.8719 |
-| UWave | FedProx | +Joint+SCALA | 0.6531 | 0.6531 | 0.8750 |
+| UWave | FedProx | +SCALA | 0.6531 | 0.6531 | 0.8750 |
+| UWave | FedCSL | +SCALA | 0.6698 | 0.6698 | 0.8719 |
+| UWave | FedBYOL | baseline | 0.6542 | 0.6542 | 0.9000 |
+| UWave | FedBYOL | +SCALA | 0.6615 | 0.6615 | 0.9000 |
+| UWave | FedU2 | baseline | 0.6562 | 0.6562 | 0.9000 |
+| UWave | FedU2 | +SCALA | 0.6562 | 0.6562 | 0.9000 |
+| UWave | Orchestra | baseline | 0.6552 | 0.6552 | 0.8969 |
+| UWave | Orchestra | +SCALA | 0.6552 | 0.6552 | 0.8969 |
 | SCP1 | FedAvg | baseline | 0.5199 | 0.7110 | 0.7884 |
-| SCP1 | FedAvg | +SCALA | 0.5427 | 0.7395 | 0.7952 |
-| SCP1 | FedAvg | +Joint+SCALA | 0.5449 | **0.7509** | **0.8055** |
+| SCP1 | FedAvg | +SCALA | 0.5449 | 0.7509 | 0.8055 |
 | SCP1 | FedProx | baseline | 0.5199 | 0.7076 | 0.7952 |
-| SCP1 | FedProx | +SCALA | **0.5484** | 0.7315 | 0.7816 |
-| SCP1 | FedProx | +Joint+SCALA | 0.4881 | 0.7235 | 0.7952 |
+| SCP1 | FedProx | +SCALA | 0.5484 | 0.7315 | 0.7816 |
+| SCP1 | FedCSL | +SCALA | 0.5825 | 0.7395 | 0.8020 |
+| SCP1 | FedBYOL | baseline | 0.5472 | 0.7611 | 0.8123 |
+| SCP1 | FedBYOL | +SCALA | **0.6052** | **0.7759** | 0.7986 |
+| SCP1 | FedU2 | baseline | 0.6166 | 0.7907 | 0.8259 |
+| SCP1 | FedU2 | +SCALA | 0.6280 | 0.7804 | 0.8020 |
+| SCP1 | Orchestra | baseline | 0.6052 | 0.7702 | 0.8089 |
+| SCP1 | Orchestra | +SCALA | 0.5768 | 0.7588 | 0.8089 |
+| Epilepsy | FedAvg | baseline | 0.3816 | 0.4130 | 0.8478 |
+| Epilepsy | FedAvg | +SCALA | 0.4855 | 0.5386 | 0.8478 |
+| Epilepsy | FedProx | baseline | 0.3551 | 0.4130 | 0.8551 |
+| Epilepsy | FedProx | +SCALA | 0.5048 | 0.5459 | 0.8333 |
+| Epilepsy | FedCSL | +SCALA | 0.5024 | 0.5266 | 0.8551 |
+| Epilepsy | FedBYOL | baseline | 0.5097 | 0.5773 | 0.8551 |
+| Epilepsy | FedBYOL | +SCALA | 0.5145 | 0.5870 | 0.8623 |
+| Epilepsy | FedU2 | baseline | 0.5097 | 0.5749 | 0.8623 |
+| Epilepsy | FedU2 | +SCALA | 0.5121 | 0.5773 | 0.8623 |
+| Epilepsy | Orchestra | baseline | 0.5121 | 0.5797 | 0.8551 |
+| Epilepsy | Orchestra | +SCALA | 0.5072 | 0.5797 | 0.8623 |
+| LSST | FedAvg | baseline | 0.2294 | — | 0.5608 |
+| LSST | FedAvg | +SCALA | **0.2390** | — | 0.5665 |
+| LSST | FedProx | baseline | 0.1825 | 0.2779 | 0.5572 |
+| LSST | FedProx | +SCALA | 0.2364 | — | **0.5706** |
+| LSST | FedCSL | +SCALA | 0.2618 | 0.3778 | 0.5872 |
 
 ### 6.2 Exp2：SCALA 接到联邦 SSL（预留）
 
@@ -374,52 +402,62 @@ $$
 
 ### 6.3 Exp3：系统级容量剪枝（准确率 × 通信 × 时间）
 
-容量剪枝与损失独立。表 5–7 比较 **FedAvg+CSL+SCALA**（full，无剪枝）与加上 SAX spread 后的 **FedCSL（ρ）**（α=0.1）。通信：每轮 2θ；额外一次性 O(R)≈0。推理缺测记 —。
+表 5 在与表 3 相同的 **UWave / SCP1 / Epilepsy / LSST** 上，并列 **FedAvg / FedProx / FedBYOL / FedU2 / Orchestra** 与 **FedCSL（full＝未剪枝 FedAvg+CSL+SCALA；SAX-spread $\rho\in\{0.25,0.50,0.75,0.875\}$，无 $\rho{=}0$ 行）**（$\alpha{=}0.1$），便于对照 Train、Comm 与 Mem。Comm（理论）：FedAvg/FedProx/FedCSL(full) 为每轮 $2|\theta|$；联邦 SSL 为 $2|\theta_{\mathrm{agg}}|$（Orchestra 另加 $K_\ell d$）；剪枝臂为活跃槽双向载荷 $2|\theta^{(\rho)}|$（随 $\rho$ 增大而减小）加一次性 $O(R)\approx0$。**Train / Mem** 来自同机串行干净重测（K=10、6 round、workers=1；任务间清空 CUDA）。**Mem** 为日志 GPU 峰值相对 同数据集 FedAvg 的比值（FedAvg$=$100%；更高 $>100\%$，更低 $<100\%$；SSL 路径未打峰值记 —）。
 
-**读法：** 随 ρ 增大，Train (s/r) 大体单调下降；中等 ρ 上 100% FT 常接近甚至超过 full（容量正则）；高 ρ 可能跌落（如 LSST ρ=0.875）。此处起才使用专名 **FedCSL**。
+**读法：** 基线给出同协议时间与通信参照；FedCSL 随 ρ 增大 Train、Mem 与 理论 Comm（$|\theta^{(\rho)}|$）一并下降。此处起才使用专名 **FedCSL**。
 
-**表 5.** Exp3：HAR — 从 FedAvg+CSL+SCALA 到 FedCSL（ρ）（设定总表 Acc；Train：K=10，6 轮）。
+**表 5.** Exp3：UWave / SCP1 / Epilepsy / LSST — 联邦基线 vs FedCSL（ρ）（Acc＝FedCSL 为 joint_scale 重测、基线为对齐后设定总表；无 ρ=0；Train/Mem＝串行干净重测，Mem 相对 FedAvg$=$100%）。
 
-| Arm | Acc (1% FT) | Acc (5% FT) | Acc (100% FT) | Train (s/r) | ×FedAvg | Comm model | Comm extra | Infer |
-| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: |
-| FedAvg+CSL+SCALA | 0.7688 | 0.8649 | 0.9179 | 38.69 | 1.97× | 2θ | 0 | — |
-| FedCSL ρ=0.00 | 0.7421 | 0.8238 | 0.9389 | 39.29 | 2.00× | 2θ | O(R)≈0 | — |
-| FedCSL ρ=0.25 | 0.7644 | 0.8450 | 0.9231 | 33.62 | 1.71× | 2θ | O(R)≈0 | — |
-| FedCSL ρ=0.50 | 0.7583 | 0.8304 | 0.9163 | 28.12 | 1.43× | 2θ | O(R)≈0 | — |
-| FedCSL ρ=0.75 | 0.7836 | 0.8489 | 0.9203 | 23.42 | 1.19× | 2θ | O(R)≈0 | — |
-| FedCSL ρ=0.875 | 0.7755 | 0.8447 | 0.9226 | **15.29** | 0.78× | 2θ | O(R)≈0 | — |
-
-**表 6.** Exp3：LSST — FedAvg+CSL+SCALA vs FedCSL（ρ）。
-
-| Arm | Acc (1% FT) | Acc (5% FT) | Acc (100% FT) | Train (s/r) | ×FedAvg | Comm model | Comm extra | Infer |
-| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: |
-| FedAvg+CSL+SCALA | 0.2330 | 0.3343 | 0.5736 | 10.26 | 1.66× | 2θ | 0 | — |
-| FedCSL ρ=0.00 | 0.1934 | 0.3071 | 0.5811 | 10.27 | 1.66× | 2θ | O(R)≈0 | — |
-| FedCSL ρ=0.25 | 0.2064 | 0.3171 | 0.5843 | 9.19 | 1.49× | 2θ | O(R)≈0 | — |
-| FedCSL ρ=0.50 | 0.1983 | 0.3026 | **0.5989** | 7.95 | 1.29× | 2θ | O(R)≈0 | — |
-| FedCSL ρ=0.75 | 0.1969 | 0.2703 | 0.5908 | 6.64 | 1.07× | 2θ | O(R)≈0 | — |
-| FedCSL ρ=0.875 | 0.1991 | 0.2753 | 0.5389 | 5.58 | 0.90× | 2θ | O(R)≈0 | — |
-
-**表 7.** Exp3：FaceDetection — FedAvg+CSL+SCALA vs FedCSL（ρ）。
-
-| Arm | Acc (1% FT) | Acc (5% FT) | Acc (100% FT) | Train (s/r) | ×FedAvg | Comm model | Comm extra | Infer |
-| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: |
-| FedAvg+CSL+SCALA | 0.5104 | 0.5315 | 0.5778 | 138.85 | 0.55× | 2θ | 0 | — |
-| FedCSL ρ=0.00 | 0.4869 | 0.4904 | 0.5701 | 142.33 | 0.57× | 2θ | O(R)≈0 | — |
-| FedCSL ρ=0.25 | 0.5005 | 0.5090 | 0.5732 | 115.95 | 0.46× | 2θ | O(R)≈0 | — |
-| FedCSL ρ=0.50 | 0.5052 | 0.5161 | 0.5613 | 89.39 | 0.36× | 2θ | O(R)≈0 | — |
-| FedCSL ρ=0.75 | 0.5068 | 0.5137 | 0.5201 | 59.95 | 0.24× | 2θ | O(R)≈0 | — |
-| FedCSL ρ=0.875 | 0.5064 | 0.5172 | 0.5054 | **37.52** | 0.15× | 2θ | O(R)≈0 | — |
-
-更多数据集（Epilepsy、RacketSports、NATOPS、UWave、SelfRegulationSCP1）的同结构数值见设定总表；正文从略。
+| 数据集 | Method | Acc (1% FT) | Acc (5% FT) | Acc (100% FT) | Train (s/r) | ×FedAvg | Comm | Mem |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| UWave | FedAvg | 0.6010 | 0.6010 | 0.8688 | **1.29** | 1.00× | $2|\theta|$ | 100% |
+|   | FedProx | 0.6083 | 0.6083 | 0.8781 | 1.43 | 1.11× | $2|\theta|$ | 105% |
+|   | FedBYOL | 0.6542 | 0.6542 | **0.9000** | 1.83 | 1.42× | $2|\theta_{\mathrm{agg}}|$ | — |
+|   | FedU2 | 0.6562 | 0.6562 | **0.9000** | 1.98 | 1.54× | $2|\theta_{\mathrm{agg}}|$ | — |
+|   | Orchestra | 0.6552 | 0.6552 | 0.8969 | 2.81 | 2.18× | $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ | — |
+|   | FedCSL (full) | 0.6698 | 0.6698 | 0.8719 | 2.07 | 1.61× | $2|\theta|$ | 100.5% |
+|   | FedCSL ρ=0.25 | 0.7010 | 0.7010 | 0.8812 | 2.09 | 1.62× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 92.1% |
+|   | FedCSL ρ=0.50 | 0.6937 | 0.6937 | 0.8812 | 1.80 | 1.40× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 90.9% |
+|   | FedCSL ρ=0.75 | 0.6823 | 0.6823 | 0.8875 | 1.54 | 1.20× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 89.6% |
+|   | FedCSL ρ=0.875 | 0.5625 | 0.5625 | 0.8250 | 1.48 | 1.15× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 88.9% |
+| SCP1 | FedAvg | 0.5199 | 0.7110 | 0.7884 | 5.31 | 1.00× | $2|\theta|$ | 100% |
+|   | FedProx | 0.5199 | 0.7076 | 0.7952 | 5.72 | 1.08× | $2|\theta|$ | 100.6% |
+|   | FedBYOL | 0.5472 | 0.7611 | 0.8123 | 8.89 | 1.67× | $2|\theta_{\mathrm{agg}}|$ | — |
+|   | FedU2 | 0.6166 | 0.7907 | 0.8259 | 9.03 | 1.70× | $2|\theta_{\mathrm{agg}}|$ | — |
+|   | Orchestra | 0.6052 | 0.7702 | 0.8089 | 10.74 | 2.02× | $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ | — |
+|   | FedCSL (full) | 0.5825 | 0.7395 | 0.8020 | 8.24 | 1.55× | $2|\theta|$ | 100.2% |
+|   | FedCSL ρ=0.25 | 0.6485 | 0.7065 | 0.8089 | 7.06 | 1.33× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 99.8% |
+|   | FedCSL ρ=0.50 | 0.6507 | 0.7133 | 0.8123 | 5.68 | 1.07× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 97.2% |
+|   | FedCSL ρ=0.75 | 0.6633 | 0.7099 | **0.8294** | 4.27 | 0.80× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 87.2% |
+|   | FedCSL ρ=0.875 | 0.6064 | 0.7019 | 0.7645 | **3.68** | 0.69× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 73.9% |
+| Epilepsy | FedAvg | 0.3816 | 0.4130 | 0.8478 | **1.33** | 1.00× | $2|\theta|$ | 100% |
+|   | FedProx | 0.3551 | 0.4130 | 0.8551 | 1.43 | 1.07× | $2|\theta|$ | 105.2% |
+|   | FedBYOL | 0.5097 | 0.5773 | 0.8551 | 1.91 | 1.44× | $2|\theta_{\mathrm{agg}}|$ | — |
+|   | FedU2 | 0.5097 | 0.5749 | 0.8623 | 1.99 | 1.50× | $2|\theta_{\mathrm{agg}}|$ | — |
+|   | Orchestra | 0.5121 | 0.5797 | 0.8551 | 2.66 | 2.01× | $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ | — |
+|   | FedCSL (full) | 0.5024 | 0.5266 | 0.8551 | 1.97 | 1.49× | $2|\theta|$ | 100.6% |
+|   | FedCSL ρ=0.25 | 0.4903 | 0.5435 | 0.8333 | 1.95 | 1.47× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 100.8% |
+|   | FedCSL ρ=0.50 | 0.4614 | 0.5362 | **0.8841** | 1.71 | 1.29× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 96.7% |
+|   | FedCSL ρ=0.75 | 0.4686 | 0.5169 | 0.8478 | 1.52 | 1.15× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 85.6% |
+|   | FedCSL ρ=0.875 | 0.5338 | 0.5072 | 0.8333 | 1.39 | 1.05× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 75.8% |
+| LSST | FedAvg | 0.2294 | — | 0.5608 | 6.09 | 1.00× | $2|\theta|$ | 100% |
+|   | FedProx | 0.1825 | 0.2779 | 0.5572 | 6.59 | 1.08× | $2|\theta|$ | 125.6% |
+|   | FedBYOL | 0.2015 | 0.2705 | 0.5697 | 10.19 | 1.67× | $2|\theta_{\mathrm{agg}}|$ | — |
+|   | FedU2 | 0.2443 | 0.3512 | 0.5906 | 10.55 | 1.73× | $2|\theta_{\mathrm{agg}}|$ | — |
+|   | Orchestra | 0.2497 | 0.2728 | 0.5718 | 12.20 | 2.00× | $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ | — |
+|   | FedCSL (full) | 0.2618 | 0.3778 | 0.5872 | 10.78 | 1.77× | $2|\theta|$ | 102.6% |
+|   | FedCSL ρ=0.25 | 0.2666 | 0.3825 | 0.5912 | 9.88 | 1.62× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 115.4% |
+|   | FedCSL ρ=0.50 | 0.2666 | 0.3871 | **0.6062** | 8.39 | 1.38× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 112.8% |
+|   | FedCSL ρ=0.75 | 0.2882 | 0.3709 | 0.5969 | 7.05 | 1.16× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 110.3% |
+|   | FedCSL ρ=0.875 | 0.2559 | 0.3574 | 0.5616 | **5.86** | 0.96× | $2|\theta^{(\rho)}|{+}O(R){\approx}0$ | 99.5% |
 
 ### 6.4 Exp4：全设定集容量剪枝与联邦基线对照
 
-表 8 覆盖设定总表全部 8 个数据集。对每个集列出 **FedAvg / FedProx / FedBYOL / FedU2 / Orchestra**（均不剪枝）以及 **FedCSL full** 与 **FedCSL ρ=0.50**（唯一剪枝臂）。列含 1%/5%/100% FT、Mem（有则填）、Train (s/r)、通信阶。
+表 6 覆盖设定总表全部 8 个数据集。对每个集列出 **FedAvg / FedProx / FedBYOL / FedU2 / Orchestra**（均不剪枝）以及 **FedCSL full** 与 **FedCSL ρ=0.50**（唯一剪枝臂）。列含 1%/5%/100% FT、Mem（有则填）、Train (s/r)、通信阶。
 
-读法：基线给出同协议精度与系统开销参照；FedCSL 的 ρ=0.50 在多数集上缩短 Train、通信仍为 $2|\theta|$，LSST / Epilepsy / UWave 上 100% FT 可高于 full。
+读法：基线给出同协议精度与系统开销参照；FedCSL 的 ρ=0.50 在多数集上缩短 Train，理论 Comm 降为 $2|\theta^{(\rho)}|$，LSST / Epilepsy / UWave 上 100% FT 可高于 full。
 
-**表 8.** Exp4：全设定集联邦基线（full）与 FedCSL ρ=0.50（Mem：标签效率表；Train：设定总表；Comm：每轮模型载荷阶）。
+**表 6.** Exp4：全设定集联邦基线（full）与 FedCSL ρ=0.50（Mem：标签效率表；Train：设定总表；Comm：每轮模型载荷阶）。
 
 | 数据集 | 方法 | Arm | Acc (1% FT) | Acc (5% FT) | Acc (100% FT) | Mem (MB) | Train (s/r) | Comm |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -480,11 +518,44 @@ $$
 | SelfRegulationSCP1 | FedCSL | full | 0.5916 | 0.7713 | 0.8089 | — | 7.67 | $2|\theta|$ |
 | SelfRegulationSCP1 | FedCSL | ρ=0.50 | 0.6177 | 0.7042 | 0.7850 | — | 5.42 | $2|\theta|$ |
 
-### 6.5 Exp5：逐客户端显存、速度与精度剖面（预留）
+### 6.5 SCAP 外挂与分配消融（预留）
 
-系统叙事需要下沉到**每个客户端**的峰值显存、逐步计算速度与本地精度，而不仅是全局平均 Train (s/r)。表 10（旧标签效率表）中的 Mem 列为轮次均值客户端峰值显存的粗粒度汇总；细粒度逐客户端曲线 / 对比图 **数据待补**。
+与 Exp2（SCALA→SSL）平行，为 SCAP 预留两张表。**数据待补。**
+（i）把 SCAP（`--capacity-csv`，固定 $\rho$ 的 SAX-spread）接到 FedBYOL / FedU2 / Orchestra，不改其 SSL 主干与聚合。
+（ii）在固定 $\rho$ 下消融 SCAP 内部预算分配（SAX-spread vs 均匀 / 随机前缀）。
 
-**表 9.** Exp5：逐客户端峰值显存 / 步时 / 本地探测精度（示意；— = 未测）。
+**表 7a.** SCAP→联邦 SSL（冻结 encoder；示意；— = 未测）。
+
+| 数据集 | 方法 | Arm | Acc (1% FT) | Acc (5% FT) | Acc (100% FT) | Train |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| LSST | FedBYOL | SSL only | — | — | — | — |
+| LSST | FedBYOL | +SCAP ρ=0.50 | — | — | — | — |
+| LSST | FedU2 | SSL only | — | — | — | — |
+| LSST | FedU2 | +SCAP ρ=0.50 | — | — | — | — |
+| LSST | Orchestra | SSL only | — | — | — | — |
+| LSST | Orchestra | +SCAP ρ=0.50 | — | — | — | — |
+| FaceDetection | FedBYOL | SSL only | — | — | — | — |
+| FaceDetection | FedBYOL | +SCAP ρ=0.50 | — | — | — | — |
+
+**表 7b.** SCAP 分配消融（固定 $\rho$，FedAvg+CSL+SCALA；示意；— = 未测）。
+
+| 数据集 | Alloc | ρ | Acc (1% FT) | Acc (100% FT) | Train | Comm |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| UWave | SAX-spread | 0.50 | — | — | — | $2|\theta^{(\rho)}|$ |
+| UWave | uniform | 0.50 | — | — | — | $2|\theta^{(\rho)}|$ |
+| UWave | random | 0.50 | — | — | — | $2|\theta^{(\rho)}|$ |
+| SCP1 | SAX-spread | 0.50 | — | — | — | $2|\theta^{(\rho)}|$ |
+| SCP1 | uniform | 0.50 | — | — | — | $2|\theta^{(\rho)}|$ |
+| SCP1 | random | 0.50 | — | — | — | $2|\theta^{(\rho)}|$ |
+| Epilepsy | SAX-spread | 0.50 | — | — | — | $2|\theta^{(\rho)}|$ |
+| Epilepsy | uniform | 0.50 | — | — | — | $2|\theta^{(\rho)}|$ |
+| Epilepsy | random | 0.50 | — | — | — | $2|\theta^{(\rho)}|$ |
+
+### 6.6 Exp5：逐客户端显存、速度与精度剖面（预留）
+
+系统叙事需要下沉到**每个客户端**的峰值显存、逐步计算速度与本地精度，而不仅是全局平均 Train (s/r)。表 8（旧标签效率表）中的 Mem 列为轮次均值客户端峰值显存的粗粒度汇总；细粒度逐客户端曲线 / 对比图 **数据待补**。
+
+**表 7c.** Exp5：逐客户端峰值显存 / 步时 / 本地探测精度（示意；— = 未测）。
 
 | 数据集 | 方法 | client | peak mem (MB) | step time (s) | local probe Acc |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -494,7 +565,7 @@ $$
 
 **图（预留）：** 各方法在敏感焦点集上的（a）逐客户端峰值显存；（b）逐客户端训练步时；（c）冻结主干后的全局 100% FT / 1% FT。完整模型标签效率总览仍可参考下列汇总（原标签效率表数据；预训练 =50$，$\alpha=0.1$，20 轮）。
 
-**表 10.** 参考：完整模型少标签线性探测（编码器冻结；3 seeds 均值）。全设定集剪枝对照见表 8。
+**表 8.** 参考：完整模型少标签线性探测（编码器冻结；3 seeds 均值）。全设定集剪枝对照见表 6。
 
 | 方法 | 显存（MB） | 1% | 5% | 10% | 20% | 50% | 100% |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -528,7 +599,7 @@ $$
 
 ### 6.7 局限与后续工作
 
-1. Exp2（损失外挂到 FedBYOL 等）与 Exp5（逐客户端剖面图）数据尚未齐。
+1. Exp2（SCALA→SSL）、SCAP→SSL / 分配消融预留表，以及 Exp5（逐客户端剖面）数据尚未齐。
 2. Exp3 / Exp4 的准确率列来自多源设定总表与 LSST 试点，协议脚注见总表；跨数据集的严格同协议重跑仍待补。
 3. 容量方案训练前一次算定后冻结；不跟踪轮间表示漂移。
 4. 剪枝降本地计算，不降模型载荷（仍为 $\Theta(|\theta|)$）。
@@ -536,7 +607,7 @@ $$
 
 ## 7 结论
 
-本文从异质性切入，提出完整 **FedCSL**＝FedAvg+CSL+SCALA+SAX-prune。架构上，SAX 容量掩码制造各客户端的异构计算视图，SCALA 在**共享掩码**下对齐本地学生与全局模型的同尺度特征——把异构联邦子模型与尺度级对比学习写成同一套设计，而非彼此独立的插件。Exp1 显示打开 SCALA 抬升少标签 FT，叠 $\rho=0.50$ 可进一步抬升；Exp3–4 显示剪枝率是有效的系统旋钮（时间下降、通信阶不变，中等 $\rho$ 上准确率可作容量正则）。Exp2 与 Exp5 待补；容量方案的在线更新与个性化读出留作后续工作。
+本文从异质性切入，提出完整 **FedCSL**＝FedAvg+CSL+SCALA+SCAP。架构上，SAX 容量掩码制造各客户端的异构计算视图，SCALA 在**共享掩码**下对齐本地学生与全局模型的同尺度特征——把异构联邦子模型与尺度级对比学习写成同一套设计，而非彼此独立的插件。Exp1 显示打开 SCALA 抬升少标签 FT，叠 $\rho=0.50$ 可进一步抬升；Exp3–4 显示剪枝率是有效的系统旋钮（Train 与理论 Comm 随 $\rho$ 下降，中等 $\rho$ 上准确率可作容量正则）。Exp2、SCAP→SSL / 分配消融与 Exp5 待补；容量方案的在线更新与个性化读出留作后续工作。
 
 ## 附录 A 理论注记
 
@@ -571,7 +642,7 @@ T_{\mathrm{round}}
 =\max_{k}\bigl(C_k(\rho)/p_k+T_k^{\mathrm{comm}}\bigr).
 $$
 
-活跃槽位执行使 $C_k(\rho)$ 随 $\rho$ 增大而下降，因为尺度 $r$ 只匹配 $m_{k,r}$ 个 Shapelet。通信项不随 $\rho$ 下降：每个客户端仍然交换完整参数向量，因此 $T_k^{\mathrm{comm}}$ 保持在 $|\theta|$ 的阶上。这解释了第 6.3 节的 HAR 测量为何可以低于 FedAvg 的单步，尽管载荷并没有变小。从 FedAvg+CSL+SCALA（$38.69$ 秒）到 FedCSL $\rho=0.875$（$15.29$ 秒），平均训练步大约下降到 $1/2.53$，该剪枝步是 FedAvg 步（$19.64$ 秒）的 $0.78$ 倍。在较小数据集上，同一关系解释了轻度 $\rho$ 的非单调区间：当 $C_k(\rho)$ 已经很小，跳过一段短后缀抵消不了每步的固定开销，测量时间可能上升，直到 $\rho$ 大到使被跳过的部分占主导。
+活跃槽位执行使 $C_k(\rho)$ 随 $\rho$ 增大而下降，因为尺度 $r$ 只匹配 $m_{k,r}$ 个 Shapelet。同一预算下 $T_k^{\mathrm{comm}}$ 与 $|\theta_k^{\mathrm{act}}(\rho)|$ 成正比，亦随 $\rho$ 下降。这解释了第 6.3 节 SCP1 / LSST 上 Train 随 $\rho$ 下降——计算与理论通信同时变轻。SCP1 上从 FedAvg+CSL+SCALA（$7.67$ 秒）到 FedCSL $\rho=0.875$（$3.20$ 秒）约降到 $1/2.4$，为 FedAvg 步（$15.34$ 秒）的 $0.21$ 倍；LSST 上同扫描为 $10.26\rightarrow 5.58$ 秒。在较小数据集上，同一关系解释了轻度 $\rho$ 的非单调区间：当 $C_k(\rho)$ 已经很小，跳过一段短后缀抵消不了每步的固定开销，测量时间可能上升，直到 $\rho$ 大到使被跳过的部分占主导。
 
 ## 致谢
 

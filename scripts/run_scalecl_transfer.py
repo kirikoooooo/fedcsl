@@ -418,7 +418,7 @@ def build_cmd(
     k = str(K_BY_DS.get(dataset, 10))
     mem = LOW_MEM.get(dataset, {"workers": "3", "batch": "32"})
     desc = f"scalecl_{dataset}_{method}_{arm}_{phase}"
-    ft = "0.01" if phase == "ft1" else "0.01,0.05"
+    ft = "0.01" if phase == "ft1" else "0.01,0.05,1.0"  # 100% = linear probe
     cmd = [
         PY, "-u", "FedCSL_All.py",
         "-dataset", dataset,
@@ -467,7 +467,7 @@ def run_ssl_ft(
     log_path = LOG_DIR / f"{desc}.log"
     k = str(K_BY_DS.get(dataset, 10))
     mem = LOW_MEM.get(dataset, {"workers": "3", "batch": "32"})
-    ft = "0.01" if phase == "ft1" else "0.01,0.05"
+    ft = "0.01" if phase == "ft1" else "0.01,0.05,1.0"  # 100% = linear probe
     tuned = ROOT / "config" / "uea30_fedcsl_tuned" / f"{dataset}.yml"
     cfg = str(tuned) if tuned.is_file() else "config/configAVG.yml"
     cmd = [

@@ -1118,8 +1118,51 @@ def _import_training():
     return training
 
 
+# Cancellable Dirichlet partition jobs (long UEA loads can be stopped).
+_partition_jobs_lock = threading.Lock()
+_partition_jobs: Dict[str, Dict[str, Any]] = {}
+
+
+def _partition_job_worker(job_id: str, dataset: str, k: int, alpha: float, m: int) -> None:
+    def _finish(**fields: Any) -> None:
+        with _partition_jobs_lock:
+            job = _partition_jobs.get(job_id)
+            if job is None:
+                return
+            job.update(fields)
+            job["ended_at"] = time.time()
+
+    try:
+        training = _import_training()
+    except Exception as e:
+        _finish(status="error", error=f"training module unavailable: {e}", message="error")
+        return
+
+    with _partition_jobs_lock:
+        job = _partition_jobs.get(job_id)
+        if job is None:
+            return
+        cancel = job["cancel"]
+        job["message"] = "loading dataset…"
+
+    try:
+        result = training.compute_partition(
+            dataset, k, alpha, m, cancel_event=cancel
+        )
+        if cancel.is_set():
+            _finish(status="cancelled", message="cancelled")
+        else:
+            _finish(status="done", result=result, message="done")
+    except Exception as e:
+        if e.__class__.__name__ == "PartitionCancelled" or cancel.is_set():
+            _finish(status="cancelled", message="cancelled")
+        else:
+            _finish(status="error", error=str(e), message="error")
+
+
 @app.post("/api/training/partition")
 def api_training_partition(body: PartitionRequest) -> Dict[str, Any]:
+    """Synchronous partition (legacy). Prefer /partition/start for Stop support."""
     try:
         training = _import_training()
     except Exception as e:
@@ -1128,6 +1171,77 @@ def api_training_partition(body: PartitionRequest) -> Dict[str, Any]:
         return training.compute_partition(body.dataset, body.k, body.alpha, body.m)
     except (KeyError, IndexError, FileNotFoundError, ValueError) as e:
         raise HTTPException(400, str(e))
+
+
+@app.post("/api/training/partition/start")
+def api_training_partition_start(body: PartitionRequest) -> Dict[str, Any]:
+    try:
+        _import_training()
+    except Exception as e:
+        raise HTTPException(500, f"training module unavailable: {e}")
+    job_id = uuid.uuid4().hex[:12]
+    job = {
+        "job_id": job_id,
+        "status": "running",
+        "message": "starting…",
+        "error": None,
+        "result": None,
+        "cancel": threading.Event(),
+        "started_at": time.time(),
+        "ended_at": None,
+        "dataset": body.dataset,
+        "k": body.k,
+        "alpha": body.alpha,
+        "m": body.m,
+    }
+    with _partition_jobs_lock:
+        # Keep a small history; drop finished jobs older than newest 8.
+        finished = [j for j in _partition_jobs.values() if j["status"] != "running"]
+        if len(finished) > 8:
+            for old in finished[:-8]:
+                _partition_jobs.pop(old["job_id"], None)
+        _partition_jobs[job_id] = job
+    t = threading.Thread(
+        target=_partition_job_worker,
+        args=(job_id, body.dataset, body.k, body.alpha, body.m),
+        daemon=True,
+        name=f"partition-{job_id}",
+    )
+    job["thread"] = t
+    t.start()
+    return {"job_id": job_id, "status": "running"}
+
+
+@app.get("/api/training/partition/{job_id}")
+def api_training_partition_status(job_id: str) -> Dict[str, Any]:
+    with _partition_jobs_lock:
+        job = _partition_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, f"unknown partition job: {job_id}")
+        return {
+            "job_id": job_id,
+            "status": job["status"],
+            "message": job.get("message"),
+            "error": job.get("error"),
+            "result": job.get("result"),
+            "dataset": job.get("dataset"),
+            "k": job.get("k"),
+            "alpha": job.get("alpha"),
+        }
+
+
+@app.post("/api/training/partition/{job_id}/stop")
+def api_training_partition_stop(job_id: str) -> Dict[str, Any]:
+    with _partition_jobs_lock:
+        job = _partition_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, f"unknown partition job: {job_id}")
+        job["cancel"].set()
+        if job["status"] == "running":
+            job["status"] = "cancelled"
+            job["message"] = "cancel requested"
+            job["ended_at"] = time.time()
+        return {"job_id": job_id, "status": job["status"]}
 
 
 # ---- SAX capacity discovery + private datasets ------------------------------

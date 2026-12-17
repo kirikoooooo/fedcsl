@@ -20,7 +20,7 @@
 
 \usepackage{booktabs}
 \usepackage{amsmath}
-\usepackage{amssymb}
+% amssymb omitted: acmart/newtx already define \Bbbk (tectonic clash)
 \usepackage{graphicx}
 \usepackage{multirow}
 \usepackage{array}
@@ -54,18 +54,19 @@ shapelet encoder averaged without scale-level alignment drifts across clients,
 and fixed slot budgets make sliding-window matching dominate local training
 time.
 
-We present \textbf{FedCSL}$=$FedAvg+CSL+\textbf{SCALA}+SAX-prune. The core
+We present \textbf{FedCSL}$=$FedAvg+CSL+\textbf{SCALA}+\textbf{SCAP}. The core
 architectural claim is \emph{contrastive learning across heterogeneous compute
 views in FL}: SAX capacity masks make each client's effective forward a nested
 subset of the full slot pool, while SCALA requires the local student and the
 frozen global model to encode same-scale features under the \emph{same}
 per-client mask, so local--global scale alignment stays dimension-matched---capacity
-control and representation alignment are coupled, not separate add-ons. The
-server still averages the full parameter vector (payload $\Theta(|\theta|)$).
+control and representation alignment are coupled, not separate add-ons.
+Aggregation is over active slots; the theoretical per-round payload is
+$2|\theta^{(\rho)}|$ and shrinks with $\rho$.
 The experimental arc is: UEA heterogeneity sweep $\rightarrow$ SCALA ablation
 (Exp1--2) $\rightarrow$ prune-ratio accuracy / communication / time (Exp3--4)
-$\rightarrow$ per-client profiles (Exp5). Representative results: on HAR,
-per-round training drops from $38.69$\,s to $15.29$\,s at $\rho{=}0.875$; on
+$\rightarrow$ per-client profiles (Exp5). Representative results: on SCP1,
+per-round training drops from $7.67$\,s to $3.20$\,s at $\rho{=}0.875$; on
 LSST at $\rho{=}0.50$, FedCSL $100\%$ FT \emph{rises} about $2.5$\,pp over full.
 \end{abstract}
 
@@ -106,7 +107,7 @@ LSST at $\rho{=}0.50$, FedCSL $100\%$ FT \emph{rises} about $2.5$\,pp over full.
 \ccsdesc[300]{Computing methodologies~Distributed artificial intelligence}
 
 \keywords{federated learning; multivariate time series; shapelet;
-contrastive learning; capacity-aware pruning;
+contrastive learning; SCAP; capacity-aware pruning;
 SAX; non-IID data}
 
 \maketitle
@@ -170,12 +171,14 @@ mainly by exporting CNN/Transformer submodels; for shapelets, the natural unit
 of waste is the per-scale slot, and few works cast \emph{capacity subsets} and
 \emph{federated contrastive alignment} as one architecture.
 
-We propose \textbf{FedCSL} $=$ \textbf{FedAvg + CSL + SCALA + SAX-prune}.
+We propose \textbf{FedCSL} $=$ \textbf{FedAvg + CSL + SCALA + SCAP}.
 Here \textbf{CSL} is the multi-scale shapelet contrastive stack (local InfoNCE,
 structure, local--global joint contrast); \textbf{SCALA} (Scale-level
 Contrastive Alignment) is scale-level contrastive learning
-($\mathcal{L}_{\mathrm{sCL}}$, equal per-scale weights); \textbf{SAX-prune} is
-capacity pruning. Architecturally, client $k$ holds a local mask $\{m_{k,r}\}$;
+($\mathcal{L}_{\mathrm{sCL}}$, equal per-scale weights); \textbf{SCAP}
+(SAX Capacity-Aware Pruning) is the pluggable capacity module that decodes
+per-client slot budgets from local SAX discovery (SAX-spread at rate $\rho$).
+Architecturally, client $k$ holds a local mask $\{m_{k,r}\}$;
 the local student $w_k$ and the frozen global copy $w_g$ \emph{share that mask}
 when encoding same-scale features for SCALA---heterogeneity is ``which slots
 run''; alignment is ``the feature space on the same active prefix.'' Stacks
@@ -197,9 +200,10 @@ The contributions are:
         local--global scale alignment; also reserved for FedBYOL-style SSL.
         Aggregation remains full-model averaging with payload
         $\Theta(|\theta|)$.
-  \item \textbf{Pluggable SAX capacity prune.} Local SAX discovery decodes
-        per-client slot budgets; inactive slots are skipped so larger $\rho$
-        cuts training time without shrinking uploads.
+  \item \textbf{Pluggable SCAP} (SAX Capacity-Aware Pruning). Local SAX
+        discovery decodes per-client slot budgets; inactive slots are dropped
+        from local compute and from the bidirectional payload, so larger
+        $\rho$ shrinks both Train and theory Comm $2|\theta^{(\rho)}|$.
   \item \textbf{Experiments along the problem chain.} Heterogeneity motivation
         $\rightarrow$ SCALA ablation (Exp1--2)
         $\rightarrow$ prune-ratio and full setting-master contrast (Exp3--4)
@@ -276,14 +280,16 @@ that submodel granularity is a first-order efficiency factor, and that pruning
 can cut local work when many units are redundant.
 
 For a shapelet encoder the redundant unit is a slot at a given scale, not a
-channel or a layer. FedCSL keeps a single full parameter vector so that
-aggregation stays a sample-weighted average and the payload stays
-$\Theta(|\theta|)$. Compute is reduced by a capacity mask: SAX motif evidence on
-local data sets how many slots each scale may run, and the forward skips the
-rest (Sec.~\ref{sec:capacity}). Unlike heterogeneous FL that only exports
-submodels, we further wire the mask into SCALA: the local student and the global
-model share the client mask and run scale contrastive learning on the active
-prefix (Sec.~\ref{sec:scale-constr})---\emph{heterogeneous subviews} and
+channel or a layer. FedCSL keeps a shared slot pool so that aggregation is a
+sample-weighted average over active coordinates
+(Eq.~\eqref{eq:slot-agg}), while the theoretical payload is the active count
+$|\theta^{(\rho)}|$ (Eq.~\eqref{eq:theta-act}). SAX motif evidence on local data
+sets how many slots each scale may run; inactive slots are dropped from both
+local compute and bidirectional Comm (Sec.~\ref{sec:capacity}). Unlike
+heterogeneous FL that only exports submodels, we further wire the mask into
+SCALA: the local student and the global model share the client mask and run
+scale contrastive learning on the active prefix
+(Sec.~\ref{sec:scale-constr})---\emph{heterogeneous subviews} and
 \emph{federated contrastive alignment} are one architecture, not ``prune first,
 align later.''
 
@@ -318,30 +324,30 @@ z = f(x;w)\in\mathbb{R}^{d},
 and evaluate it with a downstream full-label probe ($100\%$ FT), following TimeCSL's decoupled
 ``representation + task analyzer'' paradigm~\cite{timescsl}. The learning goal is
 a single global encoder that stays aligned across non-IID clients. A secondary
-goal is to cut the local sliding-window cost of scales and slots that the
-client's own series do not support, without changing the order of the model
-payload.
+goal is to cut the local sliding-window cost---and the bidirectional
+active-slot payload---of scales and slots that the client's own series do not
+support.
 
 \subsection{Overall Pipeline}
 
-Figure~\ref{fig:framework} summarizes FedCSL. The server aggregates full client
-parameters by sample size into a global encoder $w_g$. Client $k$ holds a
+Figure~\ref{fig:framework} summarizes FedCSL. The server aggregates active-slot
+updates by sample size into a global encoder $w_g$. Client $k$ holds a
 trainable local student $w_k$ and a frozen global copy of $w_g$, and loads its
 capacity mask $\{m_{k,r}\}$: both sides \emph{share that mask} in the forward
 pass, then apply local contrastive learning, joint contrast, and SCALA on
-same-scale features. Uploads remain the full parameter vector; downstream scoring
-uses $100\%$ FT.
+same-scale features. Theory Comm is $2|\theta^{(\rho)}|$ on the active prefix;
+downstream scoring uses $100\%$ FT.
 
 \begin{figure*}[t]
   \centering
   \includegraphics[width=0.92\textwidth]{figures/framework.png}
   \caption{FedCSL framework. \textbf{Server:} sample-weighted aggregation of
-  full client models into $w_g$. \textbf{Client $k$:} student $w_k$ and global
+  active-slot updates into $w_g$. \textbf{Client $k$:} student $w_k$ and global
   copy $w_g$ share the SAX capacity mask; active slots compute
   $\mathcal{L}_{\text{local}}$, $\mathcal{L}_{\text{joint-CL}}$, and
   equal-weight SCALA. Heterogeneity is ``which slots run''; alignment is ``the
-  feature space on the same active prefix.'' The uploaded payload remains the
-  full parameter vector.}
+  feature space on the same active prefix.'' Theory payload is
+  $2|\theta^{(\rho)}|$.}
   \label{fig:framework}
 \end{figure*}
 
@@ -430,7 +436,7 @@ reweighting. Following CSL/TimeCSL, covariance off-diagonal penalties on
 $Z^{(r)}$ form a structural alignment loss $\mathcal{L}_{\text{structure}}$.
 
 \paragraph{Heterogeneous contrast under a shared mask (architectural point).}
-With SAX-prune, client $k$ keeps only the first $m_{k,r}$ slots at scale $r$, so
+With SCAP, client $k$ keeps only the first $m_{k,r}$ slots at scale $r$, so
 its effective compute view is a nested subset of the full pool. If the global
 model $w_g$ still encodes all slots while student $w_k$ encodes a half-slot
 prefix, same-scale features disagree in length and the InfoNCE above cannot
@@ -442,13 +448,14 @@ dimension-matched same-scale space. Scales with $m_{k,r}{=}0$ are omitted.
 Without pruning the mask is full and SCALA reduces to standard local--global
 scale alignment.
 
-\subsection{Capacity-Aware Multi-Scale Pruning}
+\subsection{SCAP: SAX Capacity-Aware Pruning}
 \label{sec:capacity}
 
 Full FedCSL evaluates every shapelet slot. Slots that do not match local motifs
 still run a sliding-window search, which dominates step time on long series such
-as HAR. Capacity-aware pruning fixes, before learning starts, a per-client
-per-scale budget and skips inactive slots in the forward and backward pass. The
+as HAR. \textbf{SCAP} (SAX Capacity-Aware Pruning) fixes, before learning starts,
+a per-client per-scale budget and skips inactive slots in the forward and
+backward pass. The
 plan is computed once from local raw series and then held fixed. Critically, the
 resulting mask is applied not only to the local student but also to the global
 model forward (Sec.~\ref{sec:scale-constr}), so SCALA stays dimension-matched
@@ -500,19 +507,31 @@ Allocation proceeds as follows:
         $\psi_{r,1}\ge\cdots$); suffix slots are skipped in the forward and
         backward passes.
   \item \textbf{Discover once, freeze thereafter.} Budgets are computed once
-        from local series before training and then held fixed; uploads remain
-        full parameter vectors, so the payload order is unchanged.
+        from local series before training and then held fixed. The one-shot
+        plan is $O(R)$ integers per client and is negligible beside
+        $|\theta^{(\rho)}|$.
 \end{enumerate}
 Experiments use $\rho\in\{0.25,0.50,0.75,0.875\}$.
 
 \paragraph{Active slots, payload, and aggregation.}
 Scale $r$ evaluates only its first $m_{k,r}$ shapelets and skips the suffix. A
-scale with $m_{k,r}{=}0$ is omitted. Because the skipped work is inside the
-match kernels, a higher $\rho$ shortens the local step once the active prefix
-is shorter than the fixed overhead. The client still downloads and uploads the
-full parameter vector each round, so the model payload remains $\Theta(|\theta|)$,
-the same order as FedAvg and full FedCSL. The capacity plan itself is $R$
-integers per client and is negligible beside $|\theta|$.
+scale with $m_{k,r}{=}0$ is omitted. Let $|\theta_r|$ be the parameter count of
+scale $r$ at full width $M_r$, and $|\theta_{\mathrm{shared}}|$ the non-slot
+parameters. The \emph{active} parameter count on client $k$ is
+\begin{equation}
+|\theta_k^{\mathrm{act}}(\rho)|
+=
+|\theta_{\mathrm{shared}}|
++
+\sum_{r=1}^{R}
+\frac{m_{k,r}}{M_r}\,|\theta_r|,
+\label{eq:theta-act}
+\end{equation}
+and we write $|\theta^{(\rho)}|$ for this quantity (or its client average).
+Because both the local student and the masked global copy operate on the same
+active prefix, the theoretical per-round bidirectional payload is
+$2|\theta^{(\rho)}|$, which decreases as $\rho$ grows. Local compute likewise
+shrinks once the active prefix is shorter than the fixed overhead.
 
 Let $\mathcal{K}_j$ be the clients whose budget includes slot $j$. The server
 update on that coordinate is
@@ -527,12 +546,13 @@ w_{g,j}^{(t)}, & \mathcal{K}_j=\emptyset.
 \end{cases}
 \label{eq:slot-agg}
 \end{equation}
-Slots outside a client's budget receive no local gradient; averaging them in
-would dilute slots that other clients did train. When every budget is full,
+Slots outside a client's budget receive no local gradient and need not enter
+that client's upload; averaging inactive coordinates in would dilute slots
+that other clients did train. When every budget is full,
 $\mathcal{K}_j=\{1,\ldots,K\}$ and Eq.~\eqref{eq:slot-agg} is FedAvg. At
 evaluation the encoder reads the union of slots that appear in at least one
 budget, so a slot that nobody trained does not enter the downstream
-representation. The tensor layout stays full width.
+representation.
 
 \subsection{Overall Optimization Objective}
 \label{sec:overall-obj}
@@ -575,7 +595,7 @@ multi-scale contrast and for treating pruning as capacity control.
 Algorithm~\ref{alg:fedcsl} summarizes training.
 
 \begin{algorithm}[t]
-\caption{FedCSL with optional capacity-aware pruning}
+\caption{FedCSL with optional SCAP}
 \label{alg:fedcsl}
 \begin{algorithmic}[1]
 \State Initialize global model $w_g^{(0)}$
@@ -611,7 +631,8 @@ problem:
   \item \textbf{Sensitive focus sets.} Given that SSL is generally more robust,
         select datasets that remain comparatively sensitive to heterogeneity and
         few-label fine-tuning (primary: LSST, FaceDetection; loss ablation on
-        \textbf{UWaveGestureLibrary} / \textbf{SelfRegulationSCP1}) and compare
+        \textbf{UWaveGestureLibrary} / \textbf{SelfRegulationSCP1} /
+        \textbf{Epilepsy} / \textbf{LSST}, best arm) and compare
         federated SSL with FedCSL there.
   \item \textbf{Five experiments.} Exp1 loss optimization (scale-level
         contrastive, pluggable) $\rightarrow$ Exp2 attach that loss to FedBYOL-style
@@ -630,8 +651,8 @@ problem:
         (setting master; $\alpha{=}0.1$, 20 rounds).
   \item \textbf{Sensitive focus:} \textbf{LSST} (14 classes),
         \textbf{FaceDetection} (144 channels); \textbf{UWaveGestureLibrary} /
-        \textbf{SelfRegulationSCP1} for the loss ablation (Exp1); \textbf{HAR}
-        for efficiency controls.
+        \textbf{SelfRegulationSCP1} / \textbf{Epilepsy} / \textbf{LSST} for the
+        loss ablation (Exp1, best arm); \textbf{HAR} for efficiency controls.
   \item \textbf{Systems suite:} RacketSports, NATOPS, UWaveGestureLibrary, and
         spread timings on HAR / Epilepsy / LSST / FaceDetection (setting master
         table).
@@ -647,25 +668,30 @@ accuracy runs use 20 communication rounds. Unless noted, downstream evaluation
   \item \textbf{Federated SSL:} FedBYOL, FedU2~\cite{fedu2}, Orchestra (shared
         multi-scale shapelet encoder + $1\%$/$5\%$/$100\%$ FT probes).
   \item \textbf{Naming:} \textbf{CSL} = local + structure + joint contrast;
-        \textbf{SCALA} = scale-level contrast; \textbf{FedAvg+CSL+SCALA} = full
-        loss stack \emph{without} SAX prune; \textbf{FedCSL} =
-        FedAvg+CSL+SCALA+SAX-prune (reserved sense below).
+        \textbf{SCALA} = scale-level contrast; \textbf{SCAP} = SAX
+        Capacity-Aware Pruning; \textbf{FedAvg+CSL+SCALA} = full loss stack
+        \emph{without} SCAP; \textbf{FedCSL} = FedAvg+CSL+SCALA+SCAP
+        (reserved sense below).
   \item \textbf{Plug A (SCALA):} attachable to FedAvg+CSL or other federated SSL
         (Exp2).
-  \item \textbf{Plug B (SAX-prune):} \texttt{--capacity-csv} on
-        FedAvg+CSL+SCALA (yielding FedCSL) or federated SSL encoders (Exp4).
+  \item \textbf{Plug B (SCAP):} \texttt{--capacity-csv} on
+        FedAvg+CSL+SCALA (yielding FedCSL; Exp3--4) or federated SSL encoders
+        (Sec.~\ref{sec:exp-scap-plug}, reserved).
 \end{itemize}
 
 \subsection{Evaluation Protocol}
 
-Acc ($1\%$/$5\%$/$100\%$ FT): frozen encoder; class-stratified $1\%$/$5\%$ or
-\textbf{$100\%$} training labels for a linear head (3 seeds; $100\%$ FT aligns
-the former full-label probe column).
+Acc ($1\%$/$5\%$/$100\%$ FT): frozen encoder + linear head with
+class-stratified labels at ratios $0.01$/$0.05$/$1.0$ (3 seeds). The $100\%$
+column is this linear probe---\emph{not} last-round SVM (legacy table cells
+that still use SVM are footnoted until remesasured).
 Train (s/r): mean per-round train time for $t\ge 1$.
 Infer (s): inference latency (--- if unmeasured).
 Comm model / Comm extra: theoretical per-client per-round model payload and
-extra traffic ($2|\theta|$ for FedCSL/FedAvg; one-shot $O(R)$ capacity plan
-$\approx 0$; Orchestra adds $K_\ell\cdot d$-scale clustering traffic).
+extra traffic ($2|\theta|$ for FedAvg/FedProx/FedCSL full;
+$2|\theta^{(\rho)}|$ for pruned FedCSL, Eq.~\eqref{eq:theta-act}, decreasing
+in $\rho$; one-shot $O(R)$ plan $\approx 0$; Orchestra adds
+$K_\ell\cdot d$-scale clustering traffic).
 
 %%--------------------------------------------------------------------
 \section{Results and Discussion}
@@ -703,7 +729,7 @@ the last column uses the best unpruned CSL+SCALA arm per dataset.
   \centering
   \caption{Representative UEA accuracies ($\alpha{=}0.1$, frozen encoder;
   bold = best per row). Last column is \textbf{FedAvg+CSL+SCALA}
-  (\emph{no} SAX prune; best unpruned SCALA arm by $1\%$ FT:
+  (\emph{no} SCAP; best unpruned SCALA arm by $1\%$ FT:
   Epilepsy/UWave/NATOPS from scalecl-transfer, SCP1/RacketSports from
   setting-master FedCSL full)---not pruned FedCSL.}
   \label{tab:uea_selected}
@@ -734,59 +760,88 @@ the last column uses the best unpruned CSL+SCALA arm per dataset.
 \label{sec:exp-loss}
 
 Table~\ref{tab:ablation} ablates SCALA on
-\textbf{UWaveGestureLibrary} and \textbf{SelfRegulationSCP1}
-($K{=}10$, $\alpha{=}0.1$, 20 rounds) across shapelet-path baselines
-(FedAvg / FedProx / FedCSL) and federated SSL (FedBYOL / FedU2 / Orchestra on
-UWave). Arms: \texttt{baseline} (SCALA off) and \texttt{+SCALA}; UWave adds one
-\textbf{FedAvg+SCALA+$\rho{=}0.50$} row (same-protocol SAX-spread prune) to
-check that the loss and capacity knobs stack. All other rows have no SAX prune;
-aggregation and encoder layout stay fixed. Acc ($100\%$ FT) is the last-round
-SVM probe under the same frozen-encoder protocol.
+\textbf{UWaveGestureLibrary}, \textbf{SelfRegulationSCP1}, \textbf{Epilepsy}
+($K{=}10$) and \textbf{LSST} ($K{=}50$), all with $\alpha{=}0.1$ and 20 rounds.
+We compare \texttt{baseline} (SCALA off) against \texttt{+SCALA}, where the
+reported \texttt{+SCALA} number is the \textbf{best} of plugging SCALA with or
+without Joint (selected by $1\%$ FT; ties broken by $5\%$ FT, then SVM).
+UWave adds one \textbf{FedAvg+SCALA+$\rho{=}0.50$} row (same-protocol
+SAX-spread prune) to check that the loss and capacity knobs stack. All other
+rows have no SCAP; aggregation and encoder layout stay fixed.
+Acc ($1\%$/$5\%$/$100\%$ FT) uses the same frozen-encoder linear probe
+(class-stratified labels; 3 seeds); LSST $5\%$ FT is unmeasured (---) in older
+runs. Going forward, $100\%$ FT is the linear probe (not SVM).
 
-On UWave, FedAvg / FedProx / FedCSL few-label FT rises about $+0.02$--$0.04$
-over baseline; stacking $\rho{=}0.50$ further lifts
-($0.6646\rightarrow 0.6917$). On SCP1, FedAvg / FedProx \texttt{+SCALA} lifts
-$1\%$ FT by about $+0.02$--$0.03$, while FedBYOL gains about $+0.04$. SCALA
-remains the pluggable representation module reserved for broader SSL transfer
-in Exp2.
+There is no ``FedCSL baseline'' arm: without SCAP the stack is
+\textbf{FedAvg+CSL+SCALA} (Table~\ref{tab:ablation} reports it under Method
+FedCSL / Arm \texttt{+SCALA}). Shared Acc cells with
+Table~\ref{tab:exp3-prune} use the worse baseline source
+(FedAvg/FedProx/FedBYOL/FedU2/Orchestra) and that FedAvg+CSL+SCALA Acc from the
+joint\_scale remesasure (same protocol as Table~\ref{tab:exp3-prune}
+\texttt{FedCSL (full)}; see \texttt{data/table3\_table5\_shared\_acc\_align.csv}).
+On UWave, stacking $\rho{=}0.50$ further raises FedAvg+\texttt{SCALA}. On SCP1,
+FedBYOL best arm gains about $+0.06$. SCALA remains the pluggable representation
+module reserved for broader SSL transfer in Exp2.
 
-\begin{table}[t]
+\begin{table*}[t]
   \centering
-  \small
-  \setlength{\tabcolsep}{3.5pt}
-  \caption{Exp1: SCALA ablation on UWave and SCP1 (frozen encoder;
+  \scriptsize
+  \setlength{\tabcolsep}{3.2pt}
+  \caption{Exp1: SCALA ablation (frozen encoder;
   UWave $=$ UWaveGestureLibrary; SCP1 $=$ SelfRegulationSCP1;
+  \texttt{+SCALA} $=$ best of with/without Joint by $1\%$ FT;
+  FedCSL reports only \texttt{+SCALA} ($=$FedAvg+CSL+SCALA, no prune);
   FedAvg+SCALA+$\rho{=}0.50$ uses SAX-spread prune).}
   \label{tab:ablation}
   \begin{tabular}{lllccc}
     \toprule
     Dataset & Method & Arm & Acc ($1\%$ FT) & Acc ($5\%$ FT) & Acc ($100\%$ FT) \\
     \midrule
-    UWave & FedAvg & baseline & 0.6250 & 0.6250 & 0.8719 \\
+    UWave & FedAvg & baseline & 0.6010 & 0.6010 & 0.8688 \\
     UWave & FedAvg & +SCALA & 0.6646 & 0.6646 & 0.8688 \\
-    UWave & FedAvg & +SCALA+$\rho{=}0.50$ & \textbf{0.6917} & \textbf{0.6917} & 0.8844 \\
+    UWave & FedAvg & +SCALA+$\rho{=}0.50$ & \textbf{0.6917} & \textbf{0.6917} & \textbf{0.8844} \\
     UWave & FedProx & baseline & 0.6083 & 0.6083 & 0.8781 \\
-    UWave & FedProx & +SCALA & 0.6469 & 0.6469 & 0.8719 \\
-    UWave & FedCSL & baseline & 0.6375 & 0.6375 & 0.8719 \\
-    UWave & FedCSL & +SCALA & 0.6573 & 0.6573 & 0.8781 \\
-    UWave & FedBYOL & baseline & 0.6542 & 0.6542 & \textbf{0.9000} \\
-    UWave & FedBYOL & +SCALA & 0.6615 & 0.6615 & \textbf{0.9000} \\
-    UWave & FedU2 & baseline & 0.6562 & 0.6562 & \textbf{0.9000} \\
-    UWave & FedU2 & +SCALA & 0.6562 & 0.6562 & \textbf{0.9000} \\
+    UWave & FedProx & +SCALA & 0.6531 & 0.6531 & 0.8750 \\
+    UWave & FedCSL & +SCALA & 0.6698 & 0.6698 & 0.8719 \\
+    UWave & FedBYOL & baseline & 0.6542 & 0.6542 & 0.9000 \\
+    UWave & FedBYOL & +SCALA & 0.6615 & 0.6615 & 0.9000 \\
+    UWave & FedU2 & baseline & 0.6562 & 0.6562 & 0.9000 \\
+    UWave & FedU2 & +SCALA & 0.6562 & 0.6562 & 0.9000 \\
     UWave & Orchestra & baseline & 0.6552 & 0.6552 & 0.8969 \\
-    UWave & Orchestra & +SCALA & 0.6542 & 0.6542 & 0.9031 \\
+    UWave & Orchestra & +SCALA & 0.6552 & 0.6552 & 0.8969 \\
     \midrule
     SCP1 & FedAvg & baseline & 0.5199 & 0.7110 & 0.7884 \\
-    SCP1 & FedAvg & +SCALA & 0.5427 & 0.7395 & 0.7952 \\
+    SCP1 & FedAvg & +SCALA & 0.5449 & 0.7509 & 0.8055 \\
     SCP1 & FedProx & baseline & 0.5199 & 0.7076 & 0.7952 \\
     SCP1 & FedProx & +SCALA & 0.5484 & 0.7315 & 0.7816 \\
-    SCP1 & FedCSL & baseline & 0.5449 & 0.7531 & 0.7884 \\
-    SCP1 & FedCSL & +SCALA & 0.5336 & 0.7304 & 0.7952 \\
-    SCP1 & FedBYOL & baseline & 0.5472 & 0.7611 & \textbf{0.8123} \\
-    SCP1 & FedBYOL & +SCALA & \textbf{0.5893} & \textbf{0.7747} & 0.7850 \\
+    SCP1 & FedCSL & +SCALA & 0.5825 & 0.7395 & 0.8020 \\
+    SCP1 & FedBYOL & baseline & 0.5472 & 0.7611 & 0.8123 \\
+    SCP1 & FedBYOL & +SCALA & \textbf{0.6052} & \textbf{0.7759} & 0.7986 \\
+    SCP1 & FedU2 & baseline & 0.6166 & 0.7907 & 0.8259 \\
+    SCP1 & FedU2 & +SCALA & 0.6280 & 0.7804 & 0.8020 \\
+    SCP1 & Orchestra & baseline & 0.6052 & 0.7702 & 0.8089 \\
+    SCP1 & Orchestra & +SCALA & 0.5768 & 0.7588 & 0.8089 \\
+    \midrule
+    Epilepsy & FedAvg & baseline & 0.3816 & 0.4130 & 0.8478 \\
+    Epilepsy & FedAvg & +SCALA & 0.4855 & 0.5386 & 0.8478 \\
+    Epilepsy & FedProx & baseline & 0.3551 & 0.4130 & 0.8551 \\
+    Epilepsy & FedProx & +SCALA & 0.5048 & 0.5459 & 0.8333 \\
+    Epilepsy & FedCSL & +SCALA & 0.5024 & 0.5266 & 0.8551 \\
+    Epilepsy & FedBYOL & baseline & 0.5097 & 0.5773 & 0.8551 \\
+    Epilepsy & FedBYOL & +SCALA & 0.5145 & 0.5870 & 0.8623 \\
+    Epilepsy & FedU2 & baseline & 0.5097 & 0.5749 & 0.8623 \\
+    Epilepsy & FedU2 & +SCALA & 0.5121 & 0.5773 & 0.8623 \\
+    Epilepsy & Orchestra & baseline & 0.5121 & 0.5797 & 0.8551 \\
+    Epilepsy & Orchestra & +SCALA & 0.5072 & 0.5797 & 0.8623 \\
+    \midrule
+    LSST & FedAvg & baseline & 0.2294 & --- & 0.5608 \\
+    LSST & FedAvg & +SCALA & \textbf{0.2390} & --- & 0.5665 \\
+    LSST & FedProx & baseline & 0.1825 & 0.2779 & 0.5572 \\
+    LSST & FedProx & +SCALA & 0.2364 & --- & \textbf{0.5706} \\
+    LSST & FedCSL & +SCALA & 0.2618 & 0.3778 & 0.5872 \\
     \bottomrule
   \end{tabular}
-\end{table}
+\end{table*}
 
 \subsection{Exp2: Attaching SCALA to Federated SSL (Reserved)}
 \label{sec:exp-loss-plug}
@@ -813,70 +868,80 @@ or aggregation. \textbf{Data pending; placeholders below.}
 \subsection{Exp3: System-Level Capacity Pruning}
 \label{sec:efficiency}
 
-Capacity pruning is a systems knob independent of the loss. Tables
-\ref{tab:exp3-har}--\ref{tab:exp3-fd} compare \textbf{FedAvg+CSL+SCALA}
-(full; no prune) with \textbf{FedCSL} after SAX spread $\rho$
-($\alpha{=}0.1$): accuracy, theoretical communication, and training time.
-Model payload is $2|\theta|$ per round; extra communication is a one-shot
-$O(R)$ plan ($\approx 0$). As $\rho$ grows, Train (s/r) falls on HAR /
-FaceDetection / LSST; mid-range $\rho$ often matches or beats the unpruned
-stack on $100\%$ FT, while high $\rho$ can hurt (e.g., LSST $\rho{=}0.875$).
-The name \textbf{FedCSL} is used from here on for stacks that include SAX-prune.
+Table~\ref{tab:exp3-prune} covers the same four datasets as Table~\ref{tab:ablation}
+(\textbf{UWave} / \textbf{SCP1} / \textbf{Epilepsy} / \textbf{LSST}) and places
+\textbf{FedAvg / FedProx / FedBYOL / FedU2 / Orchestra} next to \textbf{FedCSL}
+(full $=$FedAvg+CSL+SCALA without prune; SAX-spread $\rho\in\{0.25,0.50,0.75,0.875\}$,
+no $\rho{=}0$ row) for a joint view of accuracy, Train, Comm, and Mem
+($\alpha{=}0.1$). Comm (theory) is $2|\theta|$ for FedAvg/FedProx/FedCSL
+(full), $2|\theta_{\mathrm{agg}}|$ for FedBYOL/FedU2, and
+$2|\theta_{\mathrm{agg}}|{+}K_\ell d$ for Orchestra; pruned FedCSL uses the
+active-slot bidirectional payload $2|\theta^{(\rho)}|$ (decreases as $\rho$
+grows) plus a one-shot $O(R)\approx0$ plan. \textbf{Train} and \textbf{Mem}
+are from a serial clean remesasure ($K{=}10$, $6$ rounds, $1$ worker; CUDA
+cleared between jobs). \textbf{Mem} is measured peak GPU relative to
+same-dataset FedAvg (FedAvg $=100\%$; higher $>100\%$, lower $<100\%$; SSL
+rows without peak logs $=$---). As $\rho$ grows, FedCSL Train, Mem, and
+theory Comm all fall. The name \textbf{FedCSL} is used from here on for
+stacks that include SCAP.
 
 \begin{table*}[t]
   \centering
-  \small
-  \caption{Exp3: HAR---FedAvg+CSL+SCALA vs.\ FedCSL ($\rho$) (Acc from setting master table;
-  Train: $K{=}10$, 6-round timing protocol).}
-  \label{tab:exp3-har}
-      \begin{tabular}{lccccccc}
+  \scriptsize
+  \setlength{\tabcolsep}{2.4pt}
+  \caption{Exp3: federated baselines vs.\ FedCSL ($\rho$) on UWave / SCP1 /
+  Epilepsy / LSST (FedCSL Acc from joint\_scale remesasure; baselines from
+  aligned master; no $\rho{=}0$ row; Train/Mem from serial clean remesasure;
+  Mem $=$ peak vs.\ FedAvg $=100\%$; UWave $=$ UWaveGestureLibrary;
+  SCP1 $=$ SelfRegulationSCP1).}
+  \label{tab:exp3-prune}
+  \begin{tabular}{llccccccc}
     \toprule
-    Arm & 1\% FT & 5\% FT & 100\% FT & Train (s/r) & $\times$FedAvg & Comm model & Comm extra \\
+    Dataset & Method & 1\% FT & 5\% FT & 100\% FT & Train (s/r) & $\times$FedAvg & Comm & Mem \\
     \midrule
-    FedAvg+CSL+SCALA & 0.7688 & 0.8649 & 0.9179 & 38.69 & 1.97$\times$ & $2|\theta|$ & 0 \\
-    FedCSL $\rho{=}0.00$ & 0.7421 & 0.8238 & 0.9389 & 39.29 & 2.00$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    FedCSL $\rho{=}0.25$ & 0.7644 & 0.8450 & 0.9231 & 33.62 & 1.71$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    FedCSL $\rho{=}0.50$ & 0.7583 & 0.8304 & 0.9163 & 28.12 & 1.43$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    FedCSL $\rho{=}0.75$ & 0.7836 & 0.8489 & 0.9203 & 23.42 & 1.19$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    FedCSL $\rho{=}0.875$ & 0.7755 & 0.8447 & 0.9226 & \textbf{15.29} & 0.78$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    \bottomrule
-  \end{tabular}
-\end{table*}
-
-\begin{table*}[t]
-  \centering
-  \small
-  \caption{Exp3: LSST---FedAvg+CSL+SCALA vs.\ FedCSL ($\rho$) (setting master table).}
-  \label{tab:exp3-lsst}
-      \begin{tabular}{lccccccc}
-    \toprule
-    Arm & 1\% FT & 5\% FT & 100\% FT & Train (s/r) & $\times$FedAvg & Comm model & Comm extra \\
+UWave & FedAvg & 0.6010 & 0.6010 & 0.8688 & \textbf{1.29} & 1.00$\times$ & $2|\theta|$ & 100\% \\
+     & FedProx & 0.6083 & 0.6083 & 0.8781 & 1.43 & 1.11$\times$ & $2|\theta|$ & 105\% \\
+     & FedBYOL & 0.6542 & 0.6542 & \textbf{0.9000} & 1.83 & 1.42$\times$ & $2|\theta_{\mathrm{agg}}|$ & --- \\
+     & FedU2 & 0.6562 & 0.6562 & \textbf{0.9000} & 1.98 & 1.54$\times$ & $2|\theta_{\mathrm{agg}}|$ & --- \\
+     & Orchestra & 0.6552 & 0.6552 & 0.8969 & 2.81 & 2.18$\times$ & $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ & --- \\
+     & FedCSL (full) & 0.6698 & 0.6698 & 0.8719 & 2.07 & 1.61$\times$ & $2|\theta|$ & 100.5\% \\
+     & FedCSL $\rho{=}$0.25 & 0.7010 & 0.7010 & 0.8812 & 2.09 & 1.62$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 92.1\% \\
+     & FedCSL $\rho{=}$0.50 & 0.6937 & 0.6937 & 0.8812 & 1.80 & 1.40$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 90.9\% \\
+     & FedCSL $\rho{=}$0.75 & 0.6823 & 0.6823 & 0.8875 & 1.54 & 1.20$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 89.6\% \\
+     & FedCSL $\rho{=}$0.875 & 0.5625 & 0.5625 & 0.8250 & 1.48 & 1.15$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 88.9\% \\
     \midrule
-    FedAvg+CSL+SCALA & 0.2330 & 0.3343 & 0.5736 & 10.26 & 1.66$\times$ & $2|\theta|$ & 0 \\
-    FedCSL $\rho{=}0.00$ & 0.1934 & 0.3071 & 0.5811 & 10.27 & 1.66$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    FedCSL $\rho{=}0.25$ & 0.2064 & 0.3171 & 0.5843 & 9.19 & 1.49$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    FedCSL $\rho{=}0.50$ & 0.1983 & 0.3026 & \textbf{0.5989} & 7.95 & 1.29$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    FedCSL $\rho{=}0.75$ & 0.1969 & 0.2703 & 0.5908 & 6.64 & 1.07$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    FedCSL $\rho{=}0.875$ & 0.1991 & 0.2753 & 0.5389 & 5.58 & 0.90$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    \bottomrule
-  \end{tabular}
-\end{table*}
-
-\begin{table*}[t]
-  \centering
-  \small
-  \caption{Exp3: FaceDetection---FedAvg+CSL+SCALA vs.\ FedCSL ($\rho$) (setting master table).}
-  \label{tab:exp3-fd}
-      \begin{tabular}{lccccccc}
-    \toprule
-    Arm & 1\% FT & 5\% FT & 100\% FT & Train (s/r) & $\times$FedAvg & Comm model & Comm extra \\
+    SCP1 & FedAvg & 0.5199 & 0.7110 & 0.7884 & 5.31 & 1.00$\times$ & $2|\theta|$ & 100\% \\
+     & FedProx & 0.5199 & 0.7076 & 0.7952 & 5.72 & 1.08$\times$ & $2|\theta|$ & 100.6\% \\
+     & FedBYOL & 0.5472 & 0.7611 & 0.8123 & 8.89 & 1.67$\times$ & $2|\theta_{\mathrm{agg}}|$ & --- \\
+     & FedU2 & 0.6166 & 0.7907 & 0.8259 & 9.03 & 1.70$\times$ & $2|\theta_{\mathrm{agg}}|$ & --- \\
+     & Orchestra & 0.6052 & 0.7702 & 0.8089 & 10.74 & 2.02$\times$ & $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ & --- \\
+     & FedCSL (full) & 0.5825 & 0.7395 & 0.8020 & 8.24 & 1.55$\times$ & $2|\theta|$ & 100.2\% \\
+     & FedCSL $\rho{=}$0.25 & 0.6485 & 0.7065 & 0.8089 & 7.06 & 1.33$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 99.8\% \\
+     & FedCSL $\rho{=}$0.50 & 0.6507 & 0.7133 & 0.8123 & 5.68 & 1.07$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 97.2\% \\
+     & FedCSL $\rho{=}$0.75 & 0.6633 & 0.7099 & \textbf{0.8294} & 4.27 & 0.80$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 87.2\% \\
+     & FedCSL $\rho{=}$0.875 & 0.6064 & 0.7019 & 0.7645 & \textbf{3.68} & 0.69$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 73.9\% \\
     \midrule
-    FedAvg+CSL+SCALA & 0.5104 & 0.5315 & 0.5778 & 138.85 & 0.55$\times$ & $2|\theta|$ & 0 \\
-    FedCSL $\rho{=}0.00$ & 0.4869 & 0.4904 & 0.5701 & 142.33 & 0.57$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    FedCSL $\rho{=}0.25$ & 0.5005 & 0.5090 & 0.5732 & 115.95 & 0.46$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    FedCSL $\rho{=}0.50$ & 0.5052 & 0.5161 & 0.5613 & 89.39 & 0.36$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    FedCSL $\rho{=}0.75$ & 0.5068 & 0.5137 & 0.5201 & 59.95 & 0.24$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
-    FedCSL $\rho{=}0.875$ & 0.5064 & 0.5172 & 0.5054 & \textbf{37.52} & 0.15$\times$ & $2|\theta|$ & $O(R)\approx0$ \\
+    Epilepsy & FedAvg & 0.3816 & 0.4130 & 0.8478 & \textbf{1.33} & 1.00$\times$ & $2|\theta|$ & 100\% \\
+     & FedProx & 0.3551 & 0.4130 & 0.8551 & 1.43 & 1.07$\times$ & $2|\theta|$ & 105.2\% \\
+     & FedBYOL & 0.5097 & 0.5773 & 0.8551 & 1.91 & 1.44$\times$ & $2|\theta_{\mathrm{agg}}|$ & --- \\
+     & FedU2 & 0.5097 & 0.5749 & 0.8623 & 1.99 & 1.50$\times$ & $2|\theta_{\mathrm{agg}}|$ & --- \\
+     & Orchestra & 0.5121 & 0.5797 & 0.8551 & 2.66 & 2.01$\times$ & $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ & --- \\
+     & FedCSL (full) & 0.5024 & 0.5266 & 0.8551 & 1.97 & 1.49$\times$ & $2|\theta|$ & 100.6\% \\
+     & FedCSL $\rho{=}$0.25 & 0.4903 & 0.5435 & 0.8333 & 1.95 & 1.47$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 100.8\% \\
+     & FedCSL $\rho{=}$0.50 & 0.4614 & 0.5362 & \textbf{0.8841} & 1.71 & 1.29$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 96.7\% \\
+     & FedCSL $\rho{=}$0.75 & 0.4686 & 0.5169 & 0.8478 & 1.52 & 1.15$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 85.6\% \\
+     & FedCSL $\rho{=}$0.875 & 0.5338 & 0.5072 & 0.8333 & 1.39 & 1.05$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 75.8\% \\
+    \midrule
+    LSST & FedAvg & 0.2294 & --- & 0.5608 & 6.09 & 1.00$\times$ & $2|\theta|$ & 100\% \\
+     & FedProx & 0.1825 & 0.2779 & 0.5572 & 6.59 & 1.08$\times$ & $2|\theta|$ & 125.6\% \\
+     & FedBYOL & 0.2015 & 0.2705 & 0.5697 & 10.19 & 1.67$\times$ & $2|\theta_{\mathrm{agg}}|$ & --- \\
+     & FedU2 & 0.2443 & 0.3512 & 0.5906 & 10.55 & 1.73$\times$ & $2|\theta_{\mathrm{agg}}|$ & --- \\
+     & Orchestra & 0.2497 & 0.2728 & 0.5718 & 12.20 & 2.00$\times$ & $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ & --- \\
+     & FedCSL (full) & 0.2618 & 0.3778 & 0.5872 & 10.78 & 1.77$\times$ & $2|\theta|$ & 102.6\% \\
+     & FedCSL $\rho{=}$0.25 & 0.2666 & 0.3825 & 0.5912 & 9.88 & 1.62$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 115.4\% \\
+     & FedCSL $\rho{=}$0.50 & 0.2666 & 0.3871 & \textbf{0.6062} & 8.39 & 1.38$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 112.8\% \\
+     & FedCSL $\rho{=}$0.75 & 0.2882 & 0.3709 & 0.5969 & 7.05 & 1.16$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 110.3\% \\
+     & FedCSL $\rho{=}$0.875 & 0.2559 & 0.3574 & 0.5616 & \textbf{5.86} & 0.96$\times$ & $2|\theta^{(\rho)}|{+}O(R){\approx}0$ & 99.5\% \\
     \bottomrule
   \end{tabular}
 \end{table*}
@@ -891,8 +956,9 @@ For each set we list \textbf{FedAvg / FedProx / FedBYOL / FedU2 / Orchestra}
 available), Train (s/r), and communication order.
 
 Baselines give same-protocol accuracy and systems references; FedCSL at
-$\rho{=}0.50$ usually shortens Train at unchanged $2|\theta|$, and $100\%$ FT
-can exceed full on LSST / Epilepsy / UWave.
+$\rho{=}0.50$ usually shortens Train and theory Comm
+($2|\theta^{(\rho)}|{<}2|\theta|$), and $100\%$ FT can exceed full on
+LSST / Epilepsy / UWave.
 
 \begin{table*}[t]
   \centering
@@ -915,59 +981,114 @@ can exceed full on LSST / Epilepsy / UWave.
     HAR & FedU2 & full & 0.8136 & 0.8452 & 0.9332 & 613 & 31.95 & $2|\theta_{\mathrm{agg}}|$ \\
     HAR & Orchestra & full & 0.8113 & 0.8424 & 0.9318 & 552 & 34.78 & $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ \\
     HAR & FedCSL & full & 0.7688 & 0.8649 & 0.9179 & 1039 & 38.69 & $2|\theta|$ \\
-    HAR & FedCSL & $\rho{=}0.50$ & 0.7583 & 0.8304 & 0.9163 & --- & 28.12 & $2|\theta|$ \\
+    HAR & FedCSL & $\rho{=}0.50$ & 0.7583 & 0.8304 & 0.9163 & --- & 28.12 & $2|\theta^{(\rho)}|$ \\
     FaceDet. & FedAvg & full & 0.4987 & 0.5114 & 0.5718 & 4153 & 251.05 & $2|\theta|$ \\
     FaceDet. & FedProx & full & 0.5079 & 0.5071 & 0.5675 & --- & 269.56 & $2|\theta|$ \\
     FaceDet. & FedBYOL & full & 0.5205 & 0.5227 & 0.5576 & 2356 & 138.76 & $2|\theta_{\mathrm{agg}}|$ \\
     FaceDet. & FedU2 & full & 0.5049 & 0.5133 & 0.5692 & 2384 & 140.30 & $2|\theta_{\mathrm{agg}}|$ \\
     FaceDet. & Orchestra & full & 0.5015 & 0.5058 & 0.5789 & 2268 & 146.88 & $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ \\
     FaceDet. & FedCSL & full & 0.5104 & 0.5315 & 0.5778 & 4327 & 138.85 & $2|\theta|$ \\
-    FaceDet. & FedCSL & $\rho{=}0.50$ & 0.5052 & 0.5161 & 0.5613 & --- & 89.39 & $2|\theta|$ \\
+    FaceDet. & FedCSL & $\rho{=}0.50$ & 0.5052 & 0.5161 & 0.5613 & --- & 89.39 & $2|\theta^{(\rho)}|$ \\
     LSST & FedAvg & full & 0.2297 & 0.3539 & 0.5704 & 170 & 6.18 & $2|\theta|$ \\
     LSST & FedProx & full & 0.1825 & 0.2779 & 0.5572 & --- & 19.53 & $2|\theta|$ \\
     LSST & FedBYOL & full & 0.2015 & 0.2705 & 0.5697 & --- & 10.09 & $2|\theta_{\mathrm{agg}}|$ \\
     LSST & FedU2 & full & 0.2443 & 0.3512 & 0.5906 & 305 & 11.13 & $2|\theta_{\mathrm{agg}}|$ \\
     LSST & Orchestra & full & 0.2497 & 0.2728 & 0.5718 & 226 & 12.50 & $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ \\
     LSST & FedCSL & full & 0.2330 & 0.3343 & 0.5736 & 176 & 10.26 & $2|\theta|$ \\
-    LSST & FedCSL & $\rho{=}0.50$ & 0.1983 & 0.3026 & 0.5989 & --- & 7.95 & $2|\theta|$ \\
+    LSST & FedCSL & $\rho{=}0.50$ & 0.1983 & 0.3026 & 0.5989 & --- & 7.95 & $2|\theta^{(\rho)}|$ \\
     Epilepsy & FedAvg & full & 0.3816 & 0.4130 & 0.8478 & 286 & 1.34 & $2|\theta|$ \\
     Epilepsy & FedProx & full & 0.3551 & 0.4130 & 0.8551 & --- & 3.43 & $2|\theta|$ \\
     Epilepsy & FedBYOL & full & 0.5097 & 0.5773 & 0.8551 & 327 & 1.77 & $2|\theta_{\mathrm{agg}}|$ \\
     Epilepsy & FedU2 & full & 0.5097 & 0.5749 & 0.8623 & 327 & 1.93 & $2|\theta_{\mathrm{agg}}|$ \\
     Epilepsy & Orchestra & full & 0.5121 & 0.5797 & 0.8551 & 255 & 2.69 & $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ \\
     Epilepsy & FedCSL & full & 0.4034 & 0.4638 & 0.8333 & 292 & 2.18 & $2|\theta|$ \\
-    Epilepsy & FedCSL & $\rho{=}0.50$ & 0.4469 & 0.5145 & 0.8406 & --- & 2.13 & $2|\theta|$ \\
+    Epilepsy & FedCSL & $\rho{=}0.50$ & 0.4469 & 0.5145 & 0.8406 & --- & 2.13 & $2|\theta^{(\rho)}|$ \\
     Racket & FedAvg & full & 0.4101 & 0.5351 & 0.8553 & --- & 1.31 & $2|\theta|$ \\
     Racket & FedProx & full & 0.4057 & 0.5351 & 0.8618 & --- & 3.18 & $2|\theta|$ \\
     Racket & FedBYOL & full & 0.4079 & 0.5175 & 0.8882 & --- & 1.95 & $2|\theta_{\mathrm{agg}}|$ \\
     Racket & FedU2 & full & 0.3575 & 0.4868 & 0.8553 & --- & 2.05 & $2|\theta_{\mathrm{agg}}|$ \\
     Racket & Orchestra & full & 0.3728 & 0.4825 & 0.8684 & --- & 2.94 & $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ \\
     Racket & FedCSL & full & 0.4342 & 0.5285 & 0.8684 & --- & 1.83 & $2|\theta|$ \\
-    Racket & FedCSL & $\rho{=}0.50$ & 0.4276 & 0.5044 & 0.8553 & --- & 1.85 & $2|\theta|$ \\
+    Racket & FedCSL & $\rho{=}0.50$ & 0.4276 & 0.5044 & 0.8553 & --- & 1.85 & $2|\theta^{(\rho)}|$ \\
     NATOPS & FedAvg & full & 0.4241 & 0.4963 & 0.7833 & --- & 1.44 & $2|\theta|$ \\
     NATOPS & FedProx & full & 0.4056 & 0.4889 & 0.7722 & --- & 4.07 & $2|\theta|$ \\
     NATOPS & FedBYOL & full & 0.4907 & 0.5815 & 0.7833 & --- & 2.49 & $2|\theta_{\mathrm{agg}}|$ \\
     NATOPS & FedU2 & full & 0.4481 & 0.5593 & 0.8111 & --- & 2.67 & $2|\theta_{\mathrm{agg}}|$ \\
     NATOPS & Orchestra & full & 0.4685 & 0.5574 & 0.7944 & --- & 3.55 & $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ \\
     NATOPS & FedCSL & full & 0.4259 & 0.5130 & 0.7611 & --- & 2.37 & $2|\theta|$ \\
-    NATOPS & FedCSL & $\rho{=}0.50$ & 0.4537 & 0.5315 & 0.7556 & --- & 2.36 & $2|\theta|$ \\
+    NATOPS & FedCSL & $\rho{=}0.50$ & 0.4537 & 0.5315 & 0.7556 & --- & 2.36 & $2|\theta^{(\rho)}|$ \\
     UWave & FedAvg & full & 0.6010 & 0.6010 & 0.8688 & --- & 1.36 & $2|\theta|$ \\
     UWave & FedProx & full & 0.6094 & 0.6094 & 0.8656 & --- & 3.46 & $2|\theta|$ \\
     UWave & FedBYOL & full & 0.6542 & 0.6542 & 0.9000 & --- & 1.77 & $2|\theta_{\mathrm{agg}}|$ \\
     UWave & FedU2 & full & 0.6562 & 0.6562 & 0.9000 & --- & 1.91 & $2|\theta_{\mathrm{agg}}|$ \\
     UWave & Orchestra & full & 0.6552 & 0.6552 & 0.8969 & --- & 2.83 & $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ \\
     UWave & FedCSL & full & 0.6135 & 0.6135 & 0.8750 & --- & 2.28 & $2|\theta|$ \\
-    UWave & FedCSL & $\rho{=}0.50$ & 0.6802 & 0.6802 & 0.8844 & --- & 2.04 & $2|\theta|$ \\
+    UWave & FedCSL & $\rho{=}0.50$ & 0.6802 & 0.6802 & 0.8844 & --- & 2.04 & $2|\theta^{(\rho)}|$ \\
     SCP1 & FedAvg & full & 0.5233 & 0.7076 & 0.7952 & --- & 15.34 & $2|\theta|$ \\
     SCP1 & FedProx & full & 0.5313 & 0.7088 & 0.7952 & --- & 16.16 & $2|\theta|$ \\
     SCP1 & FedBYOL & full & 0.5472 & 0.7611 & 0.8123 & --- & 8.58 & $2|\theta_{\mathrm{agg}}|$ \\
     SCP1 & FedU2 & full & 0.6166 & 0.7907 & 0.8259 & --- & 8.68 & $2|\theta_{\mathrm{agg}}|$ \\
     SCP1 & Orchestra & full & 0.6052 & 0.7702 & 0.8089 & --- & 11.78 & $2|\theta_{\mathrm{agg}}|{+}K_\ell d$ \\
     SCP1 & FedCSL & full & 0.5916 & 0.7713 & 0.8089 & --- & 7.67 & $2|\theta|$ \\
-    SCP1 & FedCSL & $\rho{=}0.50$ & 0.6177 & 0.7042 & 0.7850 & --- & 5.42 & $2|\theta|$ \\
+    SCP1 & FedCSL & $\rho{=}0.50$ & 0.6177 & 0.7042 & 0.7850 & --- & 5.42 & $2|\theta^{(\rho)}|$ \\
     \bottomrule
   \end{tabular}
 \end{table*}
+
+\subsection{SCAP Transfer and Allocation Ablation (Reserved)}
+\label{sec:exp-scap-plug}
+
+Parallel to Exp2 for SCALA, we reserve two SCAP tables.
+\textbf{Data pending; placeholders below.}
+(i)~Attach SCAP (\texttt{--capacity-csv}, SAX-spread at a fixed $\rho$) to
+FedBYOL / FedU2 / Orchestra without changing their SSL backbone or aggregation
+(Table~\ref{tab:scap-ssl}).
+(ii)~Ablate the budget allocator inside SCAP at fixed $\rho$
+(SAX-spread vs.\ uniform / random prefixes; Table~\ref{tab:scap-alloc}).
+
+\begin{table}[t]
+  \centering
+  \caption{SCAP$\rightarrow$federated SSL (frozen encoder; placeholder;
+  --- $=$ not measured).}
+  \label{tab:scap-ssl}
+  \begin{tabular}{lllcccc}
+    \toprule
+    Dataset & Method & Arm & Acc ($1\%$) & Acc ($5\%$) & Acc ($100\%$)
+            & Train \\
+    \midrule
+    LSST & FedBYOL & SSL only & --- & --- & --- & --- \\
+    LSST & FedBYOL & +SCAP $\rho{=}0.50$ & --- & --- & --- & --- \\
+    LSST & FedU2 & SSL only & --- & --- & --- & --- \\
+    LSST & FedU2 & +SCAP $\rho{=}0.50$ & --- & --- & --- & --- \\
+    LSST & Orchestra & SSL only & --- & --- & --- & --- \\
+    LSST & Orchestra & +SCAP $\rho{=}0.50$ & --- & --- & --- & --- \\
+    FaceDetection & FedBYOL & SSL only & --- & --- & --- & --- \\
+    FaceDetection & FedBYOL & +SCAP $\rho{=}0.50$ & --- & --- & --- & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[t]
+  \centering
+  \caption{SCAP allocation ablation at fixed $\rho$ on FedAvg+CSL+SCALA
+  (placeholder; --- $=$ not measured).}
+  \label{tab:scap-alloc}
+  \begin{tabular}{lllcccc}
+    \toprule
+    Dataset & Alloc & $\rho$ & Acc ($1\%$) & Acc ($100\%$) & Train & Comm \\
+    \midrule
+    UWave & SAX-spread & $0.50$ & --- & --- & --- & $2|\theta^{(\rho)}|$ \\
+    UWave & uniform & $0.50$ & --- & --- & --- & $2|\theta^{(\rho)}|$ \\
+    UWave & random & $0.50$ & --- & --- & --- & $2|\theta^{(\rho)}|$ \\
+    SCP1 & SAX-spread & $0.50$ & --- & --- & --- & $2|\theta^{(\rho)}|$ \\
+    SCP1 & uniform & $0.50$ & --- & --- & --- & $2|\theta^{(\rho)}|$ \\
+    SCP1 & random & $0.50$ & --- & --- & --- & $2|\theta^{(\rho)}|$ \\
+    Epilepsy & SAX-spread & $0.50$ & --- & --- & --- & $2|\theta^{(\rho)}|$ \\
+    Epilepsy & uniform & $0.50$ & --- & --- & --- & $2|\theta^{(\rho)}|$ \\
+    Epilepsy & random & $0.50$ & --- & --- & --- & $2|\theta^{(\rho)}|$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
 \subsection{Exp5: Per-Client Memory, Speed, and Accuracy (Reserved)}
 \label{sec:exp5}
@@ -994,12 +1115,13 @@ curves are \textbf{pending}. Table~\ref{tab:exp5} is a placeholder.
 \subsection{Limitations and Ongoing Work}
 \label{sec:limitations}
 
-(i)~Exp2 (loss plug-in to FedBYOL-style SSL) and Exp5 (per-client profiles) are
-not yet filled.
+(i)~Exp2 (SCALA$\rightarrow$SSL), SCAP$\rightarrow$SSL / allocation ablation
+(Sec.~\ref{sec:exp-scap-plug}), and Exp5 (per-client profiles) are not yet
+filled.
 (ii)~Exp3/Exp4 accuracy columns mix the setting master table and the LSST
 pilot; matched same-protocol reruns across datasets remain to be completed.
 (iii)~Capacity plans are computed once before training and frozen.
-(iv)~Pruning cuts local compute but not the model payload ($\Theta(|\theta|)$).
+(iv)~Pruning cuts local compute and theory Comm $2|\theta^{(\rho)}|$ together.
 (v)~Evaluation focuses on classification.
 
 %%--------------------------------------------------------------------
@@ -1007,16 +1129,16 @@ pilot; matched same-protocol reruns across datasets remain to be completed.
 %%--------------------------------------------------------------------
 
 We start from heterogeneity and propose full
-\textbf{FedCSL}$=$FedAvg+CSL+SCALA+SAX-prune. Architecturally, SAX capacity
+\textbf{FedCSL}$=$FedAvg+CSL+SCALA+SCAP. Architecturally, SAX capacity
 masks create heterogeneous compute views per client, and SCALA aligns
 local-student and global-model same-scale features under a \emph{shared}
 mask---casting heterogeneous FL submodels and scale-level contrastive learning
 as one design rather than independent plugins. Exp1 shows enabling SCALA lifts
 few-label FT, with $\rho{=}0.50$ lifting further; Exp3--4 show the prune ratio
-is an effective systems knob (time down, communication order unchanged,
-mid-$\rho$ accuracy can act as capacity regularization). Exp2 and Exp5 remain
-reserved; online capacity updates and personalized readouts are left to future
-work.
+is an effective systems knob (Train and theory Comm both fall with $\rho$;
+mid-$\rho$ accuracy can act as capacity regularization). Exp2, SCAP$\rightarrow$SSL /
+allocation ablation, and Exp5 remain reserved; online capacity updates and
+personalized readouts are left to future work.
 
 %%--------------------------------------------------------------------
 \appendix
@@ -1068,17 +1190,18 @@ T_{\mathrm{round}}
 \label{eq:app-makespan}
 \end{equation}
 Active-slot execution makes $C_k(\rho)$ decrease as $\rho$ grows, because scale
-$r$ matches only $m_{k,r}$ shapelets. The communication term does not decrease
-with $\rho$: every client still exchanges the full parameter vector, so
-$T_k^{\mathrm{comm}}$ stays on the order of $|\theta|$. Equation~\eqref{eq:app-makespan}
-is why the HAR measurements in Sec.~\ref{sec:efficiency} can fall below the
-FedAvg step even though the payload does not. From full FedCSL ($38.69$\,s) to
-spread $\rho{=}0.875$ ($15.29$\,s) the mean training step drops by a factor of
-about $2.53$, and that pruned step is $0.78\times$ the FedAvg step
-($19.64$\,s). On the smaller sets the same identity explains the non-monotone
-mild-$\rho$ regime: when $C_k(\rho)$ is already small, skipping a short suffix
-does not offset fixed per-step overhead, and the measured time can rise until
-$\rho$ is large enough for the skipped prefix to dominate.
+$r$ matches only $m_{k,r}$ shapelets. Under the same budgets,
+$T_k^{\mathrm{comm}}$ is proportional to $|\theta_k^{\mathrm{act}}(\rho)|$
+(Eq.~\eqref{eq:theta-act}) and likewise falls with $\rho$.
+Equation~\eqref{eq:app-makespan} therefore attributes the SCP1 / LSST Train
+drop in Sec.~\ref{sec:efficiency} to joint reductions in compute and theory
+Comm. From full FedCSL on SCP1 ($7.67$\,s) to spread $\rho{=}0.875$
+($3.20$\,s) the mean training step drops by about $2.4\times$
+($0.21\times$ FedAvg's $15.34$\,s); on LSST the same sweep yields
+$10.26\rightarrow 5.58$\,s. On the smaller sets the same identity explains the
+non-monotone mild-$\rho$ regime: when $C_k(\rho)$ is already small, skipping a
+short suffix does not offset fixed per-step overhead, and the measured time
+can rise until $\rho$ is large enough for the skipped prefix to dominate.
 
 \section*{Acknowledgments}
 

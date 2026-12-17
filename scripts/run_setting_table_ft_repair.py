@@ -23,7 +23,7 @@ OUT = ROOT / "result" / "setting_table_fill"
 STATUS = OUT / "status.jsonl"
 STRIP_DIR = OUT / "stripped"
 LOG_DIR = OUT / "logs"
-FT_RATIOS = "0.01,0.05"
+FT_RATIOS = "0.01,0.05,1.0"
 
 SSL_METHODS = {"fedbyol", "fedu2", "orchestra"}
 SVM_CLASS_RE = re.compile(

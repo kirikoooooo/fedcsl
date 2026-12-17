@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FedCSL Lab</title>
+<title>TimeCSL 2.0</title>
 <style>
   :root {
     --bg: #f6f7f9;
@@ -119,6 +119,17 @@
   .pipe .node b { display: block; font-size: 12px; margin-bottom: 4px; }
   .pipe .node span { font-size: 12px; color: var(--muted); }
   .client-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+  .scale-blocks { display: flex; gap: 2px; margin-top: 4px; }
+  .scale-blocks i { width: 9px; height: 12px; border-radius: 2px; background: #d0d7de; border: 1px solid #afb8c1; }
+  .scale-blocks i.on { background: #bf8700; border-color: #bf8700; }
+  .chip { display: inline-flex; align-items: center; padding: 4px 10px; margin: 0 6px 6px 0;
+    background: #fff; border: 1px solid var(--line); border-radius: 14px;
+    font-size: 12px; cursor: pointer; }
+  .chip:hover { border-color: var(--accent); }
+  .chip.sel { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .bar-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .bar-track { flex: 1; height: 10px; background: #eef1f4; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; width: 0; background: linear-gradient(90deg, #0969da, #bf8700); }
   .client-card {
     border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; cursor: pointer; background: #fff;
   }
@@ -138,6 +149,25 @@
   .prog { height: 8px; background: var(--panel2); border-radius: 4px; overflow: hidden; margin: 8px 0; }
   .prog i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .35s; }
   canvas { display: block; max-width: 100%; height: auto; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); }
+  .modal-backdrop {
+    display: none; position: fixed; inset: 0; z-index: 80;
+    background: rgba(27, 31, 36, .45); align-items: center; justify-content: center; padding: 24px;
+  }
+  .modal-backdrop.show { display: flex; }
+  .modal {
+    width: min(920px, 100%); max-height: min(90vh, 820px); overflow: auto;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    box-shadow: 0 12px 40px rgba(16,24,40,.18); padding: 16px 18px 18px;
+  }
+  .modal .modal-head {
+    display: flex; align-items: center; gap: 10px; margin-bottom: 10px;
+  }
+  .modal .modal-head h3 { margin: 0; flex: 1; font-size: 16px; }
+  .modal .modal-x {
+    border: 1px solid var(--line); background: #fff; border-radius: var(--radius);
+    width: 32px; height: 32px; cursor: pointer; font-size: 18px; line-height: 1; color: var(--muted);
+  }
+  .modal .modal-x:hover { border-color: var(--accent); color: var(--accent); }
   .drop {
     border: 1px dashed #afb8c1; border-radius: var(--radius); padding: 18px; text-align: center;
     background: var(--panel2); color: var(--muted); font-size: 13px;
@@ -233,13 +263,42 @@
   @media (prefers-reduced-motion: reduce) {
     .arch-svg .edge.flow, .arch-svg .edge.pull { animation: none; stroke-dasharray: none; }
   }
+  .coming-soon {
+    display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+    font-size: 11px; font-weight: 650; color: #9a6700; background: #fff8c5; border: 1px solid #d4a72c;
+  }
+  .mast-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 960px) { .mast-compare { grid-template-columns: 1fr; } }
+  .mast-lane {
+    display: grid; grid-template-columns: 88px 1fr 64px; gap: 8px; align-items: center;
+    margin-bottom: 8px;
+  }
+  .mast-track {
+    position: relative; height: 28px; background: #eef1f4; border: 1px solid var(--line);
+    border-radius: 4px; overflow: hidden;
+  }
+  .mast-fill {
+    position: absolute; top: 3px; bottom: 3px; border-radius: 3px;
+    background: linear-gradient(90deg, #54aeff, #0969da);
+    opacity: .95; transition: left .5s ease, width .5s ease, height .5s ease, top .5s ease;
+  }
+  .mast-fill.tall { top: 1px; bottom: 1px; background: linear-gradient(90deg, #ff8182, #cf222e); }
+  .mast-fill.flat { top: 8px; bottom: 8px; background: linear-gradient(90deg, #7ee787, #1a7f37); }
+  .mast-meter {
+    height: 10px; background: #eef1f4; border: 1px solid var(--line); border-radius: 999px; overflow: hidden;
+  }
+  .mast-meter > i { display: block; height: 100%; background: var(--accent); transition: width .6s ease; }
+  .mast-meter.warn > i { background: #cf222e; }
+  .mast-meter.ok > i { background: #1a7f37; }
+  .mast-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .mast-legend b { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
 </style>
 </head>
 <body>
 <div class="layout">
   <aside>
     <div class="brand">
-      <div class="name">FedCSL Lab</div>
+      <div class="name">TimeCSL 2.0</div>
       <div class="sub">Federated contrastive shapelets</div>
     </div>
     <nav id="nav">
@@ -251,8 +310,9 @@
           <button data-exp="setup" class="on"><span class="idx">a</span>Setup</button>
           <button data-exp="partition"><span class="idx">b</span>Partition</button>
           <button data-exp="sax"><span class="idx">c</span>SAX slots</button>
-          <button data-exp="pretrain"><span class="idx">d</span>Pretrain</button>
-          <button data-exp="finetune"><span class="idx">e</span>Fine-tune</button>
+          <button data-exp="mast"><span class="idx">d</span>MAST</button>
+          <button data-exp="pretrain"><span class="idx">e</span>Pretrain</button>
+          <button data-exp="finetune"><span class="idx">f</span>Fine-tune</button>
         </div>
       </div>
       <button data-page="infer"><span class="idx">04</span>Inference</button>
@@ -285,8 +345,8 @@
             <div class="node"><b>1 Heterogeneity</b><span>Dirichlet α sweep; SSL vs supervised</span></div>
             <div class="node"><b>2 SCALA</b><span>Scale-level contrastive alignment</span></div>
             <div class="node"><b>3 SAX-prune</b><span>Motif evidence → slot budgets</span></div>
-            <div class="node"><b>4 Train / FT</b><span>Pretrain + linear probe</span></div>
-            <div class="node"><b>5 Systems</b><span>Time / mem / comm order</span></div>
+            <div class="node"><b>4 MAST</b><span>Time↔memory schedule (soon)</span></div>
+            <div class="node"><b>5 Train / FT</b><span>Pretrain + linear probe</span></div>
           </div>
         </div>
         <div class="statrow">
@@ -296,9 +356,9 @@
           <div class="stat"><div class="n">shared mask</div><div class="t">Student ↔ global</div></div>
         </div>
         <div class="grid3">
-          <div class="card" style="cursor:pointer" onclick="goto('arch'); ArchAnim.play('pipeline');"><h3>Animated architecture</h3><p class="muted" style="margin:0;">Pipeline · SCALA contrast · SAX-prune budget.</p></div>
-          <div class="card" style="cursor:pointer" onclick="gotoExp('setup')"><h3>Run experiment</h3><p class="muted" style="margin:0;">Calibrate partition → optional SAX → pretrain → FT.</p></div>
-          <div class="card" style="cursor:pointer" onclick="gotoExp('sax')"><h3>Inspect SAX slots</h3><p class="muted" style="margin:0;">Per-client length/slot distribution under ρ.</p></div>
+          <div class="card" style="cursor:pointer" onclick="goto('arch'); ArchAnim.play('pipeline');"><h3>Animated architecture</h3><p class="muted" style="margin:0;">Pipeline · SCALA · SAX-prune · MAST.</p></div>
+          <div class="card" style="cursor:pointer" onclick="gotoExp('setup')"><h3>Run experiment</h3><p class="muted" style="margin:0;">Partition → SAX → MAST (soon) → pretrain → FT.</p></div>
+          <div class="card" style="cursor:pointer" onclick="gotoExp('mast')"><h3>MAST preview</h3><p class="muted" style="margin:0;">Conceptual time↔memory trade for round-level GPU packing.</p></div>
         </div>
       </section>
 
@@ -307,13 +367,14 @@
         <div class="card">
           <h3>Architecture walkthrough</h3>
           <p class="muted" style="margin:0 0 12px; max-width: 78ch;">
-            分步动画：整体联邦回路 → SCALA 同尺度对比（共享 mask）→ SAX 挖掘到槽预算剪枝。
-            参数仍全量 FedAvg；异构只体现在「哪些槽被激活」。
+            分步动画：联邦回路 → SCALA → SAX-prune → MAST（时间换显存的概念调度，尚未接入真机）。
+            参数仍全量 FedAvg；异构先体现在槽激活，再体现在轮内显存占用形态。
           </p>
           <div class="arch-tabs" id="arch-tabs">
             <button class="on" data-scene="pipeline">01 Pipeline</button>
             <button data-scene="scala">02 SCALA contrast</button>
             <button data-scene="sax">03 SAX-prune</button>
+            <button data-scene="mast">04 MAST</button>
           </div>
           <div class="toolbar" style="margin-bottom:10px;">
             <button class="btn primary" id="arch-play" onclick="ArchAnim.toggle()">Play</button>
@@ -358,11 +419,14 @@
                 </select>
               </label>
               <label>ρ (SAX) <input id="tr-rho" class="ctl" type="number" min="0" max="0.9" step="0.05" value="0.5" style="width:72px"></label>
-              <label>m (legacy top-m) <input id="tr-m" class="ctl" type="number" min="1" max="8" value="2" style="width:64px"></label>
+              <label title="Only used when Pretrain stack = Spilter">m (Spilter)
+                <input id="tr-m" class="ctl" type="number" min="1" max="8" value="2" style="width:64px">
+              </label>
             </div>
             <div class="muted" id="tr-calib-status">Select a built-in dataset, or Upload ZIP/CSV (private · partition/SAX demo).</div>
             <div class="exp-nav-row">
               <button class="btn primary" id="tr-calib-btn" onclick="doCalibrate()">Calibrate → Partition</button>
+              <button class="btn" id="tr-calib-stop" onclick="stopCalibrate()" style="display:none">Stop</button>
               <button class="btn" onclick="gotoExp('partition')">Next: Partition</button>
             </div>
           </div>
@@ -373,6 +437,16 @@
             <h3>Non-IID partition</h3>
             <div class="muted" id="tr-demo1-summary" style="margin-bottom:8px;">Run Calibrate from Setup first.</div>
             <div class="client-grid" id="tr-client-grid"></div>
+          </div>
+          <div class="card" id="tr-demo2" style="margin-top:12px;">
+            <h3 id="tr-demo2-title">Client sample</h3>
+            <div class="muted" style="margin-bottom:8px;">Click a client card above, then a sample chip to plot the local series.</div>
+            <div id="tr-chips"></div>
+            <div id="tr-chart-wrap" style="display:none; margin-top:10px;">
+              <canvas id="tr-chart" width="760" height="280"></canvas>
+              <div class="muted" id="tr-chart-meta" style="margin-top:4px;"></div>
+            </div>
+            <div class="muted" id="tr-explain" style="margin-top:6px;"></div>
             <div class="exp-nav-row">
               <button class="btn" onclick="gotoExp('setup')">Back: Setup</button>
               <button class="btn primary" onclick="gotoExp('sax'); syncSaxFromExp();">Next: SAX slots</button>
@@ -428,10 +502,94 @@
           </div>
 
           <div class="card">
-            <h3>Per-client scale distribution</h3>
+            <h3>All clients · scale mass overview</h3>
+            <p class="muted" style="margin:0 0 10px;">Each block = one client’s p(r) mass. Click a block for that client’s scale distribution / slots / heatmap.</p>
+            <div id="sax-client-grid" class="client-grid"></div>
+            <select id="sax-cid" class="ctl" style="display:none"></select>
+            <div class="exp-nav-row">
+              <button class="btn" onclick="gotoExp('partition')">Back: Partition</button>
+              <button class="btn primary" onclick="expDone.sax=true; gotoExp('mast')">Next: MAST</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="exp-panel" id="exp-mast">
+          <div class="card">
+            <h3>MAST · Memory-Aware Schedule <span class="coming-soon">Coming Soon</span></h3>
+            <p class="muted" style="margin:0 0 10px;">
+              尚未接入真机调度。目标：在同一联邦轮内协调客户端显存——让<strong>快客户端用时间换显存</strong>（拉长本地计算、压低峰值），
+              从而抬高整轮的显存<strong>利用率</strong>（packing），而不是一味抬峰值。
+            </p>
             <div class="toolbar">
-              <label>Client <select id="sax-cid" class="ctl" style="min-width:200px"></select></label>
+              <button class="btn primary" id="mast-play-btn" onclick="MastViz.play()">Play concept</button>
+              <button class="btn" onclick="MastViz.reset()">Reset</button>
+              <button class="btn" onclick="goto('arch'); ArchAnim.play('mast')">Open Architecture · MAST</button>
+              <span class="muted" id="mast-status">Conceptual only · not wired to training</span>
+            </div>
+          </div>
+
+          <div class="mast-compare">
+            <div class="card">
+              <h3>Without MAST · peak spikes</h3>
+              <p class="muted" style="margin:0 0 8px;">快客户端短时打满显存后空转；慢客户端长时间占槽 → 并发峰值高、利用率低。</p>
+              <div id="mast-naive-lanes"></div>
+              <div style="margin-top:10px; display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <div>
+                  <div class="muted" style="margin-bottom:4px;">Peak VRAM (conceptual)</div>
+                  <div class="mast-meter warn" id="mast-naive-peak"><i style="width:92%"></i></div>
+                  <div class="mono" style="margin-top:4px;" id="mast-naive-peak-lbl">92% peak</div>
+                </div>
+                <div>
+                  <div class="muted" style="margin-bottom:4px;">Round util (area / capacity)</div>
+                  <div class="mast-meter" id="mast-naive-util"><i style="width:48%"></i></div>
+                  <div class="mono" style="margin-top:4px;" id="mast-naive-util-lbl">48% util</div>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <h3>With MAST · time ↔ memory</h3>
+              <p class="muted" style="margin:0 0 8px;">快客户端被拉长、压矮；空出的峰值头寸让更多客户端并行 → 峰值下降、利用率上升。</p>
+              <div id="mast-mast-lanes"></div>
+              <div style="margin-top:10px; display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <div>
+                  <div class="muted" style="margin-bottom:4px;">Peak VRAM (conceptual)</div>
+                  <div class="mast-meter ok" id="mast-mast-peak"><i style="width:68%"></i></div>
+                  <div class="mono" style="margin-top:4px;" id="mast-mast-peak-lbl">68% peak</div>
+                </div>
+                <div>
+                  <div class="muted" style="margin-bottom:4px;">Round util (area / capacity)</div>
+                  <div class="mast-meter ok" id="mast-mast-util"><i style="width:81%"></i></div>
+                  <div class="mono" style="margin-top:4px;" id="mast-mast-util-lbl">81% util</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Idea sketch</h3>
+            <div class="mast-legend">
+              <span><b style="background:linear-gradient(90deg,#ff8182,#cf222e)"></b>高峰值 · 短占用（快客户端未协调）</span>
+              <span><b style="background:linear-gradient(90deg,#7ee787,#1a7f37)"></b>低峰值 · 拉长占用（时间换显存）</span>
+              <span><b style="background:linear-gradient(90deg,#54aeff,#0969da)"></b>慢客户端 · 本来就长驻</span>
+            </div>
+            <ul class="muted" style="margin:10px 0 0; padding-left:18px; line-height:1.55;">
+              <li>输入信号：每客户端速度估计、SAX 激活槽数、本地 batch / 尺度前缀成本。</li>
+              <li>调度动作：对快客户端降并行度（更小 micro-batch / 串行尺度），用 wall-clock 换峰值显存。</li>
+              <li>轮级目标：压低 server 等待窗内的 <em>concurrent peak</em>，抬高显存占用的时间积分（利用率）。</li>
+            </ul>
+            <div class="exp-nav-row">
+              <button class="btn" onclick="gotoExp('sax')">Back: SAX slots</button>
+              <button class="btn primary" onclick="expDone.mast=true; gotoExp('pretrain')">Next: Pretrain</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-backdrop" id="sax-client-modal" onclick="if(event.target===this)closeSaxClientModal()">
+          <div class="modal" role="dialog" aria-modal="true">
+            <div class="modal-head">
+              <h3 id="sax-modal-title">Client scale distribution</h3>
               <span class="muted" id="sax-cid-meta"></span>
+              <button type="button" class="modal-x" onclick="closeSaxClientModal()" title="Close">×</button>
             </div>
             <div class="grid2">
               <div>
@@ -443,15 +601,6 @@
                 <div class="muted" style="margin-bottom:6px;">p(r,m) heatmap · joint within client</div>
                 <canvas id="sax-heat" width="420" height="260"></canvas>
               </div>
-            </div>
-          </div>
-
-          <div class="card">
-            <h3>All clients · scale mass overview</h3>
-            <div id="sax-client-grid" class="client-grid"></div>
-            <div class="exp-nav-row">
-              <button class="btn" onclick="gotoExp('partition')">Back: Partition</button>
-              <button class="btn primary" onclick="expDone.sax=true; gotoExp('pretrain')">Next: Pretrain</button>
             </div>
           </div>
         </div>
@@ -483,7 +632,7 @@
               </div>
             </div>
             <div class="exp-nav-row">
-              <button class="btn" onclick="gotoExp('sax')">Back: SAX slots</button>
+              <button class="btn" onclick="gotoExp('mast')">Back: MAST</button>
               <button class="btn" onclick="gotoExp('finetune')">Next: Fine-tune</button>
             </div>
           </div>
@@ -549,23 +698,24 @@ const api = (path, opts={}) => fetch('/api' + path, opts).then(async r => {
 const PALETTE = ['#0969da','#bf3989','#1a7f37','#cf222e','#8250df','#9a6700','#0550ae','#a40e26'];
 
 const PAGES = {
-  overview: { title: 'Overview', desc: 'Paper pipeline: hetero → SCALA → SAX-prune → FT' },
-  arch:     { title: 'Architecture', desc: 'Animated FedCSL · SCALA · SAX-prune' },
-  exp:      { title: 'Experiment', desc: 'Setup → Partition → SAX → Pretrain → FT' },
+  overview: { title: 'Overview', desc: 'Paper pipeline: hetero → SCALA → SAX-prune → MAST → FT' },
+  arch:     { title: 'Architecture', desc: 'Animated FedCSL · SCALA · SAX-prune · MAST' },
+  exp:      { title: 'Experiment', desc: 'Setup → Partition → SAX → MAST → Pretrain → FT' },
   infer:    { title: 'Inference', desc: 'Frozen encoder probe' },
   gpu:      { title: 'System', desc: 'GPU utilization and processes' },
 };
-const EXP_STEPS = ['setup', 'partition', 'sax', 'pretrain', 'finetune'];
+const EXP_STEPS = ['setup', 'partition', 'sax', 'mast', 'pretrain', 'finetune'];
 const EXP_TITLES = {
   setup: 'Setup',
   partition: 'Partition',
   sax: 'SAX slots',
+  mast: 'MAST (Coming Soon)',
   pretrain: 'Pretrain',
   finetune: 'Fine-tune',
 };
 let curPage = 'overview';
 let curExp = 'setup';
-let expDone = { setup: false, partition: false, sax: false, pretrain: false, finetune: false };
+let expDone = { setup: false, partition: false, sax: false, mast: false, pretrain: false, finetune: false };
 
 function goto(name) {
   if (name === 'sax') { gotoExp('sax'); return; }
@@ -604,6 +754,7 @@ function showExpPanel(step) {
     if (el) el.textContent =
       `Locked from Setup: ${$('tr-dataset').value} · K=${$('tr-k').value} · α=${$('tr-alpha').value} · editable ρ=${Number($('sax-rho').value).toFixed(3)}`;
   }
+  if (step === 'mast') MastViz.mount();
 }
 
 function gotoExp(step) {
@@ -690,6 +841,27 @@ const ArchAnim = (() => {
         {
           cap: '<b>二维容量视图</b> — 裁剪后的计算图 R×M；前向/SCALA 只跑蓝色前缀。参数张量仍全宽，通信 Θ(|θ|)。',
           paint: (svg) => paintSax(svg, 4),
+        },
+      ],
+    },
+    mast: {
+      title: 'MAST',
+      steps: [
+        {
+          cap: '<b>异构客户端</b> — 同轮内快/慢并存。快客户端算得快、显存峰值往往也更高；慢客户端长时间占住显存槽。',
+          paint: (svg) => paintMast(svg, 0),
+        },
+        {
+          cap: '<b>无协调</b> — 快客户端短时打满 VRAM 后空转；并发峰值贴近上限，整轮时间积分利用率偏低。',
+          paint: (svg) => paintMast(svg, 1),
+        },
+        {
+          cap: '<b>时间 ↔ 显存</b> — MAST 对快客户端降并行度（更小 micro-batch / 串行尺度），拉长本地 wall-clock，压低峰值。',
+          paint: (svg) => paintMast(svg, 2),
+        },
+        {
+          cap: '<b>利用率上升</b> — 峰值头寸让出后，更多客户端可同时推进；concurrent peak ↓，round util ↑（概念示意，尚未接入）。',
+          paint: (svg) => paintMast(svg, 3),
         },
       ],
     },
@@ -1191,12 +1363,126 @@ const ArchAnim = (() => {
     }
   }
 
+  function paintMast(svg, s) {
+    const clients = [
+      { id: 'C0', kind: 'fast', label: 'fast', speed: 0.9 },
+      { id: 'C1', kind: 'fast', label: 'fast', speed: 0.85 },
+      { id: 'C2', kind: 'slow', label: 'slow', speed: 0.35 },
+      { id: 'C3', kind: 'slow', label: 'slow', speed: 0.4 },
+    ];
+    const trackX = 160, trackW = 520, rowH = 42, y0 = 56;
+
+    svg.appendChild(txt(24, 20, 'MAST (Coming Soon): coordinate client VRAM · trade time for memory', 'muted-t', 'start'));
+
+    // round timeline axis
+    svg.appendChild(line(trackX, 40, trackX + trackW, 40, 'edge'));
+    svg.appendChild(txt(trackX, 34, 't₀', 'mono-t', 'start'));
+    svg.appendChild(txt(trackX + trackW, 34, 'round wait', 'mono-t', 'end'));
+
+    clients.forEach((c, i) => {
+      const y = y0 + i * rowH;
+      const hi = (s === 0) || (s >= 1 && c.kind === 'fast');
+      svg.appendChild(el('rect', {
+        x: 24, y: y, width: 120, height: 32, rx: 4,
+        class: 'box' + (hi ? ' hi' : ''),
+      }));
+      svg.appendChild(txt(84, y + 14, c.id, 'mono-t'));
+      svg.appendChild(txt(84, y + 26, c.label, 'muted-t'));
+
+      svg.appendChild(el('rect', {
+        x: trackX, y: y + 4, width: trackW, height: 24, rx: 3,
+        fill: '#eef1f4', stroke: '#d0d7de', 'stroke-width': '1',
+      }));
+
+      // occupancy bar: height ~ mem, width ~ time
+      let left = 0.04, width, memH, fill, stroke;
+      if (s <= 1) {
+        // naive: fast = short+tall, slow = long+mid
+        if (c.kind === 'fast') {
+          left = 0.05; width = 0.28; memH = 20; fill = '#ff8182'; stroke = '#cf222e';
+        } else {
+          left = 0.05; width = 0.78; memH = 12; fill = '#54aeff'; stroke = '#0969da';
+        }
+      } else {
+        // MAST: fast stretched + flattened
+        if (c.kind === 'fast') {
+          left = 0.05; width = 0.62; memH = 10; fill = '#7ee787'; stroke = '#1a7f37';
+        } else {
+          left = 0.08; width = 0.78; memH = 12; fill = '#54aeff'; stroke = '#0969da';
+        }
+      }
+      if (s === 0) {
+        // intro: only show speed dots, faint occupancy
+        width = c.kind === 'fast' ? 0.35 : 0.7;
+        memH = 8;
+        fill = '#d0d7de'; stroke = '#8c959f';
+      }
+      const bx = trackX + left * trackW;
+      const bw = width * trackW;
+      const by = y + 4 + (24 - memH) / 2;
+      svg.appendChild(el('rect', {
+        x: bx, y: by, width: bw, height: memH, rx: 3,
+        fill, stroke, 'stroke-width': '1.2',
+        opacity: (s >= 2 && c.kind === 'fast') ? '0.95' : '0.9',
+      }));
+      if (s >= 1) {
+        svg.appendChild(txt(bx + bw + 8, y + 20, c.kind === 'fast'
+          ? (s >= 2 ? 'flat·long' : 'tall·short')
+          : 'resident', 'mono-t', 'start'));
+      }
+    });
+
+    // meters on the right
+    const mx = 720;
+    const peak = s <= 1 ? 0.92 : (s === 0 ? 0.55 : 0.68);
+    const util = s <= 1 ? (s === 0 ? 0.4 : 0.48) : 0.81;
+    svg.appendChild(el('rect', { x: mx, y: 56, width: 210, height: 120, rx: 6, class: 'box' + (s >= 3 ? ' hi' : '') }));
+    svg.appendChild(txt(mx + 105, 78, s >= 2 ? 'With MAST' : (s === 0 ? 'Round snapshot' : 'Without MAST'), 'mono-t'));
+    svg.appendChild(txt(mx + 16, 104, 'peak', 'muted-t', 'start'));
+    svg.appendChild(el('rect', { x: mx + 56, y: 94, width: 130, height: 12, rx: 6, fill: '#eef1f4', stroke: '#d0d7de' }));
+    svg.appendChild(el('rect', {
+      x: mx + 56, y: 94, width: 130 * peak, height: 12, rx: 6,
+      fill: peak > 0.8 ? '#cf222e' : '#1a7f37',
+    }));
+    svg.appendChild(txt(mx + 16, 132, 'util', 'muted-t', 'start'));
+    svg.appendChild(el('rect', { x: mx + 56, y: 122, width: 130, height: 12, rx: 6, fill: '#eef1f4', stroke: '#d0d7de' }));
+    svg.appendChild(el('rect', {
+      x: mx + 56, y: 122, width: 130 * util, height: 12, rx: 6,
+      fill: util > 0.7 ? '#1a7f37' : '#0969da',
+    }));
+    svg.appendChild(txt(mx + 105, 158, `peak ${(peak * 100) | 0}% · util ${(util * 100) | 0}%`, 'mono-t'));
+
+    // bottom callout
+    const notes = [
+      'Heterogeneous speeds in one federated round · VRAM bars = occupancy over time',
+      'Naive: fast clients spike then idle · concurrent peak high · packing poor',
+      'MAST: stretch fast clients · lower their VRAM height · free headroom',
+      'Result: lower peak + higher round utilization · Coming Soon (not wired)',
+    ];
+    svg.appendChild(el('rect', { x: 120, y: 292, width: 720, height: 22, rx: 4, class: 'mask-badge' }));
+    svg.appendChild(txt(480, 307, notes[s] || '', 'mono-t'));
+
+    if (s === 2) {
+      // arrow annotation time↔mem
+      svg.appendChild(el('path', {
+        d: 'M200,250 C260,230 320,230 380,250',
+        class: 'edge flow', fill: 'none',
+      }));
+      svg.appendChild(txt(290, 226, 'time ↑  ↔  mem ↓', 'mono-t'));
+    }
+    if (s === 3) {
+      svg.appendChild(el('rect', { x: 200, y: 236, width: 400, height: 40, rx: 4, class: 'box hi' }));
+      svg.appendChild(txt(400, 252, 'Coordinate VRAM across clients', 'mono-t'));
+      svg.appendChild(txt(400, 268, 'fast clients donate peak → pack more work per round', 'muted-t'));
+    }
+  }
+
   function render() {
     const sc = SCENES[scene];
     const st = sc.steps[step];
     const stage = $('arch-stage');
     stage.innerHTML = '';
-    const tall = (scene === 'sax' && step >= 3) || scene === 'pipeline';
+    const tall = (scene === 'sax' && step >= 3) || scene === 'pipeline' || scene === 'mast';
     const svg = el('svg', {
       viewBox: tall ? '0 0 960 340' : '0 0 960 320', class: 'arch-svg',
       xmlns: 'http://www.w3.org/2000/svg',
@@ -1227,7 +1513,7 @@ const ArchAnim = (() => {
         schedule();
       } else {
         // auto advance scene
-        const order = ['pipeline', 'scala', 'sax'];
+        const order = ['pipeline', 'scala', 'sax', 'mast'];
         const ix = order.indexOf(scene);
         if (ix < order.length - 1) {
           scene = order[ix + 1];
@@ -1274,6 +1560,97 @@ const ArchAnim = (() => {
     mount, play, toggle, reset, setSpeed,
     step: stepBy,
   };
+})();
+
+/* MAST conceptual viz (Coming Soon — not wired to training) */
+const MastViz = (() => {
+  const CLIENTS = [
+    { id: 'C0 fast', kind: 'fast' },
+    { id: 'C1 fast', kind: 'fast' },
+    { id: 'C2 slow', kind: 'slow' },
+    { id: 'C3 slow', kind: 'slow' },
+  ];
+  let mode = 'idle'; // idle | naive | mast
+  let timer = null;
+
+  function laneHtml(side) {
+    return CLIENTS.map((c, i) => {
+      const peak = c.kind === 'fast';
+      let left = 4, width = peak ? 28 : 76, cls = peak ? 'tall' : '';
+      if (side === 'mast' && peak) {
+        left = 4; width = 62; cls = 'flat';
+      } else if (side === 'naive' && peak) {
+        left = 4; width = 26; cls = 'tall';
+      } else if (side === 'idle') {
+        width = peak ? 18 : 40; cls = '';
+      }
+      const memLbl = peak
+        ? (side === 'mast' ? 'low·long' : side === 'naive' ? 'high·short' : '…')
+        : 'resident';
+      return `<div class="mast-lane" data-i="${i}">
+        <div class="mono">${c.id}</div>
+        <div class="mast-track"><div class="mast-fill ${cls}" style="left:${left}%;width:${width}%;"></div></div>
+        <div class="mono muted">${memLbl}</div>
+      </div>`;
+    }).join('');
+  }
+
+  function setMeters(naivePeak, naiveUtil, mastPeak, mastUtil) {
+    const np = $('mast-naive-peak'); const nu = $('mast-naive-util');
+    const mp = $('mast-mast-peak'); const mu = $('mast-mast-util');
+    if (!np) return;
+    np.querySelector('i').style.width = naivePeak + '%';
+    nu.querySelector('i').style.width = naiveUtil + '%';
+    mp.querySelector('i').style.width = mastPeak + '%';
+    mu.querySelector('i').style.width = mastUtil + '%';
+    $('mast-naive-peak-lbl').textContent = naivePeak + '% peak';
+    $('mast-naive-util-lbl').textContent = naiveUtil + '% util';
+    $('mast-mast-peak-lbl').textContent = mastPeak + '% peak';
+    $('mast-mast-util-lbl').textContent = mastUtil + '% util';
+  }
+
+  function render() {
+    const n = $('mast-naive-lanes');
+    const m = $('mast-mast-lanes');
+    if (!n || !m) return;
+    if (mode === 'idle') {
+      n.innerHTML = laneHtml('idle');
+      m.innerHTML = laneHtml('idle');
+      setMeters(55, 35, 55, 35);
+    } else if (mode === 'naive') {
+      n.innerHTML = laneHtml('naive');
+      m.innerHTML = laneHtml('idle');
+      setMeters(92, 48, 55, 35);
+    } else {
+      n.innerHTML = laneHtml('naive');
+      m.innerHTML = laneHtml('mast');
+      setMeters(92, 48, 68, 81);
+    }
+  }
+
+  function mount() {
+    if (mode === 'idle') render();
+    $('mast-status').textContent = 'Conceptual only · not wired to training';
+  }
+  function reset() {
+    if (timer) { clearTimeout(timer); timer = null; }
+    mode = 'idle';
+    render();
+    $('mast-status').textContent = 'Reset · conceptual demo idle';
+  }
+  function play() {
+    if (timer) { clearTimeout(timer); timer = null; }
+    mode = 'naive';
+    render();
+    $('mast-status').textContent = 'Step 1/2 · without MAST: peak spikes, util low';
+    timer = setTimeout(() => {
+      mode = 'mast';
+      render();
+      $('mast-status').textContent = 'Step 2/2 · with MAST: time↔memory · util ↑ (Coming Soon)';
+      timer = null;
+    }, 1400);
+  }
+  return { mount, play, reset };
 })();
 
 /* datasets */
@@ -1339,10 +1716,11 @@ async function doUpload() {
 /* experiment */
 let trPart = null, trRunId = null, trPollTimer = null, trCkpt = null;
 let trAcc = [], trLoss = [], trLastRound = undefined;
+let trCalibJobId = null, trCalibStop = false, trCalibPollTimer = null;
 
 function setStep(i) {
-  /* 0 setup, 1 partition, 2 sax, 3 pretrain, 4 finetune */
-  const map = ['setup', 'partition', 'sax', 'pretrain', 'finetune'];
+  /* 0 setup, 1 partition, 2 sax, 3 mast, 4 pretrain, 5 finetune */
+  const map = EXP_STEPS;
   for (let j = 0; j < i && j < map.length; j++) expDone[map[j]] = true;
   document.querySelectorAll('#nav-exp-sub button').forEach(b => {
     const s = b.dataset.exp;
@@ -1351,11 +1729,32 @@ function setStep(i) {
   if (i >= 0 && i < map.length && curPage === 'exp') gotoExp(map[i]);
 }
 
+function _calibUiBusy(busy) {
+  $('tr-calib-btn').disabled = !!busy;
+  $('tr-calib-stop').style.display = busy ? '' : 'none';
+}
+
+async function stopCalibrate() {
+  trCalibStop = true;
+  if (trCalibPollTimer) { clearInterval(trCalibPollTimer); trCalibPollTimer = null; }
+  const jid = trCalibJobId;
+  trCalibJobId = null;
+  if (jid) {
+    try { await api('/training/partition/' + jid + '/stop', { method: 'POST' }); } catch (_) {}
+  }
+  $('tr-calib-status').textContent = 'Stopped · Dirichlet calibration cancelled.';
+  _calibUiBusy(false);
+}
+
+function _sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
 async function doCalibrate() {
-  const btn = $('tr-calib-btn'); btn.disabled = true;
+  if (trCalibJobId) { $('tr-calib-status').textContent = 'Already calibrating…'; return; }
+  trCalibStop = false;
+  _calibUiBusy(true);
   $('tr-calib-status').textContent = 'Calibrating Dirichlet partition…';
   try {
-    trPart = await api('/training/partition', {
+    const started = await api('/training/partition/start', {
       method: 'POST', headers: {'content-type':'application/json'},
       body: JSON.stringify({
         dataset: $('tr-dataset').value,
@@ -1364,24 +1763,93 @@ async function doCalibrate() {
         m: parseInt($('tr-m').value) || 2,
       }),
     });
-    $('tr-calib-status').textContent =
-      `Done · K=${trPart.k} · N=${trPart.n_train} · C=${trPart.channels} · T=${trPart.seq_len} · classes=${trPart.n_classes}`;
-    expDone.setup = true;
-    renderPartition(); setStep(1);
+    trCalibJobId = started.job_id;
+    while (!trCalibStop) {
+      const st = await api('/training/partition/' + trCalibJobId);
+      if (st.status === 'done') {
+        trPart = st.result;
+        $('tr-calib-status').textContent =
+          `Done · K=${trPart.k} · N=${trPart.n_train} · C=${trPart.channels} · T=${trPart.seq_len} · classes=${trPart.n_classes}`;
+        expDone.setup = true;
+        renderPartition(); setStep(1);
+        return;
+      }
+      if (st.status === 'cancelled') break;
+      if (st.status === 'error') throw new Error(st.error || 'partition failed');
+      if (st.message) {
+        $('tr-calib-status').textContent = 'Calibrating Dirichlet partition… ' + st.message;
+      }
+      await _sleep(500);
+    }
+    if (trCalibStop || !trPart) {
+      $('tr-calib-status').textContent = 'Stopped · Dirichlet calibration cancelled.';
+    }
   } catch (e) {
-    $('tr-calib-status').textContent = 'Failed: ' + e.message;
-  } finally { btn.disabled = false; }
+    if (!trCalibStop) $('tr-calib-status').textContent = 'Failed: ' + e.message;
+  } finally {
+    trCalibJobId = null;
+    _calibUiBusy(false);
+  }
 }
+
+let trClient = null, trClientSample = null;
 
 function renderPartition() {
   $('tr-demo1-summary').textContent =
-    `Dirichlet α=${trPart.alpha}. Color bar = local label mix. Click a client is optional; use SAX page for slot budgets.`;
+    `Dirichlet α=${trPart.alpha}. Color bar = local label mix. Click a client to browse local samples.`;
   $('tr-client-grid').innerHTML = trPart.clients.map(c => {
     const total = c.label_dist.reduce((a, d) => a + d.count, 0) || 1;
-    const dist = c.label_dist.map(d =>
-      `<i style="width:${(d.count/total*100).toFixed(1)}%;background:${PALETTE[d.label % PALETTE.length]}"></i>`).join('');
-    return `<div class="client-card"><div class="cid">client ${c.cid}</div><div class="n">n=${c.n}</div><div class="mini-dist">${dist}</div></div>`;
+    const dist = c.label_dist.map(d => {
+      const lab = (typeof d.label === 'number') ? d.label : Math.abs(String(d.label).split('').reduce((h, ch) => ((h << 5) - h) + ch.charCodeAt(0), 0));
+      return `<i style="width:${(d.count/total*100).toFixed(1)}%;background:${PALETTE[lab % PALETTE.length]}"></i>`;
+    }).join('');
+    return `<div class="client-card${trClient === c.cid ? ' sel' : ''}" onclick="pickClient(${c.cid})">
+      <div class="cid">client ${c.cid}</div>
+      <div class="n">n=${c.n}</div>
+      <div class="mini-dist">${dist}</div>
+    </div>`;
   }).join('');
+}
+
+function pickClient(cid) {
+  if (!trPart) return;
+  trClient = cid;
+  trClientSample = null;
+  renderPartition();
+  const c = trPart.clients.find(x => x.cid === cid);
+  if (!c) return;
+  $('tr-demo2-title').textContent = `Client ${cid} samples (n=${c.n})`;
+  $('tr-chart-wrap').style.display = 'none';
+  $('tr-explain').textContent = 'Pick a sample chip to plot the local series.';
+  const nShow = Math.min(c.n, 40);
+  const chips = [];
+  for (let i = 0; i < nShow; i++) {
+    chips.push(`<span class="chip" onclick="pickClientSample(${i})">#${i}</span>`);
+  }
+  if (c.n > nShow) chips.push(`<span class="muted">… ${c.n} total</span>`);
+  $('tr-chips').innerHTML = chips.join('');
+}
+
+async function pickClientSample(idx) {
+  if (trClient === null || !trPart) return;
+  document.querySelectorAll('#tr-chips .chip').forEach((el, i) => el.classList.toggle('sel', i === idx));
+  $('tr-chart-wrap').style.display = '';
+  $('tr-chart-meta').textContent = 'Loading sample…';
+  $('tr-explain').textContent = '';
+  try {
+    trClientSample = await api(
+      `/training/client-sample?dataset=${encodeURIComponent(trPart.dataset)}` +
+      `&k=${trPart.k}&alpha=${trPart.alpha}&cid=${trClient}&idx=${idx}`
+    );
+    drawChart('tr-chart', trClientSample);
+    const chs = trClientSample.channels || [];
+    const T = chs.length ? chs[0].length : 0;
+    $('tr-chart-meta').textContent =
+      `client ${trClient} · sample #${idx} · C=${chs.length} × T=${T} · label=${trClientSample.label}`;
+  } catch (e) {
+    $('tr-chart-meta').textContent = '';
+    $('tr-explain').textContent = 'Load failed: ' + e.message;
+  }
 }
 
 function syncSaxFromExp() {
@@ -1423,7 +1891,7 @@ async function doPretrain() {
         rounds: parseInt($('tr-rounds').value) || 20,
       }),
     });
-    trRunId = run.id; setStep(3);
+    trRunId = run.id; setStep(4);
     $('tr-pretrain-status').textContent = `Running ${run.id}`;
     trPollTimer = setInterval(pollPretrain, 2000); pollPretrain();
   } catch (e) {
@@ -1467,7 +1935,7 @@ function finishPretrain() {
   if (trCkpt) {
     $('tr-ckpt-info').textContent = trCkpt;
     expDone.pretrain = true;
-    setStep(4);
+    setStep(5);
   }
 }
 
@@ -1579,11 +2047,22 @@ function renderSax() {
 
   const prev = $('sax-cid').value;
   $('sax-cid').innerHTML = saxData.clients.map(c =>
-    `<option value="${c.cid}">client ${c.cid} · n=${c.n} · slots=${c.total_slots}</option>`).join('');
+    `<option value="${c.cid}">client ${c.cid}</option>`).join('');
   if (prev !== '' && [...$('sax-cid').options].some(o => o.value === prev))
     $('sax-cid').value = prev;
-  $('sax-cid').onchange = () => renderSaxClient();
+  renderSaxClientGrid();
+}
+
+function openSaxClientModal(cid) {
+  if (!saxData) return;
+  $('sax-cid').value = String(cid);
+  renderSaxClientGrid();
   renderSaxClient();
+  $('sax-client-modal').classList.add('show');
+}
+
+function closeSaxClientModal() {
+  $('sax-client-modal').classList.remove('show');
   renderSaxClientGrid();
 }
 
@@ -1591,8 +2070,10 @@ function renderSaxClient() {
   if (!saxData) return;
   const cid = parseInt($('sax-cid').value) || 0;
   const c = saxData.clients.find(x => x.cid === cid) || saxData.clients[0];
+  if (!c) return;
+  $('sax-modal-title').textContent = `Client ${c.cid} · scale distribution`;
   $('sax-cid-meta').textContent =
-    `p(r) sum=${c.p_s.reduce((a,b)=>a+b,0).toFixed(3)} · active ${c.total_slots} slots`;
+    `n=${c.n} · p(r) sum=${c.p_s.reduce((a,b)=>a+b,0).toFixed(3)} · active ${c.total_slots} slots`;
   drawBars('sax-client-p', saxData.scale_lengths.map(String), c.p_s, 'p');
   const mx = Math.max(...c.slots, 1);
   $('sax-slot-bars').innerHTML = '<div class="muted" style="margin-bottom:6px;">slots m_{k,r} after prune</div>' +
@@ -1612,19 +2093,27 @@ function renderSaxClient() {
 function renderSaxClientGrid() {
   if (!saxData) return;
   const lens = saxData.scale_lengths;
+  const cur = String($('sax-cid').value);
+  const modalOpen = $('sax-client-modal').classList.contains('show');
   $('sax-client-grid').innerHTML = saxData.clients.map(c => {
     const bars = c.p_s.map((p, i) => {
       const h = Math.max(2, Math.round(p * 48));
       return `<i title="ℓ=${lens[i]} p=${p.toFixed(3)}" style="width:8px;height:${h}px;background:${PALETTE[i%PALETTE.length]};display:inline-block;margin:0 1px;vertical-align:bottom;border-radius:1px;"></i>`;
     }).join('');
-    const sel = String(c.cid) === String($('sax-cid').value);
-    return `<div class="client-card${sel ? ' sel' : ''}" onclick="$('sax-cid').value='${c.cid}'; renderSaxClient(); renderSaxClientGrid();">
+    const sel = modalOpen && String(c.cid) === cur;
+    return `<div class="client-card${sel ? ' sel' : ''}" onclick="openSaxClientModal(${c.cid})">
       <div class="cid">client ${c.cid}</div>
       <div class="n">n=${c.n} · slots=${c.total_slots}</div>
       <div style="height:52px;display:flex;align-items:flex-end;">${bars}</div>
     </div>`;
   }).join('');
 }
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('sax-client-modal') && $('sax-client-modal').classList.contains('show')) {
+    closeSaxClientModal();
+  }
+});
 
 updateSaxRhoLabel();
 

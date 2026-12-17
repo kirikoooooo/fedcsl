@@ -1,13 +1,11 @@
 # -*- coding: utf-8 -*-
-"""训练页后端：真实数据分区 + 每客户端周期评分（与 FedCSL_All Round 0 同口径）。
+"""训练页后端：真实 Dirichlet 分区（与 FedCSL_All 数据加载同口径）。
 
-compute_partition() 复刻训练代码的 Round 0 流程：
-  LoadDataset_*(numClient, α) 真实 Dirichlet 分区 → 每客户端取前 32 条样本
-  → period_score(STFT+ACF) → top-m 尺度选择。
-结果按 (dataset, K, α) 缓存到 dashboard/.training_cache/。
+compute_partition()：LoadDataset_*(K, α) → 每客户端样本数 / 标签分布。
+容量尺度由 SAX Discover（步骤 c）决定，这里不再算 period_score / top-m。
+结果按 (dataset, K, α) 缓存在进程内存。
 """
 import hashlib
-import json
 import sys
 import threading
 from pathlib import Path
@@ -19,14 +17,20 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import torch  # noqa: E402
-from utils import period_score  # noqa: E402
-
 CACHE_DIR = Path(__file__).resolve().parent / ".training_cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 _LOCK = threading.Lock()
 _PART_CACHE: Dict[str, Dict[str, Any]] = {}  # key -> partition（内存缓存，含原始样本）
+
+
+class PartitionCancelled(Exception):
+    """Raised when a dashboard partition job is stopped mid-flight."""
+
+
+def _check_cancel(cancel_event: Any) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise PartitionCancelled("partition cancelled")
 
 _DATASET_DISPLAY = {
     "HAR": "HAR",
@@ -71,23 +75,26 @@ def _load_partition(dataset: str, k: int, alpha: float):
     return LoadDataset_UEA(dataset, k, dirchlet_alpha=alpha, scoreX=shapelet_weight_X, scoreY=None)
 
 
-def _scores_for_client(X) -> np.ndarray:
-    """与 _client_scale_scores_batch 一致：取前 32 条样本做 period_score（无监督、与模型无关）。"""
-    arr = np.asarray(X[:32], dtype=np.float32)
-    if arr.ndim != 3 or arr.shape[0] == 0:
-        return np.zeros(8, dtype=np.float32)
-    x = torch.from_numpy(arr)
-    pscore = np.asarray(period_score(x, alpha=0.4), dtype=np.float64).ravel()
-    pscore = np.nan_to_num(pscore, nan=0.0)
-    if pscore.shape[0] != 8:
-        pscore = np.resize(pscore, 8)
-    return pscore
+def _label_to_json(lab: Any) -> Any:
+    try:
+        return int(lab)
+    except (TypeError, ValueError):
+        return str(lab)
 
 
-def compute_partition(dataset: str, k: int, alpha: float, m: int) -> Dict[str, Any]:
-    """真实分区 + 每客户端尺度评分/选择。返回结构：
+def compute_partition(
+    dataset: str,
+    k: int,
+    alpha: float,
+    m: int = 2,
+    cancel_event: Any = None,
+) -> Dict[str, Any]:
+    """真实 Dirichlet 分区。返回结构：
     {key, dataset, k, alpha, m, n_train, n_classes, seq_len, channels,
-     clients: [{cid, n, label_dist: [{label, count}], scores[8], selected[m]}]}
+     clients: [{cid, n, label_dist: [{label, count}]}]}
+
+    ``m`` 仅保留 API 兼容（Spilter top-m 在 Pretrain 里用）；分区本身不再算 period score。
+    ``cancel_event`` 若被 set，则抛 ``PartitionCancelled``。
     """
     if not _is_allowed(dataset):
         raise KeyError(f"unsupported dataset: {dataset}")
@@ -100,7 +107,9 @@ def compute_partition(dataset: str, k: int, alpha: float, m: int) -> Dict[str, A
         if key in _PART_CACHE:
             return _PART_CACHE[key]["summary"]
 
+        _check_cancel(cancel_event)
         X_all, y_all, X_test, y_test, X_fed, y_fed = _load_partition(dataset, k, alpha)
+        _check_cancel(cancel_event)
         n_train = len(y_all) if hasattr(y_all, "__len__") else len(X_all)
         # 注意：UEA 分支 y_all 是字符串标签（如 LSST '15'..'95'），类别数必须用集合大小，
         # 与 FedCSL_All 的 num_classes = len(set(y_all)) 同口径
@@ -112,19 +121,20 @@ def compute_partition(dataset: str, k: int, alpha: float, m: int) -> Dict[str, A
 
         clients: List[Dict[str, Any]] = []
         for cid in range(len(X_fed)):
+            _check_cancel(cancel_event)
             Xc = np.asarray(X_fed[cid], dtype=np.float32)
             yc = np.asarray(y_fed[cid]).ravel()
             labels, counts = np.unique(yc, return_counts=True)
-            scores = _scores_for_client(Xc)
-            order = np.argsort(-scores)[:m].tolist()
             clients.append({
                 "cid": int(cid),
                 "n": int(Xc.shape[0]),
-                "label_dist": [{"label": int(l), "count": int(c)} for l, c in zip(labels, counts)],
-                "scores": [round(float(s), 4) for s in scores],
-                "selected": sorted(int(o) for o in order),
+                "label_dist": [
+                    {"label": _label_to_json(l), "count": int(c)}
+                    for l, c in zip(labels, counts)
+                ],
             })
 
+        _check_cancel(cancel_event)
         summary = {
             "key": key, "dataset": dataset, "k": k, "alpha": alpha, "m": m,
             "n_train": int(n_train), "n_classes": int(n_classes),
@@ -139,8 +149,8 @@ def compute_partition(dataset: str, k: int, alpha: float, m: int) -> Dict[str, A
 
 
 def client_sample(dataset: str, k: int, alpha: float, cid: int, idx: int) -> Dict[str, Any]:
-    """客户端 cid 的第 idx 条本地样本 + 周期分析（复用 inference.period_analysis）。"""
-    summary = compute_partition(dataset, k, alpha, m=2)  # m 不参与样本读取，仅触发缓存
+    """客户端 cid 的第 idx 条本地样本（仅序列 + 标签，不做 period score）。"""
+    summary = compute_partition(dataset, k, alpha, m=2)
     key = summary["key"]
     entry = _PART_CACHE.get(key)
     if entry is None:
@@ -152,32 +162,9 @@ def client_sample(dataset: str, k: int, alpha: float, cid: int, idx: int) -> Dic
     yc = np.asarray(y_fed[cid]).ravel()
     if not 0 <= idx < Xc.shape[0]:
         raise IndexError(f"local sample {idx} out of range [0, {Xc.shape[0]})")
-    try:
-        from dashboard import inference
-    except ImportError:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import inference
-    analysis = inference.period_analysis(Xc[idx], g_costs=_scale_memory_costs(dataset))
     return {
         "dataset": dataset, "client": int(cid), "local_index": int(idx),
         "client_n": int(Xc.shape[0]),
         "channels": Xc[idx].tolist(),
-        "label": int(yc[idx]),
-        **analysis,
+        "label": _label_to_json(yc[idx]),
     }
-
-
-def _scale_memory_costs(dataset: str):
-    """每尺度边际显存 g_r（MB）。优先实测标定 data/scale_memory/<tag>_scale_memory.json；
-    缺失时按 shapelet 长度线性代理（此时调用方应提示为近似值）。"""
-    tag = dataset.replace("-", "_")
-    p = PROJECT_ROOT / "data" / "scale_memory" / f"{tag}_scale_memory.json"
-    if p.is_file():
-        try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-            costs = d.get("scale_costs")
-            if isinstance(costs, list) and len(costs) == 8:
-                return [float(c) for c in costs]
-        except Exception:
-            pass
-    return None

@@ -21,11 +21,12 @@ COMM = {
     "FedU2": ("2|θ_agg|", "0"),
     "Orchestra": ("2|θ_agg|", "K_ℓ·d ↑"),
     "FedCSL (full)": ("2|θ|", "0"),
-    "FedCSL spread ρ=0.00": ("2|θ|", "O(R) once ≈0"),
-    "FedCSL spread ρ=0.25": ("2|θ|", "O(R) once ≈0"),
-    "FedCSL spread ρ=0.50": ("2|θ|", "O(R) once ≈0"),
-    "FedCSL spread ρ=0.75": ("2|θ|", "O(R) once ≈0"),
-    "FedCSL spread ρ=0.875": ("2|θ|", "O(R) once ≈0"),
+    # Theory: active-slot payload shrinks with ρ (up/down both use |θ^(ρ)|).
+    "FedCSL spread ρ=0.00": ("2|θ^(ρ)|", "O(R) once ≈0"),
+    "FedCSL spread ρ=0.25": ("2|θ^(ρ)|", "O(R) once ≈0"),
+    "FedCSL spread ρ=0.50": ("2|θ^(ρ)|", "O(R) once ≈0"),
+    "FedCSL spread ρ=0.75": ("2|θ^(ρ)|", "O(R) once ≈0"),
+    "FedCSL spread ρ=0.875": ("2|θ^(ρ)|", "O(R) once ≈0"),
 }
 
 ORDER = [

@@ -8,7 +8,7 @@ Methods: fedsimclr, fedmoco, fedsimsiam, fedu, fedema, fedx, specloss, fedca, ld
 | Method | FT 1% | FT 5% | Acc100% (LP) | SVM |
 |---|---:|---:|---:|---:|
 | fedsimclr | 0.6562 | 0.6562 | 0.8531 | — |
-| fedmoco | — | — | — | — |
+| fedmoco | 0.6688 | 0.6688 | 0.8542 | — |
 | fedsimsiam | — | — | — | — |
 | fedu | — | — | — | — |
 | fedema | — | — | — | — |

@@ -1,0 +1,164 @@
+% FedCSL-Spilter paper (English version)
+% Compile with: tectonic paper_fedcsl_spilter_en.tex
+\documentclass{article}
+
+\usepackage[nonatbib,preprint]{neurips_2023}
+\usepackage[numbers,sort&compress]{natbib}
+
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{bm}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{enumitem}
+\usepackage{float}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=black,
+    urlcolor=blue,
+    pdftitle={FedCSL-Spilter: Federated Shapelet Representation Learning with Adaptive Scale Stitching for Non-IID Multivariate Time Series},
+}
+
+\newtheorem{definition}{Definition}
+\newtheorem{proposition}{Proposition}
+\newtheorem{theorem}{Theorem}
+\newtheorem{remark}{Remark}
+
+\title{FedCSL-Spilter: Federated Shapelet Representation Learning with Adaptive Scale Stitching for Non-IID Multivariate Time Series}
+
+\author{%
+  Author Name \\
+  Affiliation \\
+  \texttt{email@example.com}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Multivariate time series (MTS) are ubiquitous in human activity recognition, industrial monitoring, medical diagnosis, and device maintenance. Such data are naturally distributed across terminals, institutions, and edge nodes, and are often label-scarce, statistically heterogeneous, and privacy-sensitive. Centralized time-series representation learning performs well when data can be pooled, but under federated learning (FL) settings it suffers from severe client drift, cross-client representation inconsistency, and limited training efficiency. Existing federated time-series methods focus mainly on supervised classification, parameter averaging, or system scheduling, while offering limited support for interpretable multi-scale shapelet submodel construction, aggregation, and efficiency analysis.
+
+We propose \textbf{FedCSL-Spilter}, a federated shapelet learning framework for non-IID multivariate time series. Built upon the multi-scale shapelet representation paradigm of TimeCSL/CSL, our method introduces three key mechanisms. \emph{First}, at the representation level, we augment local instance-level contrastive learning with local--global joint contrastive learning (joint CL) and joint knowledge distillation (joint KD), so that client models retain local adaptability while staying aligned with a shared global semantic space. \emph{Second}, at the scale-composition level, we design \textbf{Spilter}, an adaptive scale-stitching mechanism: each client ranks $R$ candidate shapelet scales by STFT/ACF period-aware scores computed on local data, \textbf{selects the top-$m$ scales}, stitches their shapelet features along the representation dimension into a local submodel for end-to-end training, uploads only the parameters of trained scales, and lets the server aggregate updates in a scale-wise manner. \emph{Third}, at the multi-scale modeling level, we combine STFT and autocorrelation function (ACF) statistics to construct period-aware scale weights used both for loss reweighting and for local top-$m$ scale selection.
+
+We further analyze the proposed method from optimization and systems perspectives. Multi-scale shapelet parameters and computation grow substantially with scale length; activating all scales indiscriminately or choosing scales at random wastes training budget. Adaptive scale submodel stitching based on local data characteristics preserves representation quality while reducing communication and computation. Experiments on five MTS classification benchmarks---HAR, FaceDetection, LSST, Epilepsy, and SleepEDF---cover overall performance, ablations, non-IID strength, convergence, and interpretability. Results show that FedCSL-Spilter outperforms federated representation-learning baselines and heterogeneous-model baselines in downstream classification accuracy, representation stability, and system efficiency.
+\end{abstract}
+
+\noindent\textbf{Keywords:} federated learning; multivariate time series; shapelet; multi-scale stitching; adaptive scale selection; contrastive learning; knowledge distillation
+
+\section{Introduction}
+
+Time series analysis is a core topic in artificial intelligence and data mining, with broad applications in smart manufacturing, EEG diagnosis, human activity recognition, financial forecasting, and industrial alerting. Unlike static tabular data or single images, time series encode temporal dependencies, periodic structures, and cross-scale patterns in addition to multivariate observations. Learning discriminative, transferable, and interpretable temporal representations therefore remains a central challenge.
+
+Unsupervised and self-supervised time-series representation learning has advanced rapidly. Compared with label-intensive supervised methods, these approaches extract stable semantic structure from raw series under scarce or absent labels. Contrastive learning methods, in particular, construct positive--negative relationships across augmented views to capture intrinsic consistency in feature space, improving downstream classification, clustering, and anomaly detection~\cite{ts2vec,tstcc,tfc}. Subsequent work extends self-supervision via masked modeling~\cite{simmtm}, time--frequency consistency~\cite{tfc}, and soft contrastive relations~\cite{softclt}, with continued gains in general-purpose temporal representations~\cite{timesurl}. TimeCSL/CSL further shows that shapelets---interpretable subsequence patterns---can be combined with contrastive learning to form a general unsupervised shapelet representation framework~\cite{timescsl}, offering a promising direction for interpretable representation learning~\cite{interpgn,unishape}.
+
+In practice, however, large volumes of time-series data cannot be centralized. Medical, physiological, sensing, and edge data reside on different clients and are privacy-sensitive; uploading raw data raises compliance and leakage risks. Federated learning provides a natural remedy by keeping raw data local and exchanging only parameters or representations~\cite{fedavg}. To mitigate client drift under non-IID FL, prior work adds proximal constraints (e.g., FedProx~\cite{fedprox}) or model-level contrastive regularization (e.g., MOON~\cite{moon}). Nevertheless, federated representation learning for multivariate time series---especially interpretable shapelet learning---remains relatively underexplored~\cite{fedst,fedtsc}.
+
+Directly porting centralized TimeCSL/CSL to FL is non-trivial. Client data are often strongly non-IID across users, devices, and environments, differing in statistics, label distributions, and temporal patterns; naive local training plus parameter averaging leads to overfitting local modes and representation drift. Time series exhibit rich multi-scale structure: dominant patterns may appear at different temporal scales across datasets and even samples; treating all scales equally in FL reduces the specificity of shapelet learning. Finally, ``model heterogeneity'' in FL manifests as \emph{scale heterogeneity}: some scales carry more parameters and heavier sliding-window matching, while others are lighter. Random or uniform scale usage wastes budget on inefficient scales.
+
+Prior heterogeneous FL methods adapt system resources via width/depth submodels (HeteroFL~\cite{heterofl}, FjORD~\cite{fjord}, DepthFL~\cite{depthfl}, ScaleFL~\cite{scalefl}), weak-device participation (InclusiveFL~\cite{inclusivefl}, AdaptiveFL~\cite{adaptivefl}), and flexible pruning with self-KD (FlexFL~\cite{flexfl}). These works show that submodel structure is a first-order factor in FL efficiency, yet they target generic CNN/Transformer backbones and do not explicitly model heterogeneous \emph{scale cost} and \emph{periodic utility} in multi-scale shapelet encoders.
+
+We propose \textbf{FedCSL-Spilter}, a federated shapelet learning framework with \textbf{Spilter} adaptive scale stitching for non-IID multivariate time series. Using TimeCSL/CSL multi-scale shapelet contrastive learning as the backbone, we jointly address (i) learning interpretable representations and (ii) adaptively stitching scale submodels according to local data characteristics. We retain local instance contrastive learning and add local--global joint CL/KD for global semantic alignment. Spilter performs \textbf{locally distribution-aware top-$m$} scale selection: before training, each client ranks $R$ candidate scales by STFT/ACF period scores on local data, stitches the top-$m$ shapelet features into a local submodel, trains only selected scales, uploads scale-sharded updates, and lets the server aggregate globally in a scale-wise manner. Period-aware weighting from STFT and ACF dynamically modulates multi-scale losses and drives local top-$m$ selection.
+
+This paper addresses four questions: (1) how to extend interpretable shapelet representation learning to non-IID FL; (2) how clients autonomously stitch scale submodels from local characteristics rather than receiving a uniform full-scale model; (3) how local--global multi-scale alignment improves global representation consistency; and (4) how period-aware weighting, adaptive scale stitching, and sharded aggregation can be justified theoretically and empirically.
+
+Our main contributions are:
+\begin{enumerate}[leftmargin=2.5em]
+    \item A unified framework coupling federated shapelet representation learning with Spilter adaptive scale stitching, preserving TimeCSL/CSL interpretability under collaborative FL.
+    \item Local--global joint CL/KD and multi-scale CL/KD that soft-align features to suppress client drift under non-IID data and improve cross-scale consistency.
+    \item STFT/ACF period-aware multi-scale weighting that adapts shapelet learning to dominant periodic structure and guides client-side scale selection and submodel stitching.
+    \item A \textbf{purely local distribution-aware top-$m$} Spilter mechanism compared against random top-$m$, fixed scales, and full-scale FedCSL.
+    \item Optimization and systems-oriented analysis plus experiments on HAR, FaceDetection, LSST, Epilepsy, and SleepEDF covering overall performance, ablations, convergence, and interpretability.
+\end{enumerate}
+
+\section{Related Work}
+
+\subsection{Unsupervised Time-Series Representation Learning}
+
+Unsupervised time-series representation learning seeks general temporal embeddings without labels. Early reconstruction, forecasting, and autoencoder approaches emphasize local reconstruction error but may not yield discriminative downstream features~\cite{simmtm}. Contrastive learning maximizes agreement across augmented views while separating negatives, yielding stable and discriminative representations. TS2Vec performs hierarchical contextual contrast~\cite{ts2vec}; TS-TCC combines temporal and contextual contrast~\cite{tstcc}; TF-C enforces time--frequency consistency~\cite{tfc}; SoftCLT mitigates over-repulsion of neighbors~\cite{softclt}; TimesURL revisits positive--negative construction and SSCL losses~\cite{timesurl}; SimMTM extends self-supervision via masked modeling and manifold neighbor reconstruction~\cite{simmtm}.
+
+Many methods use CNN/Transformer backbones~\cite{fcnbaseline,timesnet}, which are not inherently designed for variable-length, multi-scale, and strongly periodic series and offer limited interpretability. A complementary line builds classifiers around interpretable subsequence patterns such as shapelets~\cite{interpgn,unishape}. TimeCSL/CSL couples shapelets with contrastive learning across scales and similarity measures~\cite{timescsl}, enabling visualization and task transfer beyond black-box embeddings~\cite{interpgn}.
+
+\subsection{Federated Time-Series Learning and Knowledge Distillation}
+
+Federated time-series learning must train collaboratively without sharing raw data~\cite{fedavg}. Most prior work targets supervised classification via parameter averaging, personalization, distillation, or transfer~\cite{fedkdsurvey}. FedST proposes secure federated shapelet transformation~\cite{fedst}; FedTSC embeds interpretable TSC models in FL~\cite{fedtsc}; EFDLS applies federated distillation to multi-task time-series classification with feature-level teacher--student alignment~\cite{efdls}. These results suggest that parameter averaging alone is insufficient under strong temporal heterogeneity; feature-level distillation and semantic alignment matter~\cite{moon,fedx}.
+
+Cross-domain federated unsupervised representation learning is also active. FedCA aligns cross-client representations for federated unsupervised representation learning (FURL)~\cite{fedca}; FedMoCo adapts MoCo to decentralized medical imaging~\cite{fedmoco}; FedX uses bidirectional KD and local--global contrast~\cite{fedx}; FedU2 addresses representation collapse and inconsistency in federated unsupervised learning (FUSL) via unified aggregation~\cite{fedu2}. Supervised FL methods include MOON~\cite{moon}, FedProc/FedPCL prototype contrast~\cite{fedproc,fedpcl}, and CDL for autonomous driving heterogeneity~\cite{fedcdl}. FLESD performs similarity distillation on the server~\cite{flesd}; FLPD and FedRCIL offer communication-efficient distillation variants~\cite{flpd,fedrcil}. FedCOG, MrTF, FedIOCD, and FedNoRo further broaden federated distillation~\cite{fedcog,mrtf,fediocd,fednoro}.
+
+Most of these methods target supervised classification or visual unsupervised learning rather than unsupervised shapelet representation. We focus on general temporal representations in FL: learn an interpretable embedding space first, then solve downstream tasks---inheriting TimeCSL~\cite{timescsl} and suiting label-scarce settings~\cite{fedsmall}.
+
+\subsection{Heterogeneous Federated Models and Scale-Level Adaptive Composition}
+
+Real FL systems cannot assume uniform client capacity due to bandwidth, device heterogeneity, and scale. Oort and FedCS show that statistical utility, device speed, bandwidth, and latency jointly determine time-to-accuracy~\cite{oort,fedcsadaptive}. We adopt this systems view and study how clients compose scale submodels suited to local data under a fixed participant set.
+
+Heterogeneous FL derives submodels from one global model: HeteroFL width-splits~\cite{heterofl}; DepthFL depth-splits~\cite{depthfl}; FjORD ordered dropout for nested submodels~\cite{fjord}; ScaleFL adapts width and depth~\cite{scalefl}; InclusiveFL/AdaptiveFL co-train large and small models with distillation~\cite{inclusivefl,adaptivefl}; FlexFL prunes adaptively with self-KD~\cite{flexfl}. Efficiency depends not only on participation but on whether submodel granularity matches device resources. For FedCSL, the natural structural unit is the \emph{shapelet scale} rather than channels or layers. Clients differ in periodic/spectral structure and thus in scale utility. We instantiate heterogeneity as \textbf{client-autonomous scale stitching}: each client selects top-$m$ scales by \textbf{local period-aware scores only}, stitches shapelet features, trains and uploads selected scales; device memory/compute heterogeneity is expressed via per-client scale budgets $m_k$ (Sec.~\ref{sec:resource-hetero}) without mixing system cost into scale ranking.
+
+\section{Problem Formulation and Overall Framework}
+
+\subsection{Federated Time-Series Setting}
+
+Consider a central server and $K$ clients. Client $k$ holds local multivariate time-series data
+\begin{equation}
+D_k = \{x_{k,i}\}_{i=1}^{n_k},
+\end{equation}
+where $x_{k,i}\in \mathbb{R}^{C\times T}$, $C$ is the number of channels, $T$ the sequence length, and $n_k$ the local sample size. Total samples $N=\sum_{k=1}^{K} n_k$. Clients are typically non-IID:
+\begin{equation}
+P_k(x)\neq P_j(x),\quad k\neq j,
+\end{equation}
+reflecting differences in label distribution, temporal scale, periodicity, amplitude, and local noise.
+
+\subsection{Objective}
+
+We do not train an end-to-end classifier directly. Instead we learn a federated shared shapelet encoder $f(\cdot;w)$ mapping raw series to an interpretable representation space:
+\begin{equation}
+z = f(x;w)\in \mathbb{R}^{d},
+\end{equation}
+followed by a downstream classifier (e.g., SVM) for evaluation, consistent with TimeCSL's decoupled ``representation + task analyzer'' paradigm~\cite{timescsl}.
+
+\subsection{Overall Pipeline}
+
+Figure~\ref{fig:framework} summarizes FedCSL-Spilter:
+\begin{enumerate}[leftmargin=2.5em]
+    \item The server initializes a global shapelet encoder; each client precomputes period-aware scale utility scores on local data.
+    \item Each client selects top-$m$ scales by local scores and stitches their features into a local submodel.
+    \item Clients pull global parameters for selected scales, perform shapelet contrastive learning with local--global joint distillation and scale-level distillation.
+    \item Clients upload updates for trained scales only.
+    \item The server collects scale-sharded updates and performs sample-size-weighted aggregation per scale; untouched scales remain unchanged.
+    \item The period-aware module adjusts multi-scale loss weights from STFT/ACF statistics and provides utility signals for scale selection.
+    \item Repeat until convergence and evaluate downstream tasks on the learned global representation.
+\end{enumerate}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.98\linewidth]{imageall.png}
+    \caption{Overall framework of FedCSL-Spilter. \textbf{Server (top):} a scale-wise aggregator fuses client updates per scale into global shapelet encoder $w_g$; downstream evaluation uses SVM on extracted representations. \textbf{Client $k$ (bottom):} multivariate series are augmented into two views $x_q,x_k$; the client autonomously selects $m$ scales and stitches shapelet features; an alignment node aggregates local and global features for $\mathcal{L}_{local}$, $\mathcal{L}_{joint\text{-}CL}$, and $\mathcal{L}_{joint\text{-}KD}$; the period-aware local weighting module (bottom-right) outputs scale weights $\bm{\pi}$ from STFT (short--medium scales) and ACF (medium--long scales) branches for multi-scale losses and local scale selection.}
+    \label{fig:framework}
+\end{figure}
+
+% --- METHODS (continued in next part due to file size) ---
+
+\input{paper_fedcsl_spilter_en_body.tex}
+
+\begin{ack}
+Acknowledgments, funding, compute resources, and author contributions can be added before final submission. Omit identifying information for anonymous review; disclose funding and conflicts per venue policy.
+\end{ack}
+
+{\small
+\bibliographystyle{unsrtnat}
+\bibliography{refs}
+}
+
+\end{document}

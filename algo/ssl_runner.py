@@ -1,24 +1,27 @@
-"""Federated self-supervised baselines inspired by Orchestra.
+"""Federated self-supervised baselines (paper FedSSL / FURL only).
 
-当前先落地最小可跑版本：
-- BYOL
-- Orchestra
-- FedU2
-- PatchTST (masked patch reconstruction + FedAvg)
+已落地（均有论文或官方联邦 SSL 开源，见 docs/fedssl_methods_sources.md）：
+- BYOL / Orchestra / FedU2 / PatchTST
+- EasyFL FedSSL: FedSimCLR, FedMoCo(v2), FedSimSiam
+- FedU (ICCV'21 DAPU), FedEMA (ICLR'22 dynamic EMA + DAPU)
+
+禁止把单机 SSL 自行套 FedAvg 当作新方法。
 
 共同特点：
 - 训练走 FedAvg 式联邦聚合（FedU2 除外，使用 EUA）；
-- 评估仍使用全局 encoder + SVM / TSTCC 协议，便于与 FedCSL 直接对比。
+- 评估仍使用全局 encoder + SVM / 线性探针协议，便于与 FedCSL 直接对比。
 """
 
 from __future__ import annotations
 
+import copy
 import time
 from collections import OrderedDict
 from typing import Any, Callable, Dict, List
 
 import numpy as np
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 try:
     import tsaug  # type: ignore
@@ -31,6 +34,7 @@ from .flbench_compat import AttrDict, FedAvgClient, FedAvgServer, SequentialTrai
 from .fedu2_utils import eua_aggregate_state_dicts, fur_uot_loss
 from .patchtst_model import PatchTSTSSLModel
 from .ssl_model import OrchestraShapeletModel, ShapeletSSLModel
+from . import ssl_extra_losses as xloss
 
 
 def _build_data_indices(
@@ -115,6 +119,14 @@ def _build_args(
             "attn_dropout": float(ssl_cfg.get("attn_dropout", 0.0)),
             "head_dropout": float(ssl_cfg.get("head_dropout", 0.1)),
             "mask_ratio": float(ssl_cfg.get("mask_ratio", 0.4)),
+            "queue_size": int(ssl_cfg.get("queue_size", 1024)),
+            "num_prototypes": int(ssl_cfg.get("num_prototypes", 64)),
+            "dapu_threshold": float(ssl_cfg.get("dapu_threshold", 0.7)),
+            "fedema_div_target": float(ssl_cfg.get("fedema_div_target", 0.7)),
+            "fedx_tt": float(ssl_cfg.get("fedx_tt", 0.1)),
+            "fedx_ts": float(ssl_cfg.get("fedx_ts", 0.1)),
+            "fedca_align_weight": float(ssl_cfg.get("fedca_align_weight", 0.1)),
+            "specloss_mu": float(ssl_cfg.get("specloss_mu", 1.0)),
         }),
         # Pluggable SCALA / JointCL onto federated SSL (Exp2).
         "ablation": AttrDict(dict(config.get("ablation") or {})),
@@ -400,7 +412,16 @@ class SSLClient(FedAvgClient):
                 loss.backward()
                 self.optimizer.step()
                 losses.append(float(loss.detach().cpu()))
-                if getattr(self.model, "method", "") in {"byol", "fedu2"}:
+                if getattr(self.model, "method", "") in {
+                    "byol",
+                    "fedu2",
+                    "fedu",
+                    "fedmoco",
+                    "fedmocov2",
+                    "moco",
+                    "fedx",
+                    "ldawa",
+                }:
                     self.model.update_target_network(float(self.args.ssl.ema_tau))
         avg_loss = float(np.mean(losses)) if losses else float("nan")
         self.eval_results = {"after": {"train": AttrDict({"loss": avg_loss})}}
@@ -429,6 +450,333 @@ class BYOLClient(SSLClient):
 class PatchTSTClient(SSLClient):
     def _compute_loss(self, x: torch.Tensor) -> torch.Tensor:
         return self.model.masked_reconstruction_loss(x)
+
+
+class FedSimCLRClient(SSLClient):
+    """EasyFL FedSSL / FedX paper baseline: FedSimCLR."""
+
+    def _compute_loss(self, x: torch.Tensor) -> torch.Tensor:
+        x_q, x_k = make_two_views(x, self.device)
+        _, z1 = self.model.online_project(x_q)
+        _, z2 = self.model.online_project(x_k)
+        return xloss.info_nce(z1, z2, float(self.args.ssl.temperature))
+
+
+class FedMoCoClient(SSLClient):
+    """EasyFL FedSSL: FedMoCo / FedMoCoV2."""
+
+    def set_parameters(self, package: dict[str, Any]) -> None:
+        super().set_parameters(package)
+        self.model.reset_target_network()
+
+    def _compute_loss(self, x: torch.Tensor) -> torch.Tensor:
+        x_q, x_k = make_two_views(x, self.device)
+        _, q = self.model.online_project(x_q)
+        with torch.no_grad():
+            k = self.model.target_project(x_k)
+        loss = xloss.moco_info_nce(
+            q, k, self.model.feature_queue, float(self.args.ssl.temperature)
+        )
+        self.model.enqueue(k)
+        return loss
+
+
+class FedSimSiamClient(SSLClient):
+    """EasyFL FedSSL: FedSimSiam."""
+
+    def _compute_loss(self, x: torch.Tensor) -> torch.Tensor:
+        x_q, x_k = make_two_views(x, self.device)
+        _, z1 = self.model.online_project(x_q)
+        _, z2 = self.model.online_project(x_k)
+        p1 = self.model.predictor(z1)
+        p2 = self.model.predictor(z2)
+        return xloss.simsiam_loss(p1, p2, z1, z2)
+
+
+def _encoder_l2_div(online: nn.Module, global_enc: nn.Module) -> float:
+    """Relative L2 divergence used by FedU/FedEMA DAPU (EasyFL)."""
+    num = 0.0
+    den = 0.0
+    for p, g in zip(online.parameters(), global_enc.parameters()):
+        d = (p.detach() - g.detach()).float()
+        num += float(d.pow(2).sum().item())
+        den += float(g.detach().float().pow(2).sum().item())
+    return num / max(den, 1e-12)
+
+
+class FedUClient(BYOLClient):
+    """FedU (ICCV'21): BYOL local loss + DAPU predictor (divergence-aware).
+
+    Source: Zhuang et al. ICCV'21; EasyFL FedSSL ``update_predictor`` DAPU.
+    After local BYOL steps, if encoder divergence vs round-start global is large,
+    revert predictor to the global predictor (skip uploading divergent predictor).
+    """
+
+    def fit(self) -> None:
+        # Snapshot global predictor at round start (after set_parameters).
+        pred_global = {
+            k: v.detach().cpu().clone()
+            for k, v in self.model.predictor.state_dict().items()
+        }
+        enc_global = copy.deepcopy(self.model.encoder).cpu()
+        for p in enc_global.parameters():
+            p.requires_grad_(False)
+
+        super().fit()
+
+        thr = float(getattr(self.args.ssl, "dapu_threshold", 0.7))
+        div = _encoder_l2_div(self.model.encoder, enc_global.to(self.device))
+        if div > thr:
+            self.model.predictor.load_state_dict(pred_global, strict=True)
+
+
+class FedEMAClient(BYOLClient):
+    """FedEMA (ICLR'22): dynamic EMA online encoder + DAPU predictor.
+
+    Source: Zhuang et al. ICLR'22; EasyFL ``dynamic_ema_online`` + ``dynamic_dapu``.
+    EMA tau is scaled by (1 - min(1, div/target)) so high-divergence clients
+    trust local online more weakly when syncing target.
+    """
+
+    def fit(self) -> None:
+        pred_global = {
+            k: v.detach().cpu().clone()
+            for k, v in self.model.predictor.state_dict().items()
+        }
+        enc_global = copy.deepcopy(self.model.encoder).cpu()
+        for p in enc_global.parameters():
+            p.requires_grad_(False)
+
+        base_tau = float(self.args.ssl.ema_tau)
+        target = float(getattr(self.args.ssl, "fedema_div_target", 0.7))
+        # One-shot estimate before local steps (round-start div ~0); update tau each batch.
+        self.model.train()
+        self.dataset.train()
+        losses = []
+        for _ in range(self.local_epoch):
+            for x, _y in self.trainloader:
+                if len(x) <= 1:
+                    continue
+                x = x.to(self.device, non_blocking=True).float()
+                loss = self._compute_loss(x) + self._aux_scala_loss(x)
+                self.optimizer.zero_grad()
+                loss.backward()
+                self.optimizer.step()
+                losses.append(float(loss.detach().cpu()))
+                div = _encoder_l2_div(self.model.encoder, enc_global.to(self.device))
+                scale = max(0.0, 1.0 - min(1.0, div / max(target, 1e-8)))
+                self.model.update_target_network(base_tau + (1.0 - base_tau) * (1.0 - scale))
+        avg_loss = float(np.mean(losses)) if losses else float("nan")
+        self.eval_results = {"after": {"train": AttrDict({"loss": avg_loss})}}
+
+        thr = float(getattr(self.args.ssl, "dapu_threshold", 0.7))
+        div = _encoder_l2_div(self.model.encoder, enc_global.to(self.device))
+        if div > thr:
+            self.model.predictor.load_state_dict(pred_global, strict=True)
+
+
+class FedXClient(SSLClient):
+    """FedX (ECCV'22): local/global NT-Xent + relational JS KD.
+
+    Source: Han et al. ECCV'22; https://github.com/Sungwon-Han/FEDX
+    Local net has projector+predictor; frozen global net provides proj2.
+    """
+
+    def set_parameters(self, package: dict[str, Any]) -> None:
+        super().set_parameters(package)
+        # Freeze round-start global projector/predictor as teacher.
+        self._global_projector = copy.deepcopy(self.model.projector).eval()
+        for p in self._global_projector.parameters():
+            p.requires_grad_(False)
+        self.model.reset_target_network()
+
+    def _compute_loss(self, x: torch.Tensor) -> torch.Tensor:
+        x_q, x_k = make_two_views(x, self.device)
+        # random view for relational loss (FedX random_dataloader)
+        x_r, _ = make_two_views(x, self.device)
+        n = x.size(0)
+        all_x = torch.cat([x_q, x_k, x_r], dim=0)
+        feat = self.model.get_last_features(all_x, detach=False)
+        proj = self.model.projector(feat)
+        pred = self.model.predictor(proj)
+        with torch.no_grad():
+            g_feat = self._teacher_encoder(all_x, optimize=None, masking=False) if self._teacher_encoder is not None else feat.detach()
+            g_proj = self._global_projector(g_feat)
+
+        proj_o, proj_p, proj_r = proj.split([n, n, n], dim=0)
+        pred_o, pred_p, _pred_r = pred.split([n, n, n], dim=0)
+        g_o, g_p, g_r = g_proj.split([n, n, n], dim=0)
+
+        t = float(self.args.ssl.temperature)
+        tt = float(self.args.ssl.fedx_tt)
+        ts = float(self.args.ssl.fedx_ts)
+        nt_local = xloss.fedx_nt_xent(proj_o, proj_p, t)
+        nt_global = xloss.fedx_nt_xent(pred_o, g_p, t)
+        js_global = xloss.fedx_js_loss(pred_o, pred_p, g_r, t, tt)
+        js_local = xloss.fedx_js_loss(proj_o, proj_p, proj_r, t, ts)
+        return nt_local + nt_global + js_global + js_local
+
+
+class SpecLossClient(SSLClient):
+    """Orchestra ICML'22 SpecLoss federated unsupervised baseline."""
+
+    def _compute_loss(self, x: torch.Tensor) -> torch.Tensor:
+        x_q, x_k = make_two_views(x, self.device)
+        _, z1 = self.model.online_project(x_q)
+        _, z2 = self.model.online_project(x_k)
+        return xloss.specloss(z1, z2, mu=float(self.args.ssl.specloss_mu))
+
+
+class FedCAClient(SSLClient):
+    """FedCA (FITEE'23): dictionary negatives + alignment to global.
+
+    Source: Zhang et al. FITEE'23 / arXiv:2010.08982.
+    Dictionary buffer acts as shared negatives; alignment uses frozen global encoder.
+    """
+
+    def set_parameters(self, package: dict[str, Any]) -> None:
+        super().set_parameters(package)
+        # Optional server-broadcast dictionary
+        bank = package.get("fedca_dictionary", None)
+        if bank is not None and self.model.feature_queue.numel() > 0:
+            bank = bank.to(self.device)
+            n = min(bank.size(0), self.model.feature_queue.size(0))
+            self.model.feature_queue[:n] = F.normalize(bank[:n], dim=1)
+
+    def _compute_loss(self, x: torch.Tensor) -> torch.Tensor:
+        x_q, x_k = make_two_views(x, self.device)
+        _, z1 = self.model.online_project(x_q)
+        _, z2 = self.model.online_project(x_k)
+        dictionary = self.model.feature_queue
+        if dictionary.numel() == 0:
+            loss_c = xloss.info_nce(z1, z2, float(self.args.ssl.temperature))
+        else:
+            loss_c = 0.5 * (
+                xloss.fedca_dict_nce(z1, z2, dictionary, float(self.args.ssl.temperature))
+                + xloss.fedca_dict_nce(z2, z1, dictionary, float(self.args.ssl.temperature))
+            )
+        loss_a = torch.zeros((), device=self.device)
+        if self._teacher_encoder is not None:
+            with torch.no_grad():
+                g1 = self._teacher_encoder(x_q, optimize=None, masking=False)
+                g2 = self._teacher_encoder(x_k, optimize=None, masking=False)
+            # project global feats with current projector (alignment on embedding space)
+            zg1 = self.model.projector(g1)
+            zg2 = self.model.projector(g2)
+            loss_a = 0.5 * (
+                xloss.fedca_align_loss(z1, zg1) + xloss.fedca_align_loss(z2, zg2)
+            )
+        self.model.enqueue(z1.detach())
+        return loss_c + float(self.args.ssl.fedca_align_weight) * loss_a
+
+    def package(self) -> Dict[str, Any]:
+        pkg = super().package()
+        if self.model.feature_queue.numel() > 0:
+            pkg["fedca_local_bank"] = self.model.feature_queue.detach().cpu().clone()
+        return pkg
+
+
+class FedProtoCLClient(SSLClient):
+    """FedProtoCL unsupervised prototype contrast (FedX ECCV'22 baseline)."""
+
+    def _compute_loss(self, x: torch.Tensor) -> torch.Tensor:
+        x_q, x_k = make_two_views(x, self.device)
+        _, z1 = self.model.online_project(x_q)
+        _, z2 = self.model.online_project(x_k)
+        return xloss.fedprotocl_loss(
+            z1, z2, self.model.prototypes.weight, float(self.args.ssl.temperature)
+        )
+
+
+class LDAWAClient(BYOLClient):
+    """L-DAWA (ICCV'23): BYOL local SSL; divergence-aware aggregation on server.
+
+    Source: Rehman et al. ICCV'23; https://github.com/yasar-rehman/L-DAWA
+    """
+
+    def package(self) -> Dict[str, Any]:
+        pkg = super().package()
+        # Send round-start global params for layer-wise divergence (server-side).
+        if hasattr(self, "_ldawa_global_snapshot"):
+            pkg["ldawa_global_params"] = self._ldawa_global_snapshot
+        return pkg
+
+    def set_parameters(self, package: dict[str, Any]) -> None:
+        super().set_parameters(package)
+        self.model.reset_target_network()
+        self._ldawa_global_snapshot = {
+            k: v.detach().cpu().clone()
+            for k, v in self.model.named_parameters()
+            if k in set(self.model.aggregated_param_names)
+        }
+
+
+class FedCAServer(FedAvgServer):
+    """Broadcast concatenated client projection dictionaries (FedCA)."""
+
+    def package(self, client_id: int) -> Dict[str, Any]:
+        pkg = super().package(client_id)
+        bank = getattr(self, "_fedca_dictionary", None)
+        if bank is not None:
+            pkg["fedca_dictionary"] = bank
+        return pkg
+
+    def aggregate_client_updates(self, client_packages: "OrderedDict[int, Dict[str, Any]]") -> None:
+        super().aggregate_client_updates(client_packages)
+        banks = []
+        for pkg in client_packages.values():
+            b = pkg.get("fedca_local_bank", None)
+            if b is not None:
+                banks.append(b.float())
+        if banks:
+            cat = torch.cat(banks, dim=0)
+            # Keep a fixed-size dictionary
+            qsize = 1024
+            if cat.size(0) > qsize:
+                idx = torch.randperm(cat.size(0))[:qsize]
+                cat = cat[idx]
+            self._fedca_dictionary = F.normalize(cat, dim=1)
+
+
+class LDAWAServer(FedAvgServer):
+    """L-DAWA: layer-wise weights ∝ 1 / (1 + ||Δθ_ℓ||)."""
+
+    @torch.no_grad()
+    def aggregate_client_updates(self, client_packages: "OrderedDict[int, Dict[str, Any]]") -> None:
+        if self.return_diff:
+            super().aggregate_client_updates(client_packages)
+            return
+        names = list(self.public_model_params.keys())
+        # Per-client sample weight
+        sample_w = torch.tensor(
+            [float(pkg["weight"]) for pkg in client_packages.values()], dtype=torch.float
+        )
+        sample_w = sample_w / sample_w.sum().clamp_min(1e-12)
+        pkgs = list(client_packages.values())
+
+        for name in names:
+            stacked = torch.stack(
+                [pkg["regular_model_params"][name] for pkg in pkgs], dim=0
+            ).float()
+            # Layer divergence vs client's reported global snapshot (or current public)
+            divs = []
+            for pkg in pkgs:
+                g = pkg.get("ldawa_global_params", {}).get(name, self.public_model_params[name])
+                g = g.float()
+                d = (pkg["regular_model_params"][name].float() - g).pow(2).mean().sqrt()
+                divs.append(float(d.item()))
+            div_t = torch.tensor(divs, dtype=torch.float)
+            layer_w = 1.0 / (1.0 + div_t)
+            layer_w = layer_w * sample_w
+            layer_w = layer_w / layer_w.sum().clamp_min(1e-12)
+            # reshape for broadcast
+            shape = [len(pkgs)] + [1] * (stacked.ndim - 1)
+            agg = (stacked * layer_w.view(*shape)).sum(dim=0)
+            self.public_model_params[name].data = agg.to(self.public_model_params[name].dtype)
+
+        for cid, pkg in client_packages.items():
+            self.client_optimizer_states[cid] = pkg.get("optimizer_state", {})
+            self.client_lr_scheduler_states[cid] = pkg.get("lr_scheduler_state", {})
 
 
 class FedU2Client(SSLClient):
@@ -632,12 +980,40 @@ def run_ssl_baseline(
     eval_skip_round0: bool = False,
 ) -> None:
     algo = str(algo).lower()
-    if algo == "fedu2-byol":
-        algo = "fedu2"
-    if algo not in {"byol", "orchestra", "fedu2", "patchtst", "fedpatchtst"}:
-        raise ValueError(f"unsupported ssl algo: {algo}")
-    if algo == "fedpatchtst":
-        algo = "patchtst"
+    # Canonical names for paper FedSSL methods (docs/fedssl_methods_sources.md).
+    aliases = {
+        "fedu2-byol": "fedu2",
+        "fedbyol": "byol",
+        "fedpatchtst": "patchtst",
+        "simclr": "fedsimclr",
+        "moco": "fedmoco",
+        "mocov2": "fedmocov2",
+        "simsiam": "fedsimsiam",
+        "orchestra_specloss": "specloss",
+    }
+    algo = aliases.get(algo, algo)
+    allowed = {
+        "byol",
+        "orchestra",
+        "fedu2",
+        "patchtst",
+        "fedsimclr",
+        "fedmoco",
+        "fedmocov2",
+        "fedsimsiam",
+        "fedu",
+        "fedema",
+        "fedx",
+        "specloss",
+        "fedca",
+        "ldawa",
+        "fedprotocl",
+    }
+    if algo not in allowed:
+        raise ValueError(
+            f"unsupported ssl algo: {algo}. "
+            "Only paper FedSSL methods are allowed; see docs/fedssl_methods_sources.md"
+        )
 
     device = torch.device("cuda") if (to_cuda and torch.cuda.is_available()) else torch.device("cpu")
     num_clients = len(X_fed)
@@ -681,8 +1057,25 @@ def run_ssl_baseline(
                 deg_num_classes=int(ssl_cfg.deg_num_classes),
                 to_cuda=to_cuda,
             )
+        # Map paper algos onto ShapeletSSLModel method heads.
+        method_map = {
+            "fedsimclr": "fedsimclr",
+            "fedmoco": "fedmoco",
+            "fedmocov2": "fedmocov2",
+            "fedsimsiam": "fedsimsiam",
+            "fedu": "fedu",
+            "fedema": "fedema",
+            "fedx": "fedx",
+            "specloss": "specloss",
+            "fedca": "fedca",
+            "ldawa": "ldawa",
+            "fedprotocl": "fedprotocl",
+            "byol": "byol",
+            "fedu2": "fedu2",
+        }
+        method = method_map.get(algo, algo)
         return ShapeletSSLModel(
-            method="fedu2" if algo == "fedu2" else algo,
+            method=method,
             shapelets_size_and_len=shapelets_size_and_len,
             in_channels=n_channels,
             num_classes=num_classes,
@@ -690,6 +1083,8 @@ def run_ssl_baseline(
             projector_hidden_dim=int(ssl_cfg.projector_hidden_dim),
             projector_out_dim=int(ssl_cfg.projector_out_dim),
             predictor_hidden_dim=int(ssl_cfg.predictor_hidden_dim),
+            queue_size=int(ssl_cfg.queue_size),
+            num_prototypes=int(ssl_cfg.num_prototypes),
             to_cuda=to_cuda,
         )
 
@@ -698,6 +1093,10 @@ def run_ssl_baseline(
         server = OrchestraServer(args)
     elif algo == "fedu2":
         server = FedU2Server(args)
+    elif algo == "fedca":
+        server = FedCAServer(args)
+    elif algo == "ldawa":
+        server = LDAWAServer(args)
     else:
         server = FedAvgServer(args)
     server.model = server_model
@@ -730,6 +1129,17 @@ def run_ssl_baseline(
         "orchestra": OrchestraClient,
         "fedu2": FedU2Client,
         "patchtst": PatchTSTClient,
+        "fedsimclr": FedSimCLRClient,
+        "fedmoco": FedMoCoClient,
+        "fedmocov2": FedMoCoClient,
+        "fedsimsiam": FedSimSiamClient,
+        "fedu": FedUClient,
+        "fedema": FedEMAClient,
+        "fedx": FedXClient,
+        "specloss": SpecLossClient,
+        "fedca": FedCAClient,
+        "ldawa": LDAWAClient,
+        "fedprotocl": FedProtoCLClient,
     }[algo]
     clients = []
     for _cid in range(num_clients):

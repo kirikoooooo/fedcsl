@@ -31,6 +31,53 @@ def _make_mlp(in_dim: int, hidden_dim: int, out_dim: int, *, final_bn: bool = Fa
     return nn.Sequential(*layers)
 
 
+# Paper-named FedSSL heads on shapelet encoder (see docs/fedssl_methods_sources.md).
+# EasyFL FedSSL: fedsimclr/fedmoco/fedsimsiam/byol(+fedema/fedu paths).
+SHAPELET_SSL_METHODS = {
+    "byol",
+    "fedu2",
+    "fedu",
+    "fedema",
+    "fedsimclr",
+    "fedmoco",
+    "fedmocov2",
+    "fedsimsiam",
+    "fedx",
+    "specloss",
+    "orchestra_specloss",
+    "fedca",
+    "ldawa",
+    "fedprotocl",
+    # aliases
+    "simclr",
+    "moco",
+    "simsiam",
+}
+_METHODS_NEED_TARGET = {
+    "byol",
+    "fedu2",
+    "fedu",
+    "fedema",
+    "fedmoco",
+    "fedmocov2",
+    "moco",
+    "fedx",
+    "ldawa",  # L-DAWA runs BYOL locally; aggregation is server-side
+}
+_METHODS_NEED_PREDICTOR = {
+    "byol",
+    "fedu2",
+    "fedu",
+    "fedema",
+    "fedsimsiam",
+    "simsiam",
+    "fedx",
+    "ldawa",
+}
+_METHODS_NEED_QUEUE = {"fedmoco", "fedmocov2", "moco", "fedca"}
+_METHODS_NEED_PROTOS = {"fedprotocl"}
+
+
 class ShapeletSSLModel(nn.Module):
     def __init__(
         self,
@@ -43,11 +90,13 @@ class ShapeletSSLModel(nn.Module):
         projector_hidden_dim: int = 256,
         projector_out_dim: int = 128,
         predictor_hidden_dim: int = 256,
+        queue_size: int = 1024,
+        num_prototypes: int = 64,
         to_cuda: bool = True,
     ) -> None:
         super().__init__()
         method = str(method).lower()
-        if method not in {"byol", "fedu2"}:
+        if method not in SHAPELET_SSL_METHODS:
             raise ValueError(f"unsupported ssl method: {method}")
         self.method = method
 
@@ -73,15 +122,39 @@ class ShapeletSSLModel(nn.Module):
         self.projector = _make_mlp(
             self.feature_dim, projector_hidden_dim, projector_out_dim, final_bn=True
         )
-        self.predictor = _make_mlp(projector_out_dim, predictor_hidden_dim, projector_out_dim, final_bn=False)
+        if method in _METHODS_NEED_PREDICTOR:
+            self.predictor = _make_mlp(
+                projector_out_dim, predictor_hidden_dim, projector_out_dim, final_bn=False
+            )
+        else:
+            self.predictor = None
 
-        # BYOL / FedU2 的 momentum target，不参与联邦聚合。
-        self.target_encoder = copy.deepcopy(self.encoder)
-        self.target_projector = copy.deepcopy(self.projector)
-        for p in self.target_encoder.parameters():
-            p.requires_grad_(False)
-        for p in self.target_projector.parameters():
-            p.requires_grad_(False)
+        self.target_encoder = None
+        self.target_projector = None
+        if method in _METHODS_NEED_TARGET:
+            # Momentum target，不参与联邦聚合。
+            self.target_encoder = copy.deepcopy(self.encoder)
+            self.target_projector = copy.deepcopy(self.projector)
+            for p in self.target_encoder.parameters():
+                p.requires_grad_(False)
+            for p in self.target_projector.parameters():
+                p.requires_grad_(False)
+
+        if method in _METHODS_NEED_PROTOS:
+            self.prototypes = nn.Linear(projector_out_dim, num_prototypes, bias=False)
+        else:
+            self.prototypes = None
+
+        self.queue_size = int(queue_size)
+        self.register_buffer("queue_ptr", torch.zeros(1, dtype=torch.long))
+        if method in _METHODS_NEED_QUEUE:
+            self.register_buffer(
+                "feature_queue", torch.randn(self.queue_size, projector_out_dim)
+            )
+            self.feature_queue = F.normalize(self.feature_queue, dim=1)
+        else:
+            self.register_buffer("feature_queue", torch.empty(0, projector_out_dim))
+
         self.non_aggregated_param_names: List[str] = [
             name
             for name, _ in self.named_parameters()
@@ -134,6 +207,27 @@ class ShapeletSSLModel(nn.Module):
             target.data.mul_(tau).add_(online.data, alpha=1.0 - tau)
         for online, target in zip(self.projector.parameters(), self.target_projector.parameters()):
             target.data.mul_(tau).add_(online.data, alpha=1.0 - tau)
+
+    @torch.no_grad()
+    def enqueue(self, keys: torch.Tensor) -> None:
+        if self.feature_queue.numel() == 0:
+            return
+        keys = F.normalize(keys.detach(), dim=1)
+        bs = int(keys.size(0))
+        ptr = int(self.queue_ptr.item())
+        qsize = int(self.feature_queue.size(0))
+        if bs >= qsize:
+            self.feature_queue.copy_(keys[-qsize:])
+            self.queue_ptr[0] = 0
+            return
+        end = ptr + bs
+        if end <= qsize:
+            self.feature_queue[ptr:end] = keys
+        else:
+            first = qsize - ptr
+            self.feature_queue[ptr:] = keys[:first]
+            self.feature_queue[: end - qsize] = keys[first:]
+        self.queue_ptr[0] = end % qsize
 
     @torch.no_grad()
     def transform(

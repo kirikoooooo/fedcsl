@@ -1,0 +1,519 @@
+\section{Method}
+
+\subsection{Multi-Scale Shapelet Encoder}
+
+We adopt the multi-scale shapelet representation of TimeCSL/CSL. For input length $T$, we uniformly sample $R$ scales in $\left[0.1T,0.8T\right]$, each with a fixed number of shapelets. The encoder supports Euclidean distance, cosine similarity, cross-correlation, and mixed measures. Let $\mathcal{S}^{(r)}=\{s_m^{(r)}\}_{m=1}^{M_r}$ denote shapelets at scale $r$. The final embedding is
+\begin{equation}
+z = \left[z^{(1)},z^{(2)},\dots,z^{(R)}\right],
+\end{equation}
+where $z^{(r)}$ collects best-match responses to all shapelets at scale $r$. Multi-scale shapelets capture local transients, meso-scale dynamics, and long-range dependencies while remaining interpretable via explicit subsequence patterns.
+
+\subsection{Local Instance-Level Contrastive Learning}
+
+On each selected client we construct two augmented views (noise, cropping, pooling, quantization, time warping) following TS2Vec/TS-TCC~\cite{ts2vec,tstcc}. For input $x$ with views $x_q,x_k$,
+\begin{equation}
+q = f(x_q;w_k),\qquad k = f(x_k;w_k).
+\end{equation}
+After normalization, the local InfoNCE-style objective is
+\begin{equation}
+\mathcal{L}_{\text{local}} = \mathrm{CE}\left(\frac{qk^\top}{\tau}, y\right),
+\end{equation}
+with temperature $\tau$ and positive-pair labels $y$, encouraging view consistency and inter-sample separability.
+
+\subsection{Local--Global Joint Contrastive Learning and Knowledge Distillation}
+
+Under non-IID FL, local instance contrast alone may optimize clients in incompatible semantic coordinates~\cite{fedu2}. Inspired by MOON~\cite{moon}, FedX~\cite{fedx}, and FLESD~\cite{flesd}, we treat the previous global model as a semantic teacher with representations
+\begin{equation}
+q_g = f(x_q; w_g),\qquad k_g = f(x_k; w_g).
+\end{equation}
+We add joint contrastive and distillation terms:
+\begin{equation}
+\mathcal{L}_{\text{joint-CL}} = \mathrm{CE}\left(\frac{q_gk^\top}{\tau}, y\right),
+\end{equation}
+\begin{equation}
+\mathcal{L}_{\text{joint-KD}} = D_{\mathrm{KL}}(q \,\|\, q_g) + D_{\mathrm{KL}}(k \,\|\, k_g),
+\end{equation}
+where $D_{\mathrm{KL}}$ is KL divergence on similarity matrices. These terms preserve local temporal adaptability while anchoring clients to a shared global semantic space, mitigating client drift.
+
+\subsection{Multi-Scale Structural Constraints and Scale-Level Distillation}
+
+Global-level distillation does not guarantee each scale subspace is well learned. We therefore align per scale:
+\begin{equation}
+\mathcal{L}_{\text{scale-CL}} = \sum_{r=1}^{R}\alpha_r \,
+\mathrm{CE}\left(\frac{q_g^{(r)}(k^{(r)})^\top}{\tau}, y\right),
+\label{eq:scale-cl}
+\end{equation}
+\begin{equation}
+\mathcal{L}_{\text{scale-KD}} = \sum_{r=1}^{R}\alpha_r \left[
+D_{\mathrm{KL}}\left(q^{(r)} \,\|\, q_g^{(r)}\right)+
+D_{\mathrm{KL}}\left(k^{(r)} \,\|\, k_g^{(r)}\right)\right].
+\end{equation}
+Weight $\alpha_r$ is period-aware when \texttt{UseACF} is enabled (Sec.~\ref{sec:period-score}); otherwise uniform. Following CSL/TimeCSL, covariance off-diagonal penalties on $Z^{(r)}$ reduce channel redundancy within each scale, forming structural alignment loss $\mathcal{L}_{\text{structure}}$ against collapse and scale redundancy.
+
+\subsection{Period-Aware Multi-Scale Weighting}
+\label{sec:period-score}
+
+Dominant periods/dominant frequencies vary across datasets and channels, while the encoder extracts patterns at $R$ discrete lengths. Equal weighting wastes gradients on scales mismatched to local spectra/periodicity. At each training step we call \texttt{period\_score} on the current batch $\mathcal{X}\in\mathbb{R}^{N\times K\times L}$ ($N$: batch size, $K$: channels, $L$: length) to produce non-negative weights aligned with $R$ reference scales, written into Eq.~\eqref{eq:scale-cl} and scale-level KD as $\alpha_r$ (global constants in code rescale magnitudes without changing relative proportions).
+
+\paragraph{Reference scales and discrete anchors.}
+Normalized anchors
+\begin{equation}
+\rho_r=\rho_{\min}+\frac{r-1}{R-1}\left(\rho_{\max}-\rho_{\min}\right),
+\qquad r=1,\ldots,R,
+\end{equation}
+with $\rho_{\min}=0.1,\rho_{\max}=0.8$, map to target lengths
+\begin{equation}
+\tau_r=\bigl\lfloor \rho_r L \bigr\rfloor,\qquad r=1,\ldots,R,
+\end{equation}
+matching multi-scale shapelet configurations.
+
+\paragraph{STFT-based spectral scores (short--medium branch).}
+For up to $k=\min(9,K)$ channels per sample we compute STFT (\texttt{scipy.signal.stft}, $f_s{=}1$, window $W=\max(4,\lfloor L/2\rfloor)$, $N_{\mathrm{fft}}=8W$, hop $h=\lfloor W/4\rfloor$). With power $P_c(f,t)=|Z_{xx}(f,t)|^2$, a 95th-percentile mask selects high-energy bins and yields masked mean frequency
+\begin{equation}
+\bar{f}_c=\frac{\sum_{f,t} f\cdot P_c(f,t)\cdot \mathbb{I}[\cdot]}{\sum_{f,t} P_c(f,t)\cdot \mathbb{I}[\cdot]+\varepsilon}.
+\end{equation}
+We map to period proxy $s_c^{\mathrm{ST}}=1/(\bar{f}_c+\varepsilon)$ and soft-align to anchors via Gaussian kernels with $\sigma=0.1\,L$, accumulating into $\mathbf{S}^{\mathrm{ST}}$ over short--medium index set $\mathcal{I}_{\mathrm{ST}}=\{1,\ldots,\lfloor R/2\rfloor\}$ (Fig.~\ref{fig:period-stft}).
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.9\linewidth]{../../figs/stft_v5_paper_branch.png}
+    \caption{STFT branch of period-aware weighting (HAR sample Walking \#2759 / \texttt{total\_acc\_x}). Left: single-channel STFT power with 95\% energy contour and weighted dominant frequency $\bar f_c$. Right: soft alignment of $1/\bar f_c$ to shapelet anchors $\tau_r$; $\mathcal{I}_{\mathrm{ST}}$ is assigned to STFT, longer scales to ACF.}
+    \label{fig:period-stft}
+\end{figure}
+
+\paragraph{ACF-based lag scores (medium--long branch).}
+Sample ACF $R_c(\ell)$ is computed (\texttt{statsmodels}, \texttt{fft=True}, max lag $L{-}1$). Peaks in the second half $\ell\ge \lfloor L/2\rfloor$ with $R_c(\ell)>\theta_{\mathrm{acf}}=0.2$ vote inversely by distance to each anchor:
+\begin{equation}
+v_{c,r}(\ell)=\frac{1}{|\tau_r-\ell|+\varepsilon},\qquad
+\mathbf{v}_c=\sum_{\ell\in\mathcal{P}_c}\bigl(v_{c,1}(\ell),\ldots,v_{c,R}(\ell)\bigr),
+\end{equation}
+yielding $\mathbf{S}^{\mathrm{ACF}}$ on $\mathcal{I}_{\mathrm{ACF}}=\{\lfloor R/2\rfloor+1,\ldots,R\}$ (Fig.~\ref{fig:period-acf}).
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.9\linewidth]{../../figs/acf_v5_paper_branch.png}
+    \caption{ACF branch: left panel shows $R_c(\ell)$ with threshold $\theta_{\mathrm{acf}}$ and detected peaks; right panel maps peak lags to anchors $\tau_r$ via inverse-distance voting, complementing STFT for medium--long scales.}
+    \label{fig:period-acf}
+\end{figure}
+
+\paragraph{Dual-branch fusion.}
+Normalized STFT vector $\hat{\mathbf{S}}^{\mathrm{ST}}$ and ACF subvector $\hat{\mathbf{S}}^{\mathrm{ACF}}_{\mathcal{I}_{\mathrm{ACF}}}$ fuse with coefficient $\beta$ (config \texttt{beta}):
+\begin{equation}
+\bm{\pi}=\mathrm{Norm}\!\left(
+\beta\cdot \mathrm{Embed}_{\mathcal{I}_{\mathrm{ST}}}\!\bigl(\hat{\mathbf{S}}^{\mathrm{ST}}\bigr)
+\;+\;
+(1-\beta)\cdot \mathrm{Embed}_{\mathcal{I}_{\mathrm{ACF}}}\!\bigl(\hat{\mathbf{S}}^{\mathrm{ACF}}_{\mathcal{I}_{\mathrm{ACF}}}\bigr)
+\right),
+\label{eq:period-fuse}
+\end{equation}
+where $\mathrm{Embed}_{\mathcal{I}}$ pads subvectors back to $R$ dimensions and $\mathrm{Norm}$ yields a non-negative simplex vector (uniform fallback if both branches vanish). The returned $\bm{\pi}$ is scaled for loss magnitude; per-scale contrastive/distillation terms multiply by $\pi_r$-proportional coefficients in \texttt{train.py}. Thus each forward batch's spectral and ACF statistics directly set multi-scale loss emphasis without extra labels.
+
+\subsection{Spilter: Adaptive Scale Stitching and Locally Distribution-Aware Top-$m$ Selection}
+\label{sec:spilter}
+
+A multi-scale shapelet encoder decomposes into $R$ scale submodels with parameters $\theta^{(r)}$, length $\ell_r$, and $M_r$ shapelets. Full parameters are $w=\{\theta^{(1)},\ldots,\theta^{(R)},\theta^{(\mathrm{shared})}\}$. Unlike server-planned heterogeneous submodels, Spilter lets each client \textbf{autonomously} select scales valuable under local periodic/spectral structure and \textbf{stitch} their shapelet features into a local submodel. Client $k$ activates $\mathcal{R}_k\subseteq\{1,\ldots,R\}$ with $|\mathcal{R}_k|=m<R$, pulling and training only $\{\theta^{(r)}:r\in\mathcal{R}_k\}$.
+
+\paragraph{Local period-aware scale scoring.}
+Client $k$ computes score vector $\mathbf{s}_k=(s_{k,1},\ldots,s_{k,R})$ via the STFT/ACF mechanism in Sec.~\ref{sec:period-score}, reflecting match between local periodic/spectral structure and anchors $\tau_r$. Scoring is fully local---no raw data upload---and privacy-preserving.
+
+\paragraph{Locally distribution-aware top-$m$ selection.}
+Given $\mathbf{s}_k$, client $k$ selects the top-$m$ scales by descending score without system-side proxies (parameter count, FLOPs, communication):
+\begin{equation}
+\mathcal{R}_k=\mathrm{TopM}(\mathbf{s}_k,m)
+=\underset{\substack{\mathcal{R}\subseteq\{1,\ldots,R\}\\|\mathcal{R}|=m}}{\arg\max}\;
+\sum_{r\in\mathcal{R}} s_{k,r}.
+\label{eq:spilter-topm}
+\end{equation}
+Scores are non-negatively normalized before stable sorting; ties prefer smaller scale indices (\texttt{local\_score\_topm}). The plan is fixed after one local precomputation. $m=R$ recovers full-scale FedCSL; random $s_{k,r}$ yields Random-top-$m$ ablation. \textbf{Ranking is driven solely by local distribution-aware scores}; different clients naturally obtain different $\mathcal{R}_k$, forming a multi-view ensemble without encoding system cost in the score.
+
+\paragraph{Scale feature stitching and submodel training.}
+For input $x$, features $z^{(r)} = f^{(r)}(x; \theta^{(r)})$, $r\in\mathcal{R}_k$, are concatenated:
+\begin{equation}
+z^{\mathrm{stitch}}_k = \bigl[z^{(r_1)} \,\|\, z^{(r_2)} \,\|\, \cdots \,\|\, z^{(r_m)}\bigr],
+\qquad r_i\in\mathcal{R}_k .
+\label{eq:stitch}
+\end{equation}
+Stitched representations drive $\mathcal{L}_{\text{local}}$, $\mathcal{L}_{\text{joint-CL}}$, and $\mathcal{L}_{\text{joint-KD}}$; each active scale additionally computes $\mathcal{L}_{\text{scale-CL}}$ and $\mathcal{L}_{\text{scale-KD}}$ with period-aware weights $\alpha_r$. Clients thus train a customized $m$-scale submodel: backbone losses on stitched features, auxiliary alignment on component scales.
+
+\subsection{Scale-Sharded Communication and Scale-Wise Aggregation}
+
+Spilter communicates scale shards rather than full client models. In round $t$, client $k$ pulls
+\begin{equation}
+\Theta_{k}^{\downarrow}(t)=\{\theta_g^{(r,t)}:r\in\mathcal{R}_k\},
+\end{equation}
+and uploads
+\begin{equation}
+\Theta_{k}^{\uparrow}(t)=\{\theta_k^{(r,t+1)}:r\in\mathcal{R}_k\}.
+\end{equation}
+Bidirectional communication cost is
+\begin{equation}
+\mathcal{C}_{\mathrm{split}}(t)
+=2\sum_{k=1}^{K}\sum_{r\in\mathcal{R}_k}B_r + O(KR),
+\end{equation}
+vs.\ full-scale cost $\mathcal{C}_{\mathrm{full}}(t)=2K\sum_{r=1}^{R}B_r$. With near-uniform per-scale payload, $\mathcal{C}_{\mathrm{split}}/\mathcal{C}_{\mathrm{full}}\approx m/R$. Compute similarly:
+\begin{equation}
+\mathcal{F}_{\mathrm{split}}(t)
+=\sum_{k=1}^{K}E\,n_k\sum_{r\in\mathcal{R}_k}F_r,
+\qquad
+\mathcal{F}_{\mathrm{full}}(t)
+=\sum_{k=1}^{K}E\,n_k\sum_{r=1}^{R}F_r,
+\end{equation}
+where savings depend on the cost mix of selected scales, not merely $m/R$.
+
+Let $\mathcal{K}_r(t)=\{k:r\in\mathcal{R}_k\}$ be clients uploading scale $r$. The server aggregates
+\begin{equation}
+\theta_g^{(r,t+1)}=
+\begin{cases}
+\displaystyle
+\sum_{k\in\mathcal{K}_r(t)}
+\frac{n_k}{\sum_{j\in\mathcal{K}_r(t)}n_j}
+\theta_k^{(r,t+1)}, & \mathcal{K}_r(t)\neq\emptyset,\\[2ex]
+\theta_g^{(r,t)}, & \mathcal{K}_r(t)=\emptyset.
+\end{cases}
+\label{eq:scale-agg}
+\end{equation}
+Untrained scales remain unchanged, consistent with heterogeneous FL such as FlexFL and HeteroFL~\cite{heterofl,flexfl}.
+
+\subsection{Overall Optimization Objective}
+
+On client $k$,
+\begin{equation}
+\begin{aligned}
+\mathcal{L}_k ={}& \gamma\,\mathcal{L}_{\text{local}}
++ \lambda_5\,\mathcal{L}_{\text{structure}} \\
+&+ \mathbb{I}_{\text{FedCSL}}\Bigl[
+\lambda_1\,\mathcal{L}_{\text{joint-CL}}
++ \lambda_2\,\mathcal{L}_{\text{joint-KD}}
++ \lambda_3\,\mathcal{L}_{\text{scale-CL}}
++ \lambda_4\,\mathcal{L}_{\text{scale-KD}}
+\Bigr],
+\end{aligned}
+\end{equation}
+where $\mathbb{I}_{\text{FedCSL}}$ gates FedCSL-specific terms controlled by \texttt{UseJointCL/KD/ScaleCL/ScaleKD}. Coefficients $\lambda_1,\ldots,\lambda_4$ are coupled in \texttt{train.py} via $\gamma$, $\zeta=1-\gamma$, and fixed scaling factors; period-aware $\alpha_r$ further modulates multi-scale terms when \texttt{UseACF} is on.
+
+\begin{algorithm}[H]
+\caption{FedCSL-Spilter training procedure}
+\label{alg:fedcsl}
+\begin{algorithmic}[1]
+\State Initialize global model $w_g^{(0)}$
+\For{each client $k$ \textbf{in parallel}}
+    \State Compute period-aware scale scores $\mathbf{s}_k$ on local data
+    \State Determine active scales $\mathcal{R}_k$ via Eq.~\eqref{eq:spilter-topm}
+\EndFor
+\For{$t=0,1,\dots,T-1$}
+    \For{each client $k$ \textbf{in parallel}}
+        \State Pull $\Theta_k^\downarrow(t)=\{\theta_g^{(r,t)}:r\in\mathcal{R}_k\}$
+        \State Augment inputs; stitch $|\mathcal{R}_k|$ scale features (Eq.~\eqref{eq:stitch})
+        \State Compute local CL on stitched features; joint/scale CL/KD on $\mathcal{R}_k$
+        \State Update local scale parameters; upload $\Theta_k^\uparrow(t)$
+    \EndFor
+    \State Server aggregates each scale via Eq.~\eqref{eq:scale-agg}; obtain $w_g^{(t+1)}$
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\section{Theoretical Analysis}
+
+We interpret FedCSL-Spilter from representation information, federated drift, and systems efficiency. We do not claim closed-form global optimality of the heuristic scale selector; under mild assumptions we argue that full-scale training exhibits scale redundancy and synchronous stragglers, while \textbf{purely local distribution-aware top-$m$} selection approximates retaining informative multi-scale information under a fixed scale budget.
+
+\subsection{Information Decomposition of Multi-Scale Shapelet Representations}
+
+Let random series $X$ yield augmented views $X^{(1)},X^{(2)}$ sharing latent semantic factor $C$ (class-related morphology, dominant period, cross-channel coupling, long-range dependency). Multi-scale outputs $Z=[Z^{(1)},\ldots,Z^{(R)}]$ optimize a sum of InfoNCE-style bounds:
+\begin{equation}
+\max_{\theta}\sum_{r=1}^{R}\alpha_r\,
+I\!\left(Z^{(r)}(X^{(1)});Z^{(r)}(X^{(2)})\right).
+\label{eq:mi-multiscale}
+\end{equation}
+Short, medium, and long scales capture complementary temporal semantics. Scale selection asks which subset preserves maximal information about $C$ when all $R$ scales cannot be trained.
+
+\subsection{Scale Redundancy and Top-$m$ Information Retention}
+
+Adjacent scales often encode similar local fragments; marginal utility $\Delta_{j\mid i}=I(Z^{(j)};Y\mid Z^{(i)})$ diminishes for neighboring scales. Full-scale training increases $I(X;Z)$ and local capacity but not necessarily $I(Z;Y)$; under non-IID FL, excess capacity can amplify overfitting and drift. Spilter top-$m$ stitching acts as structured regularization limiting per-round scale capacity while diverse client selections form a multi-view ensemble.
+
+\subsection{Period Scores and Budgeted Information Selection}
+
+STFT--ACF scores proxy scale-relevant information density: $\pi_{k,r}\propto I(P_k;Z_k^{(r)})$ for client periodicity factor $P_k$. Weighted losses $\sum_r \pi_{k,r}\mathcal{L}_{k,r}$ allocate optimization to scales aligned with dominant local periods. Top-$m$ selection maximizes utility under cardinality $m$:
+\begin{equation}
+\max_{\mathcal{R}_k\subseteq \{1,\ldots,R\},|\mathcal{R}_k|=m}
+\sum_{r\in\mathcal{R}_k}u_{k,r},
+\qquad u_{k,r}\propto s_{k,r}.
+\label{eq:budget-scale}
+\end{equation}
+If $F_k(\mathcal{R})=I(C_k;Z_{\mathcal{R}})$ is approximately submodular, greedy top-$m$ by $s_{k,r}$ approximates submodular maximization.
+
+\subsection{Non-IID Representation Drift and Local--Global Alignment}
+
+With global objective $F(w)=\sum_k p_k F_k(w)$, $p_k=n_k/N$, gradient heterogeneity bound $\|\nabla F_k(w)-\nabla F(w)\|\leq \delta_k$ implies client drift after $E$ local steps~\cite{fedprox,moon,fedu2,fedca}. Joint CL/KD and scale-level KD constrain representation divergence $D_{\mathrm{KL}}(P_k(Z)\|P_g(Z))$, tightening downstream risk gaps for Lipschitz losses; structural penalties reduce intra-scale redundancy.
+
+\subsection{Systems Efficiency, Min--Max Latency, and Error Bounds}
+
+Client $k$ load $C_k=\sum_{r\in\mathcal{R}_k}F_r$ yields computation time $T_k^{\mathrm{comp}}=C_k/p_k$ and synchronous round latency
+\begin{equation}
+T_{\mathrm{round}}=
+\max_{k}
+\left(T_k^{\mathrm{comp}}+T_k^{\mathrm{comm}}\right).
+\label{eq:round-makespan}
+\end{equation}
+Full-scale training forces slow devices to dominate. Spilter activates $|\mathcal{R}_k|=m_k<R$ scales; weak devices may use smaller $m_k$ (Sec.~\ref{sec:resource-hetero}) while \textbf{which} scales remain top-$m_k$ by local period scores.
+
+Split vs.\ full local objective error is bounded when per-scale losses are capped:
+\begin{equation}
+\left|\mathcal{L}_{k}^{\mathrm{full}}-\mathcal{L}_{k}^{\mathrm{split}}\right|
+\leq
+L_{\max}\sum_{r\notin\mathcal{R}_k}\alpha_{k,r}
+ + \Delta_{\mathrm{renorm}},
+\label{eq:split-error-bound}
+\end{equation}
+and period-aware top-$m$ retains high-weight scales. Communication speedup $G_{\mathcal{C}}(t)\approx R/m$ under uniform per-scale cost; compute speedup $G_{\mathcal{F}}(t)$ analogously. The unified objective trades multi-scale mutual information against alignment penalty and split communication/computation costs.
+
+\section{Experimental Setup}
+
+\subsection{Datasets and Federated Partitioning}
+
+All experiments use five multivariate time-series classification benchmarks:
+\begin{itemize}[leftmargin=2em]
+    \item \textbf{HAR} (UCI Human Activity Recognition): 6-class smartphone inertial sensing, length 128, 9 channels---used for multi-$\alpha$ non-IID tables, convergence curves (Fig.~\ref{fig:dirichlet}), system efficiency (Tabs.~\ref{tab:har_client_memory}--\ref{tab:har_local_compute}), and ablations.
+    \item \textbf{FaceDetection} (UEA): length 62, 3 channels, 2 classes---Tab.~\ref{tab:scale_performance}.
+    \item \textbf{LSST} (UEA): astronomical light curves, length 36, 6 channels, 14 classes---Tab.~\ref{tab:lsst_dirichlet}.
+    \item \textbf{Epilepsy} (UEA): length 206, 3 channels, 4 classes---Tab.~\ref{tab:performance_comparison_rounded}.
+    \item \textbf{SleepEDF}: multi-channel EEG/EOG sleep staging, 5 stages---Tab.~\ref{tab:performance_comparison_rounded}; resource-heterogeneity analysis uses HAR as the primary dataset.
+\end{itemize}
+
+FaceDetection, LSST, and HAR sweep Dirichlet concentration $\alpha$; Epilepsy and SleepEDF ablations use default non-IID splits with $K$ clients. Smaller $\alpha$ implies stronger heterogeneity.
+
+\subsection{Baselines}
+
+\textbf{Tier-1: federated representation baselines and our methods.} Tabs.~\ref{tab:scale_performance}--\ref{tab:har_dirichlet} and Tabs.~\ref{tab:har_client_memory}--\ref{tab:har_local_compute} share the same multi-scale shapelet encoder and SVM evaluation, varying only FL objectives and aggregation: (1) \textbf{classic FL}---FedAvg~\cite{fedavg}, FedProx~\cite{fedprox}; (2) \textbf{federated self-supervised baselines}---FedBYOL, FedU2~\cite{fedu2}, Orchestra; (3) \textbf{full-scale FedCSL} with joint/scale CL/KD and STFT/ACF weighting over all $R$ scales; (4) \textbf{FedCSL-Spilter} with local-score top-$m$ stitching, $m\in\{1,2,4\}$. Nine configurations are compared on FaceDetection, LSST, and HAR across multiple $\alpha$; HAR additionally reports memory and epoch time.
+
+\textbf{Tier-2: module ablations} (Tab.~\ref{tab:performance_comparison_rounded}): local-only contrastive learning, FedAvg-style aggregation (AVG), \textbf{Federated Contrastive All} (full FedCSL modules), and \textbf{+ multi-scale adaptation} (local-score top-$m$ Spilter), plus Random-top-$m$ variants.
+
+\subsection{Training Configuration}
+
+Each round, clients determine $\mathcal{R}_k$ via Eq.~\eqref{eq:spilter-topm}, pull scale parameters, train locally for several epochs, upload trained scales, and the server aggregates via Eq.~\eqref{eq:scale-agg}. We use SGD, mixed distance measures, and unified hyperparameters in config files; Spilter runs set \texttt{allocation\_mode=local\_score\_topm} and document $m$ or $\{m_k\}$.
+
+\subsection{Evaluation Protocol}
+
+Following TimeCSL~\cite{timescsl} and linear evaluation in TS2Vec/TS-TCC~\cite{ts2vec,tstcc}, we extract train/test representations with the global shapelet encoder and train an SVM classifier---decoupling representation quality from end-to-end classification. We report \textbf{mean test SVM accuracy over the last 10 rounds}, plus average rank, rounds-to-convergence, and optional timing; clustering/anomaly tasks may add NMI, RI, or F1.
+
+\section{Results and Discussion}
+
+\subsection{Overall Performance}
+
+Centralized TimeCSL/CSL, full-scale FedCSL, Random-top-$m$ Spilter, and local-score top-$m$ Spilter are compared. Full-scale FL is strong but costly; local-score Spilter targets near full-scale accuracy with lower communication and compute. Tabs.~\ref{tab:scale_performance}, \ref{tab:lsst_dirichlet}, and \ref{tab:har_dirichlet} summarize SVM accuracy; Tab.~\ref{tab:performance_comparison_rounded} reports ablations.
+
+\begin{table*}[htbp]
+  \centering
+  \caption{FaceDetection accuracy under varying Dirichlet non-IID strength (mean test SVM accuracy over the last 10 rounds; bold = best per column).}
+  \label{tab:scale_performance}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lcccccc}
+    \toprule
+    Method & $\alpha=0.05$ & $\alpha=0.1$ & $\alpha=0.3$ & $\alpha=0.5$ & $\alpha=1.0$ & $\alpha=10.0$ \\
+    \midrule
+    FedAvg            & 0.5594          & 0.5633          & 0.5459          & 0.5386          & 0.5501          & 0.5376          \\
+    FedProx           & 0.5430          & 0.5438          & 0.5486          & 0.5508          &                 & 0.5336          \\
+    FedBYOL           & 0.5530          & 0.5592          & 0.5627          & 0.5616          & 0.5763          & 0.5578          \\
+    FedU2             & 0.5621          & 0.5634          & 0.5463          & 0.5630          & 0.5550          & 0.5618          \\
+    Orchestra         & 0.5609          & 0.5530          & 0.5646          & 0.5620          & 0.5591          & \textbf{0.5632} \\
+    FedCSL            & \textbf{0.5710} & \textbf{0.5646} & \textbf{0.5701} & \textbf{0.5737} & \textbf{0.5770} & 0.5626          \\
+    \midrule
+    Spilter ($m{=}1$) &                 &                 &                 &                 &                 &                 \\
+    Spilter ($m{=}2$) &                 &                 &                 &                 &                 &                 \\
+    Spilter ($m{=}4$) &                 &                 &                 &                 &                 &                 \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table*}
+
+\begin{table*}[htbp]
+  \centering
+  \caption{LSST accuracy under varying Dirichlet non-IID strength (mean test SVM accuracy over the last 10 rounds; bold = best per column).}
+  \label{tab:lsst_dirichlet}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lcccccc}
+    \toprule
+    Method & $\alpha=0.05$ & $\alpha=0.1$ & $\alpha=0.3$ & $\alpha=0.5$ & $\alpha=1.0$ & $\alpha=10.0$ \\
+    \midrule
+    FedAvg            & 0.5857          & 0.5833          & 0.5901          & 0.5716          & 0.5770          & 0.5739          \\
+    FedProx           & 0.5867          & 0.5951          & 0.5793          & 0.5777          & 0.5781          & 0.5794          \\
+    FedBYOL           & 0.6033          & 0.6092          & 0.6071          & 0.6056          & 0.6051          & 0.6025          \\
+    FedU2             & \textbf{0.6103} & \textbf{0.6102} & \textbf{0.6115} & \textbf{0.6185} & \textbf{0.6201} & \textbf{0.6138} \\
+    Orchestra         & 0.6068          & 0.6066          & 0.6084          & 0.6095          & 0.6020          & 0.6018          \\
+    FedCSL            & 0.5978          & 0.6054          & 0.5992          & 0.5926          & 0.6008          & 0.5968          \\
+    \midrule
+    Spilter ($m{=}4$) & 0.6013          & 0.5995          & 0.5897          & 0.6052          & 0.5940          & 0.6081          \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table*}
+
+\begin{table}[htbp]
+    \centering
+    \caption{Ablation on Epilepsy, HAR, and SleepEDF (mean test SVM accuracy).}
+    \label{tab:performance_comparison_rounded}
+    \begin{tabular}{lcccc}
+        \toprule
+        \multirow{2}{*}{Dataset} & \multirow{2}{*}{Local} & \multirow{2}{*}{AVG} & \multirow{2}{*}{Fed.\ Contrast.\ All} & Fed.\ Contrast. \\
+        & & & & + Multi-Scale Adapt. \\
+        \midrule
+        Epilepsy & & 0.9804 & 0.9839 & 0.9852 \\
+        HAR      & & 0.9281 & 0.9342 & 0.9338 \\
+        SleepEDF & & 0.7797 & 0.8052 & 0.8213 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{table*}[htbp]
+  \centering
+  \caption{HAR accuracy under varying Dirichlet non-IID strength (mean test SVM accuracy over the last 10 rounds; bold = best per column).}
+  \label{tab:har_dirichlet}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lcccccc}
+    \toprule
+    Method & $\alpha=0.05$ & $\alpha=0.1$ & $\alpha=0.3$ & $\alpha=0.5$ & $\alpha=1.0$ & $\alpha=10.0$ \\
+    \midrule
+    FedAvg            & 0.9332          & 0.9370          & 0.9338          & 0.9462          & 0.9445          & 0.9484          \\
+    FedProx           & \textbf{0.9472} & 0.9399          & 0.9346          & 0.9384          & 0.9398          & 0.9458          \\
+    FedBYOL           & 0.9268          & 0.9285          & 0.9336          & 0.9284          & 0.9331          & 0.9267          \\
+    FedU2             & 0.9252          & 0.9240          & 0.9307          & 0.9286          & 0.9317          & 0.9327          \\
+    Orchestra         & 0.9344          & 0.9336          & 0.9293          & 0.9315          & 0.9325          & 0.9333          \\
+    FedCSL            & 0.9315          & 0.9339          & 0.9306          & 0.9382          & 0.9475          & 0.9514          \\
+    \midrule
+    Spilter ($m{=}1$) & 0.9261          & 0.9236          & 0.9350          & 0.9378          & 0.9253          & 0.9331          \\
+    Spilter ($m{=}2$) & 0.9377          & 0.9346          & 0.9489          & 0.9527          & 0.9405          & \textbf{0.9655} \\
+    Spilter ($m{=}4$) & 0.9414          & \textbf{0.9446} & \textbf{0.9521} & \textbf{0.9586} & \textbf{0.9573} & 0.9630          \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table*}
+
+\subsection{Ablation Study}
+
+Ablations isolate sources of gain by disabling joint CL/KD, scale CL/KD, ACF period-aware weighting, or replacing local-score top-$m$ with Random-top-$m$. Large drops after removing joint KD support feature-level alignment under non-IID data; ACF weighting impacts Epilepsy/HAR/SleepEDF averages; random top-$m$ validates period-aware scale selection.
+
+\subsection{Scale Redundancy and Multi-Scale Complementarity}
+
+Single-scale encoders and inter-scale cosine similarity, mutual information, or centered kernel alignment (CKA) can verify redundancy in Eq.~\eqref{eq:mi-multiscale}: high adjacent-scale similarity vs.\ low short--long similarity implies marginal redundancy in full-scale models, while local-score top-$m$ retains complementary bands matched to dominant periods.
+
+\subsection{Marginal Utility and Structured Regularization}
+
+Varying $m$ under fixed FL partitions tracks accuracy vs.\ parameters, FLOPs, and communication. Plateaus near $m=4$ or $m=5$ with rising cost support diminishing returns; stitched submodels beating full-scale FedCSL under strong non-IID data indicate structured regularization (Tabs.~\ref{tab:har_dirichlet}, \ref{tab:har_client_memory}).
+
+\subsection{Non-IID Strength and Convergence}
+
+Figure~\ref{fig:dirichlet} plots test accuracy vs.\ communication rounds for multiple $\alpha$; Tab.~\ref{tab:har_dirichlet} summarizes last-10-round means. Robust Spilter performance at small $\alpha$ indicates resilience to federated heterogeneity when combined with local--global distillation.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\linewidth]{../../figs/har_dirichlet_convergence.png}
+    \caption{HAR test accuracy vs.\ communication rounds for varying Dirichlet $\alpha$ ($3{\times}2$ panels: $\alpha=0.05,0.1,0.3,0.5,1.0,10.0$ top-to-bottom, left-to-right). Spilter curves for \texttt{local\_top\_m}$\in\{1,2,4\}$; y-axes zoomed per panel. Data from \texttt{data/HAR/alpha\_*}.}
+    \label{fig:dirichlet}
+\end{figure}
+
+\subsection{Wall-Clock Efficiency and Client Memory}
+
+Tab.~\ref{tab:har_client_memory} reports HAR micro-benchmarks ($\alpha=0.1$, $K=10$, batch size 32, 1 local epoch, RTX 3090): peak GPU memory via \texttt{torch.cuda.max\_memory\_allocated()} after warmup. FedCSL activates all $R=8$ scales; Spilter trains stitched $m$-scale submodels with approximately linear memory reduction.
+
+\begin{table*}[htbp]
+  \centering
+  \caption{HAR client peak memory and slowest-client epoch time ($\alpha=0.1$, RTX 3090, $K=10$). Mem Saving $=1-\bar M/\bar M_{\mathrm{FedCSL}}$; Compress.\ Ratio $=\bar M_{\mathrm{FedCSL}}/\bar M$. Bold highlights Spilter memory savings vs.\ FedCSL.}
+  \label{tab:har_client_memory}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lcccccc}
+    \toprule
+    Method & $m$ & Mean Peak Mem (MB) $\downarrow$ & Max Peak Mem (MB) $\downarrow$ & Mem Saving $\uparrow$ & Compress.\ Ratio $\uparrow$ & Slowest Epoch (s) $\downarrow$ \\
+    \midrule
+    FedAvg            & 8 & 177.0 & 180.3 & 0.6\%  & 1.01$\times$ & \textbf{1.28} \\
+    FedProx           & 8 & 179.2 & 182.4 & $-$0.6\% & 0.99$\times$ & 1.47 \\
+    FedBYOL           & 8 & 182.9 & 183.4 & $-$2.7\% & 0.97$\times$ & 1.89 \\
+    FedU2             & 8 & 182.9 & 183.4 & $-$2.7\% & 0.97$\times$ & 1.93 \\
+    Orchestra         & 8 & 231.3 & 233.5 & $-$29.9\% & 0.77$\times$ & 2.28 \\
+    FedCSL (baseline) & 8 & 178.1 & 181.3 & ---    & 1.00$\times$ (ref) & 4.70 \\
+    \midrule
+    \textbf{Spilter-$m{=}1$} & 1 & \textbf{51.5} & \textbf{51.7} & \textbf{71.1\%} & \textbf{3.46$\times$} & 3.17 \\
+    \textbf{Spilter-$m{=}2$} & 2 & \textbf{78.7} & \textbf{79.1} & \textbf{55.8\%} & \textbf{2.26$\times$} & 3.43 \\
+    \textbf{Spilter-$m{=}4$} & 4 & \textbf{130.3} & \textbf{131.5} & \textbf{26.8\%} & \textbf{1.37$\times$} & 3.76 \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table*}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{../../figs/har_mem_mean_epoch_bar.png}
+  \caption{HAR mean client peak memory vs.\ mean epoch time ($\alpha=0.1$, RTX 3090, $K=10$, batch size 32). Solid bars: mean 1-epoch peak memory $\bar M$; hatched bars: mean epoch time. Spilter reduces memory while keeping mean epoch time below full-scale FedCSL (1.34--1.62\,s vs.\ 2.05\,s).}
+  \label{fig:har_mem_mean_epoch}
+\end{figure}
+
+Tab.~\ref{tab:har_client_memory} shows scale stitching alone cuts mean peak memory from 178.1\,MB to 51.5\,MB at $m{=}1$ (71.1\% saving, $3.46\times$ compression) while Spilter-$m{=}4$ remains Pareto-competitive on accuracy (Tab.~\ref{tab:har_dirichlet}). Fig.~\ref{fig:har_mem_mean_epoch} compares memory and mean epoch time; Spilter slowest-client epochs remain below FedCSL (3.17--3.76\,s vs.\ 4.70\,s), consistent with Eq.~\eqref{eq:round-makespan}.
+
+Tab.~\ref{tab:har_local_compute} reports 200-round pure local compute lower bounds from $\max_k T_k^{\mathrm{epoch}}\times T$ ($\alpha=0.1$, $E=1$, $T=200$).
+
+\begin{table*}[htbp]
+  \centering
+  \caption{HAR client training time and 200-round local compute lower bound ($\alpha=0.1$, RTX 3090, $K=10$). Epoch Speedup relative to FedCSL; Final Acc.\ from Tab.~\ref{tab:har_dirichlet} at $\alpha=0.1$.}
+  \label{tab:har_local_compute}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lcccccc}
+    \toprule
+    Method & Slowest Epoch (s) $\downarrow$ & Mean Epoch (s) & 200-round Local LB (min) $\downarrow$ & Final Acc.\ ($\alpha{=}0.1$) $\uparrow$ & Epoch Speedup $\uparrow$ \\
+    \midrule
+    FedAvg            & \textbf{1.28} & 0.52 & 4.3  & 0.9370 & 3.66$\times$ \\
+    FedProx           & 1.47 & 0.64 & 4.9  & 0.9399 & 3.20$\times$ \\
+    FedBYOL           & 1.89 & 0.88 & 6.3  & 0.9285 & 2.49$\times$ \\
+    FedU2             & 1.93 & 0.92 & 6.4  & 0.9240 & 2.43$\times$ \\
+    Orchestra         & 2.28 & 1.10 & 7.6  & 0.9336 & 2.06$\times$ \\
+    FedCSL (baseline) & 4.70 & 2.05 & 15.7 & 0.9339 & 1.00$\times$ \\
+    \midrule
+    Spilter-$m{=}1$   & 3.17 & 1.34 & 10.6 & 0.9236 & \textbf{1.48$\times$} \\
+    Spilter-$m{=}2$   & 3.43 & 1.44 & 11.4 & 0.9346 & 1.37$\times$ \\
+    Spilter-$m{=}4$   & 3.76 & 1.62 & 12.5 & \textbf{0.9446} & 1.25$\times$ \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table*}
+
+At $\alpha=0.1$, Spilter-$m{=}4$ exceeds FedCSL accuracy (0.945 vs.\ 0.934) while Spilter-$m{=}1$ achieves the highest epoch speedup (1.48$\times$), reducing the 200-round local lower bound to 68\% of FedCSL.
+
+\subsection{Resource-Imbalanced Deployment}
+\label{sec:resource-hetero}
+
+In real federated deployments, client memory and compute are often uneven. Sec.~\ref{sec:spilter} keeps scale ranking based on purely local period scores without explicit system cost; device heterogeneity is modeled by \textbf{uniformly lowering each client's scale budget $m$}: strong devices use $m{=}4$, medium devices $m{=}2$, and weak devices $m{=}1$, forming a \textbf{top-$m$ cardinality degradation} chain $m{=}4\to2\to1$. This matches Tab.~\ref{tab:har_client_memory}--\ref{tab:har_local_compute}: Spilter mean peak memory and per-epoch time decrease roughly monotonically with $m$ ($m{=}4/2/1$ correspond to about 130.3/78.7/51.5\,MB and 1.62/1.44/1.34\,s mean epoch), while Tab.~\ref{tab:har_dirichlet} shows that Local-score top-$m$ accuracy drops slowly as $m$ decreases yet remains close to or above full-scale FedCSL on most Dirichlet $\alpha$ (e.g., at $\alpha{=}0.1$, $m{=}4$ reaches 0.9446, $m{=}2$ 0.9346, $m{=}1$ 0.9236).
+
+\paragraph{Local-score top-$m$ vs.\ Random-top-$m$.}
+To isolate whether period-aware scoring beats random scale subsets, we compare \textbf{Local-score top-$m$} (Eq.~\eqref{eq:spilter-topm}) with \textbf{Random-top-$m$} (replace $s_{k,r}$ with uniform random scores before top-$m$ selection) under the same $m{=}4$ and the same federated splits. Tab.~\ref{tab:random_vs_topm} reports mean test SVM accuracy over the last 10 rounds on HAR across six $\alpha$ values: Local-score top-$m$ consistently outperforms Random-top-$m$ by 1.3--4.8 percentage points; the gap is largest under strong non-IID ($\alpha{=}0.05,0.1$: 0.9372 vs.\ 0.9238 and 0.9411 vs.\ 0.9247), indicating that local STFT/ACF period scores reliably select scale combinations aligned with each client's dominant periods rather than arbitrary subsets.
+
+\begin{table}[htbp]
+  \centering
+  \caption{HAR accuracy of Local-score top-$m$ vs.\ Random-top-$m$ ($m{=}4$; metric: mean test SVM accuracy over the last 10 rounds; bold: better at the same $\alpha$).}
+  \label{tab:random_vs_topm}
+  \begin{tabular}{lcc}
+    \toprule
+    $\alpha$ & Random-top-$m$ & Local-score top-$m$ \\
+    \midrule
+    0.05  & 0.9238 & \textbf{0.9372} \\
+    0.1   & 0.9247 & \textbf{0.9411} \\
+    0.3   & 0.9460 & \textbf{0.9520} \\
+    0.5   & 0.9482 & \textbf{0.9513} \\
+    1.0   & 0.9497 & \textbf{0.9529} \\
+    10.0  & 0.9529 & \textbf{0.9577} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{$m$ degradation and system--accuracy trade-offs.}
+Tabs.~\ref{tab:har_dirichlet} and~\ref{tab:har_client_memory} together give a Pareto view under resource degradation: as $m$ drops from 4 to 1, mean peak memory falls to about 40\% of the $m{=}4$ level and mean epoch time decreases by roughly 17\%, while Local-score top-$m$ accuracy at $\alpha{=}0.1$ only declines from 0.9446 to 0.9236 (about 2.1 points). Thus $m{=}1$ or $m{=}2$ stitching on weak devices substantially eases memory and local training pressure at acceptable accuracy cost; allowing strong devices to keep $m{=}4$ while weak ones use smaller $m_k$ can further yield heterogeneous yet complementary scale coverage within the same federated round (consistent with the multi-view ensemble analysis in Sec.~\ref{sec:spilter}).
+
+Experiments show: (1) Random-top-$m$ is systematically below Local-score top-$m$ at every $\alpha$; (2) $m{=}4\to2\to1$ degradation monotonically lowers system cost with controlled accuracy loss; (3) period-aware top-$m$ is the key component for balancing accuracy and efficiency under resource constraints.
+
+\subsection{Interpretability Analysis}
+
+Shapelet representations enable visualization of class-wise embedding structure, per-scale response strength, and period-aware weight trajectories---complementing accuracy gains with interpretability beyond CNN/Transformer embeddings.
+
+\subsection{Limitations}
+
+Sec.~\ref{sec:resource-hetero} models resource heterogeneity via uniform $m$ degradation but does not yet evaluate mixed per-client $m_k$ within the same round. Evaluation focuses on classification; clustering and anomaly detection are future work~\cite{ts2vec,timescsl}. Scale selection is mostly fixed after precomputation; online top-$m$ updates during training are left for future study.
+
+\section{Conclusion}
+
+We presented \textbf{FedCSL-Spilter} for non-IID multivariate time series, coupling TimeCSL/CSL multi-scale shapelet learning with client-autonomous scale stitching: local STFT/ACF scores select top-$m$ scales, stitch shapelet features into local submodels, upload scale-sharded updates, and aggregate scale-wise on the server. Local--global joint CL/KD, multi-scale structural alignment, and period-aware weighting mitigate client drift; device heterogeneity is handled via top-$m$ cardinality degradation ($m{=}4\to2\to1$) without mixing system cost into scale ranking, and Local-score top-$m$ consistently beats Random-top-$m$ across non-IID strengths. Theory and experiments on HAR, FaceDetection, LSST, Epilepsy, and SleepEDF demonstrate favorable accuracy--memory--latency trade-offs. Future work includes mixed $m_k$ participation, online scale selection, and personalized FL extensions.

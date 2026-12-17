@@ -1,0 +1,1081 @@
+%%
+%% FedCSL -- ACM sigconf article.
+%% Canonical filename: fedcsl_acm.tex (this file is kept identical).
+%% Compile with:  tectonic -X compile fedcsl_acm.tex
+%%
+\documentclass[sigconf]{acmart}
+
+\AtBeginDocument{%
+  \providecommand\BibTeX{{%
+    Bib\TeX}}}
+
+%% Rights information: replace with the values from the rights confirmation
+%% e-mail once the paper is accepted.
+\setcopyright{acmlicensed}
+\copyrightyear{2026}
+\acmYear{2026}
+\acmDOI{XXXXXXX.XXXXXXX}
+\acmConference[Submitted]{ACM Conference (under review)}{2026}{Harbin, China}
+\acmISBN{978-1-4503-XXXX-X/2026/06}
+
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{enumitem}
+
+\begin{document}
+
+\title[FedCSL]{FedCSL: Federated Contrastive Shapelet Learning with
+Capacity-Aware Multi-Scale Pruning}
+
+\author{Xiongfei Li}
+\affiliation{%
+  \institution{Harbin Institute of Technology}
+  \city{Harbin}
+  \country{China}}
+\email{author@example.com}   % TODO: replace with the real address before submission
+
+\renewcommand{\shortauthors}{Li}
+
+\begin{abstract}
+Multivariate time series (MTS) in activity recognition, industrial monitoring,
+and clinical diagnosis are distributed across clients, label-scarce, and
+non-IID. Federated learning keeps raw series local, but parameter averaging
+alone lets client representations drift, and a multi-scale shapelet encoder is
+expensive to train even when the uploaded model is no larger than a standard
+network.
+
+We present \textbf{FedCSL}, which separates representation learning from
+compute control. On the representation side, every client trains a multi-scale
+shapelet encoder with local InfoNCE, local--global joint contrastive learning
+and knowledge distillation, scale-level contrastive learning and distillation,
+and optional STFT/ACF period weights. The server averages the full parameter
+vector, so the model payload stays $\Theta(|\theta|)$. On the systems side, a
+local SAX pass estimates how many shapelet slots each scale can support and
+decodes a per-client slot budget (spread, top-$K$, joint, or mass). Inactive
+slots are skipped in the forward pass. A larger spread prune ratio $\rho$
+therefore shortens local training; the capacity mask does not shrink the
+uploaded state. On HAR, full FedCSL is competitive with federated baselines (FedAvg,
+FedProx, FedBYOL, FedU2, Orchestra) in downstream SVM accuracy. Under a fixed
+timing protocol its mean per-round training time is $38.69$\,s, against
+$19.64$\,s for FedAvg; spread pruning lowers that time to $28.12$\,s at
+$\rho{=}0.50$ and to $15.29$\,s at $\rho{=}0.875$. Accuracy of the pruned
+variants is left to a matched follow-up.
+\end{abstract}
+
+\begin{CCSXML}
+<ccs2012>
+   <concept>
+       <concept_id>10010147.10010257.10010293.10010294</concept_id>
+       <concept_desc>Computing methodologies~Neural networks</concept_desc>
+       <concept_significance>500</concept_significance>
+   </concept>
+   <concept>
+       <concept_id>10010147.10010257.10010282.10011304</concept_id>
+       <concept_desc>Computing methodologies~Learning paradigms</concept_desc>
+       <concept_significance>500</concept_significance>
+   </concept>
+   <concept>
+       <concept_id>10002951.10003227</concept_id>
+       <concept_desc>Information systems~Data mining</concept_desc>
+       <concept_significance>300</concept_significance>
+   </concept>
+   <concept>
+       <concept_id>10011007.10011006.10011041</concept_id>
+       <concept_desc>Software and its engineering~Distributed systems organizing principles</concept_desc>
+       <concept_significance>300</concept_significance>
+   </concept>
+   <concept>
+       <concept_id>10010147.10010341.10010349</concept_id>
+       <concept_desc>Computing methodologies~Distributed artificial intelligence</concept_desc>
+       <concept_significance>300</concept_significance>
+   </concept>
+</ccs2012>
+\end{CCSXML}
+
+\ccsdesc[500]{Computing methodologies~Neural networks}
+\ccsdesc[500]{Computing methodologies~Learning paradigms}
+\ccsdesc[300]{Information systems~Data mining}
+\ccsdesc[300]{Software and its engineering~Distributed systems organizing principles}
+\ccsdesc[300]{Computing methodologies~Distributed artificial intelligence}
+
+\keywords{federated learning; multivariate time series; shapelet;
+contrastive learning; knowledge distillation; capacity-aware pruning;
+SAX; non-IID data}
+
+\maketitle
+
+%%--------------------------------------------------------------------
+\section{Introduction}
+%%--------------------------------------------------------------------
+
+Time series analysis is a core topic in artificial intelligence and data mining,
+with applications in smart manufacturing, EEG diagnosis, human activity
+recognition, financial forecasting, and industrial alerting. Unlike static
+tabular data, time series encode temporal dependencies, periodic structure, and
+cross-scale patterns in addition to multivariate observations. Learning
+discriminative, transferable, and interpretable temporal representations
+therefore remains a central challenge.
+
+Unsupervised representation learning has advanced rapidly on this problem.
+Contrastive methods construct positive--negative relations across augmented
+views and capture intrinsic consistency in feature space, improving downstream
+classification, clustering, and anomaly detection~\cite{ts2vec,tstcc,tfc}.
+Later work extends self-supervision through masked modelling~\cite{simmtm},
+time--frequency consistency~\cite{tfc}, soft contrastive
+relations~\cite{softclt}, and revisited positive/negative construction
+strategies~\cite{timesurl}. TimeCSL/CSL further shows that
+\emph{shapelets}---interpretable subsequence patterns---can be coupled with
+contrastive learning to form a general unsupervised shapelet representation
+framework~\cite{timescsl}, which is attractive for interpretability and
+transferability~\cite{interpgn,unishape}. Most of these methods, however, use
+CNN/Transformer backbones~\cite{fcnbaseline,timesnet} that were not designed for
+variable-length, strongly periodic series.
+
+In practice, large volumes of time-series data cannot be centralized: medical,
+physiological, sensing, and edge data live on different clients and are
+privacy-sensitive. Federated learning exchanges parameters or representations
+instead of raw data~\cite{fedavg}, and proximal or contrastive
+regularization~\cite{fedprox,moon} mitigates client drift. Federated
+representation learning for multivariate time series---especially interpretable
+shapelet learning---remains underexplored~\cite{fedst,fedtsc}.
+
+Porting centralized TimeCSL/CSL to this setting raises two coupled problems.
+First, client data are non-IID across users, devices, and environments. Local
+InfoNCE plus parameter averaging overfits local modes and leaves clients in
+incompatible semantic coordinates. Second, a multi-scale shapelet encoder
+assigns a fixed slot budget to every scale. Sliding-window matching of unused
+slots dominates local compute, even though the communication payload of a full
+model is the same order as FedAvg. The representation problem and the compute
+problem should be solved by different mechanisms: a loss that aligns clients,
+and a mask that skips slots the local series do not support.
+
+Prior heterogeneous FL adapts width or depth
+(HeteroFL~\cite{heterofl}, FjORD~\cite{fjord}, DepthFL~\cite{depthfl},
+ScaleFL~\cite{scalefl}), co-trains large and small models
+(InclusiveFL~\cite{inclusivefl}, AdaptiveFL~\cite{adaptivefl}), or prunes
+neurons with self-distillation (FlexFL~\cite{flexfl}). Those designs target
+generic CNN/Transformer backbones. For shapelets, the natural unit of waste is
+the per-scale slot.
+
+We propose \textbf{FedCSL}. The contributions are:
+
+\begin{enumerate}
+  \item \textbf{Representation.} A federated contrastive shapelet objective for
+        non-IID MTS: a multi-scale shapelet encoder, local InfoNCE,
+        local--global joint contrastive learning and knowledge distillation,
+        scale-level contrastive learning and distillation, and optional
+        STFT/ACF period weights. Aggregation is a full-model, sample-weighted
+        average. The model payload remains $\Theta(|\theta|)$.
+  \item \textbf{Capacity-aware pruning.} A local SAX discovery builds a scale
+        marginal $p(r)$ and a within-scale slot distribution, then decodes a
+        per-client, per-scale slot budget. Inactive slots are skipped in the
+        forward pass, so a higher spread ratio $\rho$ reduces training time.
+        The mask does not shrink the uploaded parameters.
+  \item \textbf{Experiments.} Downstream SVM accuracy and label efficiency of
+        full FedCSL against FedAvg, FedProx, FedBYOL, FedU2, and Orchestra, plus
+        per-round training times for full FedCSL and spread pruning on HAR and
+        four smaller MTS sets. Pruned accuracy is not claimed.
+\end{enumerate}
+
+%%--------------------------------------------------------------------
+\section{Related Work}
+%%--------------------------------------------------------------------
+
+\subsection{Unsupervised Time-Series Representation Learning}
+
+Unsupervised time-series representation learning seeks general temporal
+embeddings without labels. Early reconstruction, forecasting, and autoencoder
+approaches emphasize local reconstruction error but do not necessarily yield
+discriminative downstream features~\cite{simmtm}. Contrastive learning maximizes
+agreement across augmented views while separating negatives: TS2Vec performs
+hierarchical contextual contrast~\cite{ts2vec}; TS-TCC combines temporal and
+contextual contrast~\cite{tstcc}; TF-C enforces time--frequency
+consistency~\cite{tfc}; SoftCLT mitigates over-repulsion of neighbouring
+samples~\cite{softclt}; TimesURL revisits positive--negative construction and
+SSCL losses~\cite{timesurl}; SimMTM extends self-supervision via masked
+modelling and manifold neighbour reconstruction~\cite{simmtm}. A complementary
+line builds models around interpretable subsequence patterns such as
+shapelets~\cite{interpgn,unishape}; TimeCSL/CSL couples shapelets with
+contrastive learning across scales and similarity
+measures~\cite{timescsl}, enabling visualization and task transfer beyond
+black-box embeddings.
+
+\subsection{Federated Time-Series Learning and Knowledge Distillation}
+
+Federated time-series learning must train collaboratively without sharing raw
+data~\cite{fedavg}. Most prior work targets supervised classification through
+parameter averaging, personalization, distillation, or transfer~\cite{fedkdsurvey}.
+FedST proposes a secure federated shapelet
+transformation~\cite{fedst}; FedTSC embeds interpretable TSC models in
+FL~\cite{fedtsc}; EFDLS applies federated distillation to multi-task time-series
+classification with feature-level teacher--student alignment~\cite{efdls}.
+These results indicate that parameter averaging alone is insufficient under
+strong temporal heterogeneity, and that feature-level distillation and semantic
+alignment matter~\cite{moon,fedx}.
+
+Cross-domain federated unsupervised representation learning is also active.
+FedCA aligns cross-client representations for federated unsupervised
+representation learning~\cite{fedca}; FedMoCo adapts MoCo to decentralized
+medical imaging~\cite{fedmoco}; FedX uses bidirectional KD and local--global
+contrast~\cite{fedx}; FedU2 identifies representation collapse and
+representation-space inconsistency in federated unsupervised learning and gives
+a unified aggregation scheme~\cite{fedu2}. On the supervised side, MOON adds
+model-level contrast~\cite{moon}, FedProc and FedPCL construct contrastive
+signals from class prototypes~\cite{fedproc,fedpcl}, and CDL suppresses
+heterogeneity across vehicles~\cite{fedcdl}. FLESD performs similarity
+distillation on the server side~\cite{flesd}; FLPD and FedRCIL offer
+communication-efficient distillation variants~\cite{flpd,fedrcil}, while
+FedCOG~\cite{fedcog}, MrTF~\cite{mrtf}, FedIOCD~\cite{fediocd}, and
+FedNoRo~\cite{fednoro} broaden the boundary of federated distillation.
+
+Most of these methods assume a supervised objective or visual unsupervised
+learning; few study unsupervised shapelet representation directly. We target
+general temporal representations in FL---learn an interpretable embedding space
+first, then solve downstream tasks---which inherits the strengths of
+TimeCSL~\cite{timescsl} and suits label-scarce settings~\cite{fedsmall}.
+
+\subsection{Heterogeneous Federated Models and Capacity Control}
+
+Real FL systems cannot assume uniform client capacity: bandwidth, device
+heterogeneity, and client scale constrain what each node can train. Oort and
+FedCS show that statistical utility, device speed, bandwidth, and training
+latency jointly determine time-to-accuracy~\cite{oort,fedcsadaptive}. We adopt
+this systems view for local compute, and we do not study client sampling.
+
+Heterogeneous FL derives multiple submodels from one global model: HeteroFL
+shrinks width~\cite{heterofl}; DepthFL varies depth~\cite{depthfl}; FjORD uses
+ordered dropout to obtain nested submodels~\cite{fjord}; ScaleFL adapts width and
+depth jointly~\cite{scalefl}; InclusiveFL and AdaptiveFL co-train large and small
+models with distillation~\cite{inclusivefl,adaptivefl}; FlexFL estimates neuron
+redundancy and prunes adaptively with self-KD~\cite{flexfl}. Those methods show
+that submodel granularity is a first-order efficiency factor, and that pruning
+can cut local work when many units are redundant.
+
+For a shapelet encoder the redundant unit is a slot at a given scale, not a
+channel or a layer. FedCSL keeps a single full parameter vector so that
+aggregation stays a sample-weighted average and the payload stays
+$\Theta(|\theta|)$. Compute is reduced by a capacity mask: SAX motif evidence on
+local data sets how many slots each scale may run, and the forward skips the
+rest (Sec.~\ref{sec:capacity}). The mask is fixed before training. It is a
+compute control, separate from the contrastive loss that aligns non-IID
+clients.
+
+%%--------------------------------------------------------------------
+\section{Problem Formulation}
+%%--------------------------------------------------------------------
+
+\subsection{Federated Setting}
+
+Consider a central server and $K$ clients. Client $k$ holds local multivariate
+time-series data
+\begin{equation}
+D_k = \{x_{k,i}\}_{i=1}^{n_k}, \qquad x_{k,i}\in\mathbb{R}^{C\times T},
+\end{equation}
+where $C$ is the number of channels, $T$ the sequence length, and $n_k$ the local
+sample size; $N=\sum_{k=1}^{K} n_k$. Clients are typically non-IID,
+\begin{equation}
+P_k(x)\neq P_j(x),\quad k\neq j,
+\end{equation}
+reflecting differences in label distribution, temporal scale, periodicity,
+amplitude, and local noise. We later instantiate heterogeneity with Dirichlet
+partitions of concentration $\alpha$, where smaller $\alpha$ means stronger
+heterogeneity.
+
+\subsection{Objective}
+
+We do not train an end-to-end classifier. Instead we learn a federated shapelet
+encoder $f(\cdot;w)$ that maps a raw series to an interpretable representation,
+\begin{equation}
+z = f(x;w)\in\mathbb{R}^{d},
+\end{equation}
+and evaluate it with a downstream classifier (SVM), following TimeCSL's decoupled
+``representation + task analyzer'' paradigm~\cite{timescsl}. The learning goal is
+a single global encoder that stays aligned across non-IID clients. A secondary
+goal is to cut the local sliding-window cost of scales and slots that the
+client's own series do not support, without changing the order of the model
+payload.
+
+\subsection{Overall Pipeline}
+
+Figure~\ref{fig:framework} summarizes FedCSL. The server holds one global
+shapelet encoder and aggregates full client models by sample size. Each client
+trains on two augmented views with local contrastive learning, local--global
+joint contrastive learning and distillation, and scale-level alignment. Optional
+STFT/ACF statistics reweight the scale losses. Independently of the loss, a
+client may load a capacity plan: SAX discovery on local windows produces slot
+budgets, and the forward computes only active slots. Clients still upload the
+full parameter vector. After training, representations are read out and scored
+by a downstream SVM.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/framework.png}
+  \caption{FedCSL framework. \textbf{Server:} sample-weighted aggregation of
+  full client models into the global shapelet encoder $w_g$; downstream
+  evaluation trains an SVM on extracted representations. \textbf{Client $k$:}
+  two augmented views $x_q,x_k$ pass through the multi-scale shapelet encoder.
+  A capacity plan (SAX discovery $\rightarrow$ slot budgets) skips inactive
+  slots inside each scale during the forward pass. An alignment node applies
+  $\mathcal{L}_{\text{local}}$, $\mathcal{L}_{\text{joint-CL}}$, and
+  $\mathcal{L}_{\text{joint-KD}}$ on the resulting embedding, and scale-level
+  CL/KD inside each scale. The period module (STFT for short--medium scales,
+  ACF for medium--long scales) supplies weights $\boldsymbol{\pi}$ for the
+  multi-scale losses. The uploaded payload remains the full parameter vector.}
+  \label{fig:framework}
+\end{figure*}
+
+%%--------------------------------------------------------------------
+\section{Method}
+%%--------------------------------------------------------------------
+
+\subsection{Multi-Scale Shapelet Encoder}
+
+We adopt the multi-scale shapelet representation of TimeCSL/CSL. For input
+length $T$, $R$ scales are sampled uniformly in $[0.1T,0.8T]$, each with a fixed
+number of shapelets; the encoder supports Euclidean distance, cosine similarity,
+cross-correlation, and mixed measures. Let
+$\mathcal{S}^{(r)}=\{s^{(r)}_{j}\}_{j=1}^{M_r}$ denote the shapelets at scale $r$.
+The embedding concatenates per-scale responses,
+\begin{equation}
+z = \bigl[z^{(1)},z^{(2)},\dots,z^{(R)}\bigr],
+\end{equation}
+where $z^{(r)}$ collects the best-match responses to all shapelets at scale $r$.
+Multi-scale shapelets capture local transients, meso-scale dynamics, and
+long-range dependencies while remaining interpretable through explicit
+subsequence patterns. Figure~\ref{fig:shapelet-concept} illustrates the
+primitives on a real sample: a raw HAR series together with the learned
+shapelet templates of three scales, and the sequence--shapelet distance that
+drives the encoding.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\columnwidth]{figures/shapelet_multiscale_concept.png}
+  \caption{Multi-scale shapelet primitives on a HAR sample. The grey curve is
+  one channel of a raw series; the colored curves are the learned shapelet
+  templates (mean envelopes over channels) of three scales, matched onto the
+  segment of the signal each scale models. The double-headed arrow marks the
+  sequence--shapelet distance on which the encoding is based.}
+  \label{fig:shapelet-concept}
+\end{figure}
+
+\subsection{Local Instance-Level Contrastive Learning}
+\label{sec:local-cl}
+
+Each client constructs two augmented views (noise, cropping, pooling,
+quantization, time warping) following TS2Vec/TS-TCC~\cite{ts2vec,tstcc}. For
+input $x$ with views $x_q,x_k$,
+\begin{equation}
+q = f(x_q;w_k),\qquad k = f(x_k;w_k).
+\end{equation}
+After normalization, the local InfoNCE-style objective is
+\begin{equation}
+\mathcal{L}_{\text{local}} = \mathrm{CE}\!\left(\frac{qk^\top}{\tau}, y\right),
+\end{equation}
+with temperature $\tau$ and positive-pair labels $y$; it encourages view
+consistency and inter-sample separability.
+
+\subsection{Local--Global Joint Contrastive Learning and Distillation}
+\label{sec:joint-clkd}
+
+Under non-IID FL, local instance contrast alone may optimize clients in
+incompatible semantic coordinates~\cite{fedu2}. Inspired by MOON~\cite{moon},
+FedX~\cite{fedx}, and FLESD~\cite{flesd}, we treat the previous global model as a
+semantic teacher with representations
+\begin{equation}
+q_g = f(x_q; w_g),\qquad k_g = f(x_k; w_g),
+\end{equation}
+and add
+\begin{equation}
+\mathcal{L}_{\text{joint-CL}} = \mathrm{CE}\!\left(\frac{q_gk^\top}{\tau}, y\right),
+\end{equation}
+\begin{equation}
+\mathcal{L}_{\text{joint-KD}} = D_{\mathrm{KL}}(q \,\|\, q_g) + D_{\mathrm{KL}}(k \,\|\, k_g),
+\end{equation}
+where $D_{\mathrm{KL}}$ is computed on similarity matrices. These terms preserve
+local temporal adaptability while anchoring clients to a shared global semantic
+space.
+
+\subsection{Multi-Scale Structural Constraints and Scale-Level Distillation}
+\label{sec:scale-constr}
+
+Global-level distillation does not by itself align individual scale subspaces.
+We therefore add scale-local / scale-global terms that compare each scale of the
+local encoder with the same scale of the global encoder:
+\begin{equation}
+\mathcal{L}_{\text{scale-CL}} = \sum_{r=1}^{R}\alpha_r \,
+\mathrm{CE}\!\left(\frac{q_g^{(r)}(k^{(r)})^\top}{\tau}, y\right),
+\label{eq:scale-cl}
+\end{equation}
+\begin{equation}
+\mathcal{L}_{\text{scale-KD}} = \sum_{r=1}^{R}\alpha_r \left[
+D_{\mathrm{KL}}\!\left(q^{(r)} \,\|\, q_g^{(r)}\right)+
+D_{\mathrm{KL}}\!\left(k^{(r)} \,\|\, k_g^{(r)}\right)\right].
+\end{equation}
+The weight $\alpha_r$ is period-aware when period weighting is enabled
+(Sec.~\ref{sec:period-score}) and uniform otherwise. Following CSL/TimeCSL,
+covariance off-diagonal penalties on $Z^{(r)}$ reduce channel redundancy within
+each scale, forming a structural alignment loss
+$\mathcal{L}_{\text{structure}}$ that counteracts collapse and scale redundancy.
+When a capacity mask is loaded, a scale with no active slots is omitted from
+these sums because it produces no features (Sec.~\ref{sec:capacity}).
+
+\subsection{Period-Aware Multi-Scale Weighting}
+\label{sec:period-score}
+
+Dominant periods and frequencies vary across datasets and channels, whereas the
+encoder extracts patterns at $R$ discrete lengths. Equal weighting wastes
+gradients on scales mismatched to local spectra. At each training step we call
+the period score on the current batch to produce non-negative weights
+aligned with the $R$ reference scales, used as $\alpha_r$ in
+Eq.~\eqref{eq:scale-cl} and in scale-level KD. The module is optional; with it
+disabled, $\alpha_r$ is uniform.
+
+\paragraph{Reference scales and discrete anchors.}
+Normalized anchors $\rho_r=\rho_{\min}+\frac{r-1}{R-1}(\rho_{\max}-\rho_{\min})$
+with $\rho_{\min}=0.1$, $\rho_{\max}=0.8$ map to target lengths
+$\tau_r=\lfloor \rho_r L \rfloor$, matching the multi-scale shapelet
+configuration. These length anchors are unrelated to the capacity prune ratio
+introduced in Sec.~\ref{sec:capacity}.
+
+\paragraph{STFT branch (short--medium scales).}
+For up to $k=\min(9,K)$ channels per sample we compute the STFT with $f_s=1$,
+window $W=\max(4,\lfloor L/2\rfloor)$, $N_{\mathrm{fft}}=8W$, and hop
+$h=\lfloor W/4\rfloor$. With power $P_c(f,t)=|Z_{xx}(f,t)|^2$, a 95th-percentile
+mask selects high-energy bins and yields the masked mean frequency
+\begin{equation}
+\bar{f}_c=\frac{\sum_{f,t} f\,P_c(f,t)\,\mathbb{I}[\cdot]}
+{\sum_{f,t} P_c(f,t)\,\mathbb{I}[\cdot]+\varepsilon}.
+\end{equation}
+The period proxy $s_c^{\mathrm{ST}}=1/(\bar{f}_c+\varepsilon)$ is soft-aligned to
+the first $\lfloor R/2\rfloor$ anchors by Gaussian kernels with $\sigma=0.1L$,
+accumulating into $\mathbf{S}^{\mathrm{ST}}$ on
+$\mathcal{I}_{\mathrm{ST}}=\{1,\dots,\lfloor R/2\rfloor\}$.
+
+\paragraph{ACF branch (medium--long scales).}
+The sample autocorrelation $R_c(\ell)$ is computed with an FFT up to
+lag $L-1$. Peaks in the second half, $\ell\ge\lfloor L/2\rfloor$ with
+$R_c(\ell)>\theta_{\mathrm{acf}}=0.2$, vote inversely by distance to each anchor,
+\begin{equation}
+v_{c,r}(\ell)=\frac{1}{|\tau_r-\ell|+\varepsilon},\qquad
+\mathbf{v}_c=\sum_{\ell\in\mathcal{P}_c}\bigl(v_{c,1}(\ell),\ldots,v_{c,R}(\ell)\bigr),
+\end{equation}
+yielding $\mathbf{S}^{\mathrm{ACF}}$ on
+$\mathcal{I}_{\mathrm{ACF}}=\{\lfloor R/2\rfloor+1,\dots,R\}$.
+
+\paragraph{Dual-branch fusion.}
+The normalized STFT vector and the ACF subvector are fused with coefficient
+$\beta$,
+\begin{equation}
+\boldsymbol{\pi}=\mathrm{Norm}\!\left(
+\beta\,\mathrm{Embed}_{\mathcal{I}_{\mathrm{ST}}}\!\bigl(\hat{\mathbf{S}}^{\mathrm{ST}}\bigr)
++(1-\beta)\,\mathrm{Embed}_{\mathcal{I}_{\mathrm{ACF}}}\!\bigl(\hat{\mathbf{S}}^{\mathrm{ACF}}_{\mathcal{I}_{\mathrm{ACF}}}\bigr)
+\right),
+\label{eq:period-fuse}
+\end{equation}
+where $\mathrm{Embed}_{\mathcal{I}}$ pads a subvector back to $R$ dimensions and
+$\mathrm{Norm}$ yields a non-negative simplex vector (uniform fallback if both
+branches vanish). Hence each batch's spectral and ACF statistics set the
+multi-scale loss emphasis without extra labels.
+
+\subsection{Capacity-Aware Multi-Scale Pruning}
+\label{sec:capacity}
+
+Full FedCSL evaluates every shapelet slot. Slots that do not match local motifs
+still run a sliding-window search, which dominates step time on long series such
+as HAR. Capacity-aware pruning fixes, before learning starts, a per-client
+per-scale budget and skips inactive slots in the forward and backward pass. The
+contrastive losses of Secs.~\ref{sec:local-cl}--\ref{sec:period-score} are
+unchanged. The plan is computed once from local raw series and then held fixed.
+
+\paragraph{SAX discovery.}
+For each scale $r$ in the encoder pool, client $k$ draws z-normalized windows
+from $D_k$ (multi-channel series are treated as independent univariate windows,
+with a cap on the number of windows). Windows are discretized by symbolic
+aggregate approximation (SAX)~\cite{sax2007}. Windows that map to the same SAX
+word form a motif cluster. The cluster score $\psi_{r,m}$ is the word frequency,
+required to be positive, and clusters are sorted so that
+$\psi_{r,1}\ge\psi_{r,2}\ge\cdots$. Let
+$G_r(m)=\sum_{i=1}^{m}\psi_{r,i}$ and
+$G_r^{\mathrm{tot}}=G_r(\min(\hat h_r,M_r))$, where $\hat h_r$ is the number of
+retained clusters and $M_r$ is the slot cap at scale $r$ ($M_r{=}40$, $R{=}8$,
+$320$ slots in our setup). The within-scale distribution and the scale marginal
+are
+\begin{equation}
+p(m\mid r)=\frac{\psi_{r,m}}{G_r^{\mathrm{tot}}},\qquad
+p(r)=\frac{G_r^{\mathrm{tot}}}{\sum_{r'}G_{r'}^{\mathrm{tot}}},
+\label{eq:capacity-dist}
+\end{equation}
+with $p(r,m)=p(r)\,p(m\mid r)$. A scale that yields no cluster receives zero
+marginal mass. No window or score leaves the client.
+
+\paragraph{Decoding slot budgets.}
+The prune ratio $\rho\in[0,1]$ is the fraction of the slot pool removed. The
+total budget is
+\begin{equation}
+B=\left\lceil(1-\rho)\sum_{r=1}^{R} M_r\right\rceil,
+\label{eq:budget}
+\end{equation}
+so $\rho{=}0$ keeps every slot and $\rho{=}1$ keeps none. Four decoders map the
+distributions to integers $m_{k,r}\in\{0,\ldots,M_r\}$:
+\begin{itemize}[leftmargin=1.1em,itemsep=0.15em]
+  \item \textbf{Spread.} Split $B$ in proportion to $p(r)$ by the largest-remainder
+        method, capping each scale at $M_r$. Mass that is flat across scales
+        leaves a few slots on every scale; mass that concentrates fills a few
+        scales first.
+  \item \textbf{Top-$K$.} Assign full width $M_r$ to the $K$ scales with the
+        largest $p(r)$ and set the other budgets to zero. The resulting slot
+        count is independent of $\rho$. This decoder only changes which slots
+        run locally.
+  \item \textbf{Joint.} Let
+        $m_r^{(\tau)}=\min\{m:G_r(m)\ge\tau G_r^{\mathrm{tot}}\}$ with
+        $\tau{=}0.8$ be the number of leading clusters that cover a fraction
+        $\tau$ of the scale's motif mass. Allocate $B$ as in spread, using
+        weights $p(r)\cdot m_r^{(\tau)}$.
+  \item \textbf{Mass.} Walk scales in decreasing $p(r)$ until the cumulative
+        marginal reaches a kept-mass threshold (0.75), zero every scale outside
+        that prefix, and allocate $B$ on the prefix as in spread.
+\end{itemize}
+The timing experiments use the spread decoder at
+$\rho\in\{0.25,0.50,0.75,0.875\}$. The other decoders share the same discovery
+front-end.
+
+\paragraph{Active slots, payload, and aggregation.}
+Scale $r$ evaluates only its first $m_{k,r}$ shapelets and skips the suffix. A
+scale with $m_{k,r}{=}0$ is omitted. Because the skipped work is inside the
+match kernels, a higher $\rho$ shortens the local step once the active prefix
+is shorter than the fixed overhead. The client still downloads and uploads the
+full parameter vector each round, so the model payload remains $\Theta(|\theta|)$,
+the same order as FedAvg and full FedCSL. The capacity plan itself is $R$
+integers per client and is negligible beside $|\theta|$.
+
+Let $\mathcal{K}_j$ be the clients whose budget includes slot $j$. The server
+update on that coordinate is
+\begin{equation}
+w_{g,j}^{(t+1)}=
+\begin{cases}
+\displaystyle
+\sum_{k\in\mathcal{K}_j}
+\frac{n_k}{\sum_{i\in\mathcal{K}_j}n_i}\,
+w_{k,j}^{(t+1)}, & \mathcal{K}_j\neq\emptyset,\\[1.6ex]
+w_{g,j}^{(t)}, & \mathcal{K}_j=\emptyset.
+\end{cases}
+\label{eq:slot-agg}
+\end{equation}
+Slots outside a client's budget receive no local gradient; averaging them in
+would dilute slots that other clients did train. When every budget is full,
+$\mathcal{K}_j=\{1,\ldots,K\}$ and Eq.~\eqref{eq:slot-agg} is FedAvg. At
+evaluation the encoder reads the union of slots that appear in at least one
+budget, so a slot that nobody trained does not enter the downstream
+representation. The tensor layout stays full width.
+
+\subsection{Overall Optimization Objective}
+\label{sec:overall-obj}
+
+Client $k$ minimizes the FedCSL loss on whatever slots its forward actually
+computes:
+\begin{equation}
+\begin{aligned}
+\mathcal{L}_k(w_k)
+={}& \gamma\,\mathcal{L}_{\mathrm{loc}}
++\lambda_5\,\mathcal{L}_{\mathrm{str}}
++\mathbb{I}_{\mathrm{Fed}}\Bigl[
+\lambda_1\,\mathcal{L}_{\mathrm{jCL}}
++\lambda_2\,\mathcal{L}_{\mathrm{jKD}} \\
+&+\lambda_3\,\mathcal{L}_{\mathrm{sCL}}
++\lambda_4\,\mathcal{L}_{\mathrm{sKD}}
+\Bigr],
+\end{aligned}
+\label{eq:client-obj}
+\end{equation}
+where the six losses are the local contrastive, structural, joint contrastive,
+joint distillation, scale-level contrastive, and scale-level distillation terms
+of Secs.~\ref{sec:local-cl}--\ref{sec:scale-constr}. The indicator
+$\mathbb{I}_{\mathrm{Fed}}\in\{0,1\}$ gates the federated alignment terms ($0$
+for the local-only ablation). The coefficient $\gamma$ and the positive
+constants $\lambda_1,\ldots,\lambda_5$ set relative weights. Local, joint, and
+structural terms use the concatenated multi-scale embedding; scale terms use
+per-scale features and the period weights $\alpha_r$ when enabled. The capacity
+budgets $m_{k,r}$ are masks, not extra loss terms.
+
+The server targets the sample-weighted sum
+\begin{equation}
+\mathcal{L}_g(w_g)
+=\sum_{k=1}^{K}\frac{n_k}{N}\,\mathcal{L}_k(w_g),
+\label{eq:server-obj}
+\end{equation}
+and implements one round by Eq.~\eqref{eq:slot-agg}. There is no discrete search
+over scale subsets inside the objective: a capacity plan, if used, is chosen
+before round $0$ and then frozen.
+Appendix~\ref{sec:theory} records the information-theoretic motivation for
+multi-scale contrast and for treating pruning as capacity control, together
+with the STFT/ACF period detector.
+Algorithm~\ref{alg:fedcsl} summarizes training.
+
+\begin{algorithm}[t]
+\caption{FedCSL with optional capacity-aware pruning}
+\label{alg:fedcsl}
+\begin{algorithmic}[1]
+\State Initialize global model $w_g^{(0)}$
+\For{each client $k$ \textbf{in parallel}}
+    \State \textbf{Optional:} SAX-discover local motifs; form $p(r)$ and
+           $p(m\mid r)$ (Eq.~\eqref{eq:capacity-dist})
+    \State Decode budgets $m_{k,r}$ (spread at a chosen $\rho$, or top-$K$,
+           joint, or mass) and build the slot mask
+\EndFor
+\For{$t=0,1,\dots,T-1$}
+    \For{each client $k$ \textbf{in parallel}}
+        \State Download the full global model $w_g^{(t)}$
+        \State Augment two views; run the encoder on active slots only
+        \State Minimize Eq.~\eqref{eq:client-obj} for local epochs
+               (period weights $\boldsymbol{\pi}$ if enabled)
+        \State Upload the full local parameter vector
+    \EndFor
+    \State Server updates each slot via Eq.~\eqref{eq:slot-agg}
+           \Comment{FedAvg when all slots are active}
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+%%--------------------------------------------------------------------
+\section{Experimental Setup}
+%%--------------------------------------------------------------------
+
+\subsection{Datasets and Federated Partitioning}
+
+Accuracy and ablation experiments use five MTS classification benchmarks:
+\begin{itemize}[leftmargin=1.1em,itemsep=0.15em]
+  \item \textbf{HAR} (UCI Human Activity Recognition): 6-class smartphone
+        inertial sensing, length 128, 9 channels.
+  \item \textbf{FaceDetection} (UEA): length 62, 144 channels, 2 classes.
+  \item \textbf{LSST} (UEA): astronomical light curves, length 36, 6 channels,
+        14 classes.
+  \item \textbf{Epilepsy} (UEA, TSTCC split): length 178, 1 channel, 2 classes.
+  \item \textbf{SleepEDF}: multi-channel EEG/EOG sleep staging, 5 stages.
+\end{itemize}
+HAR sweeps the Dirichlet concentration
+$\alpha\in\{0.05,0.1,0.3,0.5,1.0,10.0\}$. FaceDetection, Epilepsy, and
+SleepEDF ablations use the default non-IID split.
+
+System timing uses a separate protocol on HAR and four smaller sets
+(RacketSports, NATOPS, Epilepsy, and UWaveGestureLibrary, written UWave in
+Table~\ref{tab:timing_small}), all with $K{=}10$,
+$\alpha{=}0.1$, and seed $42$. FaceDetection, LSST, and SleepEDF are not in
+that timing suite.
+
+\subsection{Baselines}
+
+All representation methods share the multi-scale shapelet encoder and the SVM
+readout. They differ in the local objective and in whether a capacity mask is
+applied.
+\begin{itemize}[leftmargin=1.1em,itemsep=0.15em]
+  \item \textbf{Federated optimization:} FedAvg~\cite{fedavg} and
+        FedProx~\cite{fedprox}.
+  \item \textbf{Federated self-supervision:} FedBYOL, FedU2~\cite{fedu2}, and
+        Orchestra.
+  \item \textbf{FedCSL (full):} joint and scale CL/KD and STFT/ACF weighting on
+        every slot, with full-model aggregation.
+  \item \textbf{FedCSL + capacity pruning:} the same loss with a SAX spread
+        mask at $\rho\in\{0.25,0.50,0.75,0.875\}$ and active-slot execution.
+        We report training time for this variant. A matched accuracy sweep is
+        not yet available, so pruned models do not appear in the accuracy
+        tables.
+\end{itemize}
+The module ablation compares a FedAvg-matched run against full FedCSL. It does
+not include a pruned column.
+
+\subsection{Training Configuration}
+
+Each accuracy run follows the standard federated loop: clients download the
+global model, train locally, and upload a full parameter vector; the server
+aggregates by sample size. Capacity-pruned timing runs load a spread budget
+computed on the same partition, skip inactive slots in the forward, and still
+upload the full vector (Eq.~\eqref{eq:slot-agg}). We use SGD and mixed distance
+measures, with one YAML configuration per algorithm. Timing runs use a single
+data-loader worker, six communication rounds, and no intermediate SVM.
+
+\subsection{Evaluation Protocol}
+
+Following TimeCSL~\cite{timescsl} and the linear evaluation of
+TS2Vec/TS-TCC~\cite{ts2vec,tstcc}, we extract train/test representations with the
+global shapelet encoder and train an SVM classifier, decoupling representation
+quality from end-to-end classification. We report the mean test SVM accuracy over
+the last 10 rounds. For label efficiency, the frozen encoder is
+probed with a single linear head trained on stratified label subsets (ratios
+$1$--$100\%$, 3 seeds each, an 8:2 validation split of the subset when it has
+$\ge 50$ samples, final-round checkpoint); results are reported in
+Sec.~\ref{sec:fine-tuning}. Training time is the mean of the logged per-round
+train time over rounds $t\ge 1$, in seconds. Because those runs skip the SVM,
+they are not an accuracy comparison.
+
+%%--------------------------------------------------------------------
+\section{Results and Discussion}
+%%--------------------------------------------------------------------
+
+\subsection{Non-IID Comparison on HAR}
+
+Table~\ref{tab:har_dirichlet} compares full FedCSL with FedAvg, FedProx, and
+three federated self-supervised methods under six Dirichlet concentrations.
+No method leads every column. FedProx is best at
+$\alpha\in\{0.05,0.1,0.3\}$ ($0.9472$, $0.9399$, $0.9346$) and FedAvg is best
+at $\alpha{=}0.5$ ($0.9462$). Full FedCSL is best at $\alpha{=}1.0$ and
+$\alpha{=}10.0$ ($0.9475$ and $0.9514$), and on the four stronger non-IID
+columns it stays within $0.016$ absolute accuracy of the best entry (the
+largest gap is $0.9472-0.9315$ at $\alpha{=}0.05$). FedBYOL, FedU2, and Orchestra remain near
+$0.93$ across the sweep. Capacity-pruned FedCSL is omitted: we do not yet have
+a last-10-round SVM sweep for those masks. Section~\ref{sec:efficiency} reports
+their training time together with available Acc.\ numbers.
+
+\begin{table*}[t]
+  \centering
+  \caption{HAR accuracy under varying Dirichlet non-IID strength (mean test SVM
+  accuracy over the last 10 rounds; bold = best per column). Capacity-pruned
+  FedCSL is not included; its accuracy is not yet measured under this protocol.}
+  \label{tab:har_dirichlet}
+  \begin{tabular}{lcccccc}
+    \toprule
+    Method & $\alpha{=}0.05$ & $\alpha{=}0.1$ & $\alpha{=}0.3$ & $\alpha{=}0.5$ & $\alpha{=}1.0$ & $\alpha{=}10.0$ \\
+    \midrule
+    FedAvg            & 0.9332 & 0.9370 & 0.9338 & \textbf{0.9462} & 0.9445 & 0.9484 \\
+    FedProx           & \textbf{0.9472} & \textbf{0.9399} & \textbf{0.9346} & 0.9384 & 0.9398 & 0.9458 \\
+    FedBYOL           & 0.9268 & 0.9285 & 0.9336 & 0.9284 & 0.9331 & 0.9267 \\
+    FedU2             & 0.9252 & 0.9240 & 0.9307 & 0.9286 & 0.9317 & 0.9327 \\
+    Orchestra         & 0.9344 & 0.9336 & 0.9293 & 0.9315 & 0.9325 & 0.9333 \\
+    FedCSL            & 0.9315 & 0.9339 & 0.9306 & 0.9382 & \textbf{0.9475} & \textbf{0.9514} \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Ablation Study}
+
+Table~\ref{tab:ablation} isolates the FedCSL loss relative to a FedAvg-matched
+run on the same shapelet encoder. Adding local--global and scale-level
+alignment raises accuracy on all three sets. The largest gain is on SleepEDF
+($0.7797\rightarrow 0.8052$), where stage imbalance across clients is strongest;
+Epilepsy and HAR rise by $0.0035$ and $0.0061$. A capacity-prune column is
+not shown, because pruned SVM accuracy under this ablation protocol has not
+been measured.
+
+\begin{table}[t]
+  \centering
+  \caption{Module ablation on Epilepsy, HAR, and SleepEDF (mean test SVM
+  accuracy). FedAvg-matched uses the same encoder with federated averaging;
+  FedCSL adds the joint and scale alignment losses.}
+  \label{tab:ablation}
+  \begin{tabular}{lcc}
+    \toprule
+    Dataset & FedAvg-matched & FedCSL \\
+    \midrule
+    Epilepsy & 0.9804 & 0.9839 \\
+    HAR      & 0.9281 & 0.9342 \\
+    SleepEDF & 0.7797 & 0.8052 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{System Efficiency}
+\label{sec:efficiency}
+
+Pruning is evaluated as a compute control. Tables~\ref{tab:timing_har}
+and~\ref{tab:timing_small} report the mean per-round training time for rounds
+$t\ge 1$ under active-slot execution ($K{=}10$, $\alpha{=}0.1$, seed $42$, one
+worker, six rounds, intermediate SVM skipped). Times are seconds. The spread
+rows are FedCSL with a SAX capacity mask; every other row is the corresponding
+full model.
+
+On HAR the full FedCSL step costs $38.69$\,s, about $1.97\times$ FedAvg
+($19.64$\,s), which is expected: joint and scale alignment add forwards through
+the global teacher. Spread pruning reduces that cost monotonically with $\rho$.
+At $\rho{=}0.50$ the step is $28.12$\,s ($1.43\times$ FedAvg), already below
+FedBYOL ($30.39$\,s), FedU2 ($31.95$\,s), and Orchestra ($34.78$\,s). At
+$\rho{=}0.875$ it is $15.29$\,s ($0.78\times$ FedAvg); full FedCSL at
+$38.69$\,s is $38.69/15.29\approx 2.53$ times as long. FedProx sits between
+FedAvg and full FedCSL at $22.52$\,s.
+
+On the four smaller sets the picture is milder. FedAvg is the fastest row in
+every case ($1.31$--$1.44$\,s). Full FedCSL costs $1.40$--$1.67\times$ that
+baseline. A mild mask can fail to help: at $\rho{=}0.25$ all four sets are
+slower than full FedCSL (for example RacketSports $2.14$\,s versus $1.83$\,s),
+which is consistent with a fixed overhead that a short skipped suffix does not
+yet pay for. From $\rho{=}0.75$ upward the pruned step is faster than full
+FedCSL on every small set, and at $\rho{=}0.875$ it approaches FedAvg
+($1.43$\,s on RacketSports, $1.60$\,s on Epilepsy, $1.67$\,s on UWave, $1.78$\,s
+on NATOPS). FedProx is the slowest method on these sets ($3.18$--$4.07$\,s).
+
+Table~\ref{tab:timing_har} pairs the HAR timings with accuracy so the
+compute--accuracy trade-off is readable in one place. Unpruned Acc.\ values
+are the $\alpha{=}0.1$ column of Table~\ref{tab:har_dirichlet}. Spread Acc.\
+values are last-10 SVM scores from the 20-round capacity study ($K{=}50$,
+$\alpha{=}0.1$); $\rho{=}0.875$ Acc.\ was not measured under that protocol.
+On that study, $\rho\in\{0.25,0.75\}$ stay within about $0.5$\,pp of the
+matched full-slot run ($0.9212$), while $\rho{=}0.50$ dips slightly
+($0.9163$). Timing still supports a narrower systems claim: with active-slot
+execution, spread pruning is a monotone compute knob on HAR, and on small
+models the saving appears once $\rho$ is large.
+
+\begin{table}[t]
+  \centering
+  \caption{HAR mean per-round training time (seconds, rounds $t\ge 1$) and
+  test SVM accuracy. Timing: $K{=}10$, $\alpha{=}0.1$, seed $42$, one worker,
+  six rounds, active-slot execution, intermediate SVM skipped.
+  Acc.\ for unpruned methods is Table~\ref{tab:har_dirichlet} at
+  $\alpha{=}0.1$; Acc.\ for spread rows is last-10 SVM from the 20-round
+  capacity study ($K{=}50$; ``---'' = not measured). Bold marks the fastest
+  timing row. $\times$ FedAvg uses the same rounded times.}
+  \label{tab:timing_har}
+  \begin{tabular}{lccc}
+    \toprule
+    Method & Train (s) $\downarrow$ & $\times$ FedAvg & Acc. \\
+    \midrule
+    FedAvg                         & 19.64 & 1.00$\times$ & 0.9370 \\
+    FedProx                        & 22.52 & 1.15$\times$ & 0.9399 \\
+    FedBYOL                        & 30.39 & 1.55$\times$ & 0.9285 \\
+    FedU2                          & 31.95 & 1.63$\times$ & 0.9240 \\
+    Orchestra                      & 34.78 & 1.77$\times$ & 0.9336 \\
+    FedCSL (full)                  & 38.69 & 1.97$\times$ & 0.9339 \\
+    \midrule
+    FedCSL, spread $\rho{=}0.25$   & 33.62 & 1.71$\times$ & 0.9231 \\
+    FedCSL, spread $\rho{=}0.50$   & 28.12 & 1.43$\times$ & 0.9163 \\
+    FedCSL, spread $\rho{=}0.75$   & 23.42 & 1.19$\times$ & 0.9203 \\
+    FedCSL, spread $\rho{=}0.875$  & \textbf{15.29} & 0.78$\times$ & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table*}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3.5pt}
+  \caption{Mean per-round training time (seconds, rounds $t\ge 1$) on four
+  smaller MTS sets. Protocol matches Table~\ref{tab:timing_har}. Bold marks the
+  fastest entry in each row (FedAvg throughout). Spread columns are FedCSL
+  with a SAX capacity mask.}
+  \label{tab:timing_small}
+  \begin{tabular}{lcccccccccc}
+    \toprule
+    Dataset & FedAvg & FedProx & FedBYOL & FedU2 & Orch. & FedCSL
+            & $\rho{=}.25$ & $\rho{=}.50$ & $\rho{=}.75$ & $\rho{=}.875$ \\
+    \midrule
+    RacketSports & \textbf{1.31} & 3.18 & 1.95 & 2.05 & 2.94 & 1.83 & 2.14 & 1.85 & 1.46 & 1.43 \\
+    NATOPS       & \textbf{1.44} & 4.07 & 2.49 & 2.67 & 3.55 & 2.37 & 2.82 & 2.36 & 1.94 & 1.78 \\
+    Epilepsy     & \textbf{1.34} & 3.43 & 1.77 & 1.93 & 2.69 & 2.18 & 2.35 & 2.13 & 1.74 & 1.60 \\
+    UWave        & \textbf{1.36} & 3.46 & 1.77 & 1.91 & 2.83 & 2.28 & 2.36 & 2.04 & 1.79 & 1.67 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Downstream Fine-Tuning and Label Efficiency}
+\label{sec:fine-tuning}
+
+Beyond the SVM protocol, we evaluate label efficiency of the \emph{full} models.
+With the pretrained encoder frozen, a linear head is trained on stratified
+subsets of the training labels at ratios
+$r\in\{1,5,10,20,50,100\}\%$ ($5$--$100\%$ on Epilepsy and LSST; $1\%$ is
+additionally reported where measured). Each ratio uses 3 sampling seeds, early
+stopping on an 8:2 validation split of the labeled subset when it has at least
+50 samples, and the final-round global model as the checkpoint. Pretraining
+uses 20 communication rounds ($K{=}50$, $\alpha{=}0.1$, seed 42, one local
+epoch, batch 32, learning rate $0.01$). Table~\ref{tab:fine_tuning} reports the
+mean test accuracy over seeds. Capacity-pruned encoders are not in this table.
+
+The ranking depends on the dataset. On HAR, Orchestra, FedBYOL, and FedU2 stay
+ahead of FedCSL at every ratio; FedU2 is best at $5\%$ labels ($0.8921$) and
+Orchestra is best at $100\%$ ($0.9354$). On FaceDetection, FedCSL leads at
+$5\%$, $20\%$, and $100\%$ ($0.5747$ at full labels), while FedAvg leads at
+$10\%$ and $50\%$. On Epilepsy, once $5\%$ of the labels are available every
+method exceeds $0.90$, and from $5\%$ upward FedCSL is within $0.01$ absolute
+accuracy of the best entry (at $100\%$, $0.9755$ versus Orchestra $0.9758$). On LSST, the most
+class-heavy set, FedCSL leads at $10\%$, $50\%$, and $100\%$ ($0.5384$). Relative
+to each method's own $100\%$ score, $5\%$ labels retain most of the accuracy on
+Epilepsy and HAR and much less on LSST, in line with the number of classes per
+labeled sample.
+
+\begin{table*}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \caption{Downstream linear-probe accuracy (frozen encoder; mean over 3
+  stratified sampling seeds; bold = best per dataset and ratio).
+  Pretraining: $K{=}50$, $\alpha{=}0.1$, 20 rounds.
+  Mem = mean round-max client peak GPU memory (MB, RTX 4060 Laptop).
+  Capacity-pruned FedCSL is not included.}
+  \label{tab:fine_tuning}
+  \begin{tabular}{lrcccccc}
+    \toprule
+    Method & Mem (MB) & 1\% & 5\% & 10\% & 20\% & 50\% & 100\% \\
+    \midrule
+    \multicolumn{8}{l}{\textbf{HAR}} \\
+    FedCSL     & 1039 & 0.7688 & 0.8649 & 0.8953 & 0.8987 & 0.9139 & 0.9232 \\
+    FedAvg     & 1004 & 0.7843 & 0.8828 & 0.9051 & 0.9057 & 0.9229 & 0.9321 \\
+    FedBYOL    & 606  & \textbf{0.8176} & 0.8906 & 0.9101 & 0.9128 & 0.9286 & 0.9328 \\
+    FedU2      & 613  & 0.8136 & \textbf{0.8921} & 0.9087 & 0.9141 & 0.9266 & 0.9337 \\
+    Orchestra  & 552  & 0.8113 & 0.8888 & \textbf{0.9104} & \textbf{0.9144} & \textbf{0.9289} & \textbf{0.9354} \\
+    \addlinespace
+    \multicolumn{8}{l}{\textbf{FaceDetection}} \\
+    FedCSL     & 4327 & 0.5104 & \textbf{0.5315} & 0.5344 & \textbf{0.5546} & 0.5586 & \textbf{0.5747} \\
+    FedAvg     & 4153 & 0.4987 & 0.5114 & \textbf{0.5384} & 0.5446 & \textbf{0.5636} & 0.5678 \\
+    FedBYOL    & 2356 & \textbf{0.5205} & 0.5227 & 0.5269 & 0.5495 & 0.5502 & 0.5646 \\
+    FedU2      & 2384 & 0.5049 & 0.5248 & 0.5279 & 0.5481 & 0.5558 & 0.5603 \\
+    Orchestra  & 2268 & 0.5015 & 0.5073 & 0.5330 & 0.5400 & 0.5459 & 0.5608 \\
+    \addlinespace
+    \multicolumn{8}{l}{\textbf{Epilepsy}} \\
+    FedCSL     & 292  & 0.8157 & 0.9129 & 0.9465 & 0.9588 & 0.9677 & 0.9755 \\
+    FedAvg     & 286  & 0.7651 & \textbf{0.9206} & 0.9429 & 0.9594 & 0.9674 & 0.9745 \\
+    FedBYOL    & 327  & \textbf{0.8286} & 0.9088 & 0.9499 & 0.9620 & \textbf{0.9716} & 0.9755 \\
+    FedU2      & 327  & \textbf{0.8286} & 0.9129 & \textbf{0.9523} & \textbf{0.9630} & 0.9699 & 0.9742 \\
+    Orchestra  & 255  & 0.8213 & 0.9109 & 0.9468 & 0.9596 & 0.9691 & \textbf{0.9758} \\
+    \addlinespace
+    \multicolumn{8}{l}{\textbf{LSST}} \\
+    FedCSL     & 176  & 0.2330 & 0.3343 & \textbf{0.4039} & 0.4451 & \textbf{0.5091} & \textbf{0.5384} \\
+    FedAvg     & 170  & 0.2297 & \textbf{0.3593} & 0.3758 & 0.4390 & 0.4932 & 0.5315 \\
+    FedU2      & 305  & 0.2443 & 0.3512 & 0.3838 & \textbf{0.4520} & 0.5022 & 0.5373 \\
+    Orchestra  & 226  & \textbf{0.2497} & 0.3417 & 0.3793 & 0.4469 & 0.5004 & 0.5327 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Interpretability}
+
+Representations are built from explicit subsequence patterns, so they support
+visual checks that a CNN or Transformer embedding does not: class-wise
+structure of $z$, per-scale response strength, and the trajectory of the
+period weights $\boldsymbol{\pi}$ during training. A capacity plan adds a
+second, static view. The integers $m_{k,r}$ record how many slots SAX assigned
+to each scale from local motif mass. Inspecting $m_{k,r}$ shows which temporal
+widths a client's series actually repeated, which is useful for debugging a
+federated partition and for explaining which part of the encoder consumed
+local compute.
+
+\subsection{Limitations and Ongoing Work}
+\label{sec:limitations}
+
+Several gaps remain.
+(i)~Capacity plans are computed once, before training, and then frozen. They
+do not track representation drift across rounds.
+(ii)~Downstream accuracy of capacity-pruned models is not reported. The timing
+protocol skips SVM evaluation, and the accuracy tables cover full FedCSL and
+the federated baselines only.
+(iii)~Pruning reduces local compute. It does not reduce the model payload,
+which remains $\Theta(|\theta|)$ because inactive slots stay in the uploaded
+state.
+(iv)~Timing covers HAR and four smaller sets at a single split
+($K{=}10$, $\alpha{=}0.1$). FaceDetection, LSST, and SleepEDF are outside that
+suite, and only the spread decoder is timed.
+(v)~Evaluation focuses on classification; clustering and anomaly detection are
+future work~\cite{ts2vec,timescsl}.
+
+%%--------------------------------------------------------------------
+\section{Conclusion}
+%%--------------------------------------------------------------------
+
+FedCSL learns an interpretable multi-scale shapelet representation for non-IID
+multivariate time series by keeping one full model and aligning clients in the
+loss: local InfoNCE, local--global joint contrastive learning and distillation,
+scale-level contrastive learning and distillation, and optional STFT/ACF period
+weights. The server averages full parameter vectors, so communication stays on
+the order of $|\theta|$. A separate capacity layer runs SAX motif discovery on
+each client, decodes per-scale slot budgets, and skips inactive slots in the
+forward pass. On HAR, full FedCSL is competitive with FedAvg, FedProx, FedBYOL,
+FedU2, and Orchestra in SVM accuracy, and is the strongest of these methods at
+$\alpha{=}1.0$ and $\alpha{=}10.0$. Spread pruning cuts HAR per-round training
+from $38.69$\,s (full) to $15.29$\,s at $\rho{=}0.875$, below the FedAvg step
+of $19.64$\,s; on smaller sets the same masks help once $\rho$ is high, and
+FedAvg remains the fastest. Matched accuracy for the pruned models, online
+updates of the capacity plan, and personalized readouts are left to future work.
+
+%%--------------------------------------------------------------------
+\appendix
+\section{Theoretical Notes}
+\label{sec:theory}
+%%--------------------------------------------------------------------
+
+This appendix records why the multi-scale contrastive loss is a mutual-information
+objective, why the STFT/ACF weights track dominant periods, and why slot pruning
+is a capacity control on local compute. It does not claim an optimal budget.
+
+\subsection{Multi-Scale Contrast and Capacity Control}
+
+Let $X$ be a raw time series and $X^{(1)},X^{(2)}$ two randomly augmented views
+that share latent factors $C$---class-relevant local morphology, dominant
+periodicity, cross-channel coupling, and long-range dependence---while the
+augmentation perturbs non-semantic detail. For a batch of $N_b$ samples, the
+InfoNCE objective of Sec.~\ref{sec:local-cl} is a Monte Carlo estimate of a
+variational lower bound on cross-view mutual information~\cite{oord2018,poole2019},
+\begin{equation}
+I\bigl(Z^{(1)};Z^{(2)}\bigr)
+\;\ge\;\log N_b-\mathcal{L}_{\mathrm{InfoNCE}}.
+\label{eq:app-ince}
+\end{equation}
+Local contrastive learning therefore pushes the encoder to retain information
+that is stable across views. The period-weighted scale losses extend the same
+bound per scale: short scales are positioned for local transients, longer scales
+for periodicity and long-range dependence, and Eq.~\eqref{eq:period-fuse} moves
+gradient mass toward the scales whose anchors match the batch spectrum.
+
+Neighboring scales extract overlapping fragments. Once scale $r$ already
+represents a local motif, an additional slot at a nearby length adds little
+discriminative information and still adds a full sliding-window match. Under a
+small non-IID sample, extra slots also give the local optimizer more room to
+fit client-specific noise. The SAX budget in Sec.~\ref{sec:capacity} is a
+capacity control on that expansion. Discovery scores repeatable motifs, the
+marginal $p(r)$ concentrates the budget $B=\lceil(1-\rho)\sum_r M_r\rceil$ on
+scales with more repeated structure, and the forward skips every slot beyond
+$m_{k,r}$. We use this as a design reason for pruning inside scales. We do not
+claim that spread maximizes $I(C;Z)$, and we do not claim an approximation
+factor for the integer budget.
+
+\subsection{Period Detection via STFT and ACF}
+
+The dual-branch score of Sec.~\ref{sec:period-score} is a standard period
+detector. By the Wiener--Khinchin theorem the autocorrelation is the inverse
+Fourier transform of the power spectral density, so a channel dominated by a
+period $\tau^{\star}$ concentrates spectral energy at $f^{\star}=1/\tau^{\star}$
+and exhibits an ACF peak at lag $\ell=\tau^{\star}$ (and its multiples).
+Peaking the ACF in the second half of the lag range and voting inversely with
+the anchor distance matches that dominant period to the reference length
+$\tau_r$. Symmetrically, the STFT masked mean frequency $\bar f_c$ is the energy
+centroid of the high-energy time--frequency bins, so $1/\bar f_c$ estimates the
+dominant short period and is soft-assigned to the short--medium anchors. The
+fused vector $\boldsymbol{\pi}$ in Eq.~\eqref{eq:period-fuse} is the resulting
+scale emphasis. The uniform fallback when both branches vanish keeps every
+scale at positive weight.
+
+\subsection{Per-Round Compute under Slot Pruning}
+
+With synchronous rounds, the round time is set by the slowest client. If client
+$k$ has compute rate $p_k$, active-slot work $C_k(\rho)$, and communication time
+$T_k^{\mathrm{comm}}$,
+\begin{equation}
+T_{\mathrm{round}}
+=\max_{k}\bigl(C_k(\rho)/p_k+T_k^{\mathrm{comm}}\bigr).
+\label{eq:app-makespan}
+\end{equation}
+Active-slot execution makes $C_k(\rho)$ decrease as $\rho$ grows, because scale
+$r$ matches only $m_{k,r}$ shapelets. The communication term does not decrease
+with $\rho$: every client still exchanges the full parameter vector, so
+$T_k^{\mathrm{comm}}$ stays on the order of $|\theta|$. Equation~\eqref{eq:app-makespan}
+is why the HAR measurements in Sec.~\ref{sec:efficiency} can fall below the
+FedAvg step even though the payload does not. From full FedCSL ($38.69$\,s) to
+spread $\rho{=}0.875$ ($15.29$\,s) the mean training step drops by a factor of
+about $2.53$, and that pruned step is $0.78\times$ the FedAvg step
+($19.64$\,s). On the smaller sets the same identity explains the non-monotone
+mild-$\rho$ regime: when $C_k(\rho)$ is already small, skipping a short suffix
+does not offset fixed per-step overhead, and the measured time can rise until
+$\rho$ is large enough for the skipped prefix to dominate.
+
+\section*{Acknowledgments}
+
+The author thanks the advisor and the research group for discussions on
+federated learning and memory-efficient training. Funding and compute-resource
+acknowledgments will be added before submission.
+
+%%--------------------------------------------------------------------
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{refs,refs_acm}
+
+\end{document}

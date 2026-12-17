@@ -1,5 +1,5 @@
 # ScaleCL transfer summary (Epilepsy)
-Generated: 2026-12-16T13:41:48+08:00
+Generated: 2026-12-17T22:25:53+08:00
 Protocol: K=10, rounds=20, α=0.1, seed=42, batch=32, SVM last-round, FT ratios=0.01,0.05 (3 seeds, val_split=0.2)
 ScaleCL: weight≈0.2 via `--loss-scale-global-weight 2.0` (effective ζ·0.1·w), reduction=mean, temperature=T, normalize on embeddings, KD=False
 Arms: baseline | scale_only (=ScaleCL replaces Joint) | joint_scale (=JointCL+ScaleCL)
@@ -25,16 +25,3 @@ Arms: baseline | scale_only (=ScaleCL replaces Joint) | joint_scale (=JointCL+Sc
 | fedbyol | 0.8551 | 0.8623 | +0.0072 | 0.5097 ± 0.0280 | 0.5145 ± 0.0213 | +0.0048 | 0.5773 ± 0.0652 | 0.5870 ± 0.0516 | +0.0097 |
 | fedu2 | 0.8623 | 0.8623 | +0.0000 | 0.5097 ± 0.0336 | 0.5121 ± 0.0304 | +0.0024 | 0.5749 ± 0.0581 | 0.5773 ± 0.0547 | +0.0024 |
 | orchestra | 0.8551 | 0.8623 | +0.0072 | 0.5121 ± 0.0267 | 0.5048 ± 0.0149 | -0.0073 | 0.5797 ± 0.0564 | 0.5821 ± 0.0581 | +0.0024 |
-
-## Best arm（scale_only vs joint_scale by FT 1%）
-
-选型：对每个 Method，在 `scale_only`（ScaleCL 代替 Joint）与 `joint_scale`（Joint+ScaleCL）中按 **FT 1%** 取优；并列看 FT 5%，再看 SVM。
-
-| Method | Best arm | Baseline SVM | Best SVM | ΔSVM | Baseline FT 1% | Best FT 1% | ΔFT 1% | Baseline FT 5% | Best FT 5% | ΔFT 5% |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fedavg | joint_scale | 0.8406 | 0.8478 | +0.0072 | 0.4324 | 0.4855 ± 0.0118 | +0.0531 | 0.4614 | 0.5386 ± 0.0326 | +0.0772 |
-| fedprox | joint_scale | 0.8478 | 0.8333 | -0.0145 | 0.4300 | 0.5048 ± 0.0493 | +0.0748 | 0.4879 | 0.5459 ± 0.0493 | +0.0580 |
-| fedcsl | joint_scale | 0.8478 | 0.8623 | +0.0145 | 0.4251 | 0.5072 ± 0.0526 | +0.0821 | 0.4710 | 0.5507 ± 0.0329 | +0.0797 |
-| fedbyol | joint_scale | 0.8551 | 0.8623 | +0.0072 | 0.5097 | 0.5145 ± 0.0213 | +0.0048 | 0.5773 | 0.5870 ± 0.0516 | +0.0097 |
-| fedu2 | scale_only | 0.8623 | 0.8623 | +0.0000 | 0.5097 | 0.5121 ± 0.0304 | +0.0024 | 0.5749 | 0.5773 ± 0.0547 | +0.0024 |
-| orchestra | scale_only | 0.8551 | 0.8623 | +0.0072 | 0.5121 | 0.5072 ± 0.0118 | -0.0049 | 0.5797 | 0.5797 ± 0.0615 | +0.0000 |

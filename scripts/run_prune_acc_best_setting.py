@@ -9,7 +9,7 @@ Best setting (= scalecl_transfer FedCSL joint_scale):
   --enable-scale-cl --loss-scale-global-weight 2.0
   --disable-joint-kd --disable-scale-kd --disable-acf
   --loss-scale-local-weight 0
-  K=10, 20r, α=0.1, seed=42, e=1, SVM last-round + FT 1%/5%
+  K=10, 20r, α=0.1, seed=42, e=1; Acc 1%/5%/100% = linear probe (not SVM)
 """
 from __future__ import annotations
 
@@ -265,7 +265,8 @@ def write_summary() -> Path:
         "# Prune Acc under best FedCSL setting (joint_scale)",
         "",
         "Protocol: configACF + JointCL+ScaleCL (w_j=1, w_sg=2), KD/ACF off, "
-        "K=10, 20r, α=0.1, seed=42, SVM last-round, FT 1%/5% × 3 seeds.",
+        "K=10, 20r, α=0.1, seed=42; Acc 1%/5%/100% = linear probe × 3 seeds.",
+        "Acc100% is FT ratio 1.0 linear probe — not last-round SVM.",
         "Output only — paper tables NOT updated.",
         "",
         "Compare vs old setting_master (tuned yaml + ACF/KD, tiny scale weights).",
@@ -274,7 +275,7 @@ def write_summary() -> Path:
     for ds in DATASETS:
         lines.append(f"## {ds}")
         lines.append("")
-        lines.append("| Method | FT 1% | FT 5% | SVM | wall_s |")
+        lines.append("| Method | FT 1% | FT 5% | Acc100% | wall_s |")
         lines.append("|---|---:|---:|---:|---:|")
         for mid in ["fedcsl_full"] + [_spread_id(r) for r in RHOS]:
             o = rows.get((ds, mid))
@@ -283,14 +284,14 @@ def write_summary() -> Path:
                 continue
             ft1 = o.get("ft1p_mean")
             ft5 = o.get("ft5p_mean")
-            svm = o.get("svm_last")
+            ft100 = o.get("ft100p_mean")
             wall = o.get("wall_sec")
 
             def fmt(x):
                 return "—" if x is None else f"{x:.4f}"
 
             lines.append(
-                f"| {mid} | {fmt(ft1)} | {fmt(ft5)} | {fmt(svm)} | "
+                f"| {mid} | {fmt(ft1)} | {fmt(ft5)} | {fmt(ft100)} | "
                 f"{'—' if wall is None else wall} |"
             )
         lines.append("")

@@ -1,0 +1,58 @@
+# Paper FedSSL configs (EasyFL FedSSL / FedU / FedEMA). See docs/fedssl_methods_sources.md
+model:
+  name: ""
+  params:
+    dist_measure: "mix"
+    lr: 0.01
+    batch_size: 32
+    wd: 0.0001
+    momentum: 0.9
+    ls: 1
+    l: 0.01
+    beta: 0.4
+    gamma: 0.5
+dataset: "CharacterTrajectories"
+algo: "fedsimclr"
+federated:
+  numClient: 50
+  numRound: 200
+  numEpoch: 1
+  dirichlet_alpha: 1
+  use_client_selection: False
+  client_selection_ratio: 0.6
+ablation:
+  UseJointKD: False
+  UseJointCL: False
+  UseScaleKD: False
+  UseScaleCL: False
+  UseProdictor: False
+  UseMTLHomo: False
+  UseACF: False
+  UseDistribution: False
+ssl:
+  temperature: 0.2
+  projector_hidden_dim: 256
+  projector_out_dim: 128
+  predictor_hidden_dim: 256
+  ema_tau: 0.99
+  queue_size: 1024
+  num_prototypes: 64
+  dapu_threshold: 0.7
+  fedema_div_target: 0.7
+  fedx_tt: 0.1
+  fedx_ts: 0.1
+  fedca_align_weight: 0.1
+  specloss_mu: 1.0
+logPath: "./result/"
+description: "fedssl_extra_paper"
+
+evaluation:
+  protocol: "svm"
+  svm_c_grid: [0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0]
+  linear_probe:
+    lr: 0.001
+    wd: 0.0001
+    batch_size: 256
+    max_epoch: 200
+    eval_interval: 1
+    seed: 42

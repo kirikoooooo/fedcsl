@@ -11,9 +11,9 @@ model:
     beta: 0.4
     gamma: 0.7
     loss_base_weight: 1.0
-    loss_joint_weight: 0.5
-    loss_scale_local_weight: 0.04
-    loss_scale_global_weight: 0.02
+    loss_joint_weight: 0.0
+    loss_scale_local_weight: 0.0
+    loss_scale_global_weight: 0.0
 dataset: LSST
 algo: fedavg
 federated:
@@ -26,16 +26,16 @@ federated:
   checkpoint_every: 0
   auto_resume: false
 ablation:
-  UseJointKD: true
-  UseJointCL: true
-  UseScaleKD: true
-  UseScaleCL: true
+  UseJointKD: false
+  UseJointCL: false
+  UseScaleKD: false
+  UseScaleCL: false
   UseProdictor: false
   UseMTLHomo: false
-  UseACF: true
+  UseACF: false
   UseDistribution: false
 logPath: ./result/
-description: LSST_spilter_aligned_for_dp20
+description: LSST_spilter_aligned_for_dp20_fedavg_ablation_closed
 evaluation:
   protocol: svm
   svm_c_grid:

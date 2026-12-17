@@ -118,6 +118,25 @@
   }
   .pipe .node b { display: block; font-size: 12px; margin-bottom: 4px; }
   .pipe .node span { font-size: 12px; color: var(--muted); }
+  .fig {
+    display: block; width: 100%; max-width: 100%; height: auto; border: 1px solid var(--line);
+    border-radius: var(--radius); background: #fff; margin: 10px 0 6px;
+  }
+  .fig-cap { font-size: 12px; color: var(--muted); margin: 0 0 4px; }
+  .bridge {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin: 4px 0 14px; padding: 10px 12px; border-radius: var(--radius);
+    border: 1px dashed #c9d4e0; background: linear-gradient(90deg, #f8fafc, #eef6ff);
+    font-size: 13px;
+  }
+  .bridge .arrow { font-family: var(--mono); color: var(--accent); font-weight: 650; }
+  .ver-tag {
+    display: inline-block; font-size: 11px; font-family: var(--mono); font-weight: 650;
+    padding: 2px 7px; border-radius: 999px; margin-right: 6px; vertical-align: middle;
+  }
+  .ver-tag.v1 { background: #ddf4ff; color: #0969da; }
+  .ver-tag.v2 { background: #dafbe1; color: #1a7f37; }
+  .pipe4 { grid-template-columns: repeat(4, 1fr); }
   .client-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
   .scale-blocks { display: flex; gap: 2px; margin-top: 4px; }
   .scale-blocks i { width: 9px; height: 12px; border-radius: 2px; background: #d0d7de; border: 1px solid #afb8c1; }
@@ -267,31 +286,132 @@
     display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
     font-size: 11px; font-weight: 650; color: #9a6700; background: #fff8c5; border: 1px solid #d4a72c;
   }
-  .mast-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  @media (max-width: 960px) { .mast-compare { grid-template-columns: 1fr; } }
-  .mast-lane {
-    display: grid; grid-template-columns: 88px 1fr 64px; gap: 8px; align-items: center;
-    margin-bottom: 8px;
+  .mast-board { position: relative; }
+  .mast-axis {
+    display: grid; grid-template-columns: 132px 1fr 168px; gap: 10px;
+    align-items: end; margin-bottom: 6px; padding: 0 2px;
   }
+  .mast-axis .ticks {
+    position: relative; height: 18px; border-bottom: 1px solid var(--line);
+    color: var(--muted); font-size: 11px; font-family: ui-monospace, Consolas, monospace;
+  }
+  .mast-axis .ticks span { position: absolute; bottom: 2px; transform: translateX(-50%); }
+  .mast-client {
+    display: grid; grid-template-columns: 132px 1fr 168px; gap: 10px;
+    align-items: center; padding: 10px 2px; border-top: 1px solid #eef1f4;
+  }
+  .mast-client-meta .name { font-weight: 650; font-size: 13px; }
+  .mast-client-meta .tag {
+    display: inline-block; margin-top: 2px; font-size: 11px; color: var(--muted);
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  .mast-dual { position: relative; padding: 2px 0 2px; }
+  .mast-row {
+    display: grid; grid-template-columns: 42px 1fr 54px; gap: 6px;
+    align-items: center; margin: 4px 0;
+  }
+  .mast-row .lbl { font-size: 11px; color: var(--muted); }
   .mast-track {
-    position: relative; height: 28px; background: #eef1f4; border: 1px solid var(--line);
+    position: relative; height: 16px; background: #eef1f4; border: 1px solid var(--line);
     border-radius: 4px; overflow: hidden;
   }
-  .mast-fill {
-    position: absolute; top: 3px; bottom: 3px; border-radius: 3px;
-    background: linear-gradient(90deg, #54aeff, #0969da);
-    opacity: .95; transition: left .5s ease, width .5s ease, height .5s ease, top .5s ease;
+  .mast-track.time { height: 12px; }
+  .mast-fill-mem {
+    position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px;
+    background: linear-gradient(90deg, #ff8182, #cf222e);
+    transition: width .35s ease, background .35s ease;
   }
-  .mast-fill.tall { top: 1px; bottom: 1px; background: linear-gradient(90deg, #ff8182, #cf222e); }
-  .mast-fill.flat { top: 8px; bottom: 8px; background: linear-gradient(90deg, #7ee787, #1a7f37); }
-  .mast-meter {
-    height: 10px; background: #eef1f4; border: 1px solid var(--line); border-radius: 999px; overflow: hidden;
+  .mast-fill-mem.ok { background: linear-gradient(90deg, #7ee787, #1a7f37); }
+  .mast-fill-mem.mid { background: linear-gradient(90deg, #54aeff, #0969da); }
+  .mast-fill-time {
+    position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px;
+    background: linear-gradient(90deg, #a5d6ff, #0969da);
+    transition: width .35s ease;
   }
-  .mast-meter > i { display: block; height: 100%; background: var(--accent); transition: width .6s ease; }
-  .mast-meter.warn > i { background: #cf222e; }
-  .mast-meter.ok > i { background: #1a7f37; }
+  .mast-barrier-wrap {
+    position: absolute; top: 18px; bottom: 0; left: 142px; right: 178px; pointer-events: none; z-index: 2;
+  }
+  .mast-barrier {
+    position: absolute; top: 0; bottom: 0; width: 0;
+    border-left: 2px dashed #8250df;
+    transition: left .35s ease;
+  }
+  .mast-barrier::after {
+    content: attr(data-label);
+    position: absolute; top: -2px; left: 6px; white-space: nowrap;
+    font-size: 11px; font-weight: 650; color: #8250df;
+    background: rgba(255,255,255,.9); padding: 0 4px; border-radius: 3px;
+  }
+  .mast-intensity { display: flex; flex-direction: column; gap: 4px; }
+  .mast-intensity input[type=range] {
+    width: 100%; accent-color: #8250df; cursor: pointer;
+  }
+  .mast-intensity .val {
+    font-size: 11px; color: var(--muted); font-family: ui-monospace, Consolas, monospace;
+  }
+  .mast-cap {
+    margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line);
+  }
+  .mast-cap-head {
+    display: flex; justify-content: space-between; align-items: baseline;
+    margin-bottom: 8px; gap: 12px; flex-wrap: wrap;
+  }
+  .mast-cap-tank {
+    position: relative; height: 48px; border: 1px solid var(--line); border-radius: 8px;
+    background: linear-gradient(180deg, #f6f8fa, #eef1f4); overflow: hidden;
+  }
+  .mast-cap-water {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    background: linear-gradient(180deg, rgba(9,105,218,.55), rgba(9,105,218,.85));
+    transition: height .45s cubic-bezier(.2,.8,.2,1), background .35s ease;
+  }
+  .mast-cap-water.warn {
+    background: linear-gradient(180deg, rgba(207,34,46,.5), rgba(207,34,46,.85));
+  }
+  .mast-cap-water.ok {
+    background: linear-gradient(180deg, rgba(26,127,55,.5), rgba(26,127,55,.85));
+  }
+  .mast-cap-water::before {
+    content: ''; position: absolute; left: -20%; right: -20%; top: -6px; height: 14px;
+    background: radial-gradient(ellipse at center, rgba(255,255,255,.45), transparent 70%);
+    animation: mast-wave 2.4s ease-in-out infinite;
+  }
+  @keyframes mast-wave {
+    0%, 100% { transform: translateX(-4%); }
+    50% { transform: translateX(4%); }
+  }
+  .mast-cap-mark {
+    position: absolute; left: 0; right: 0; border-top: 1px dashed rgba(130,80,223,.7);
+    pointer-events: none;
+  }
+  .mast-cap-mark span {
+    position: absolute; right: 8px; top: -9px; font-size: 11px; color: #8250df;
+    background: rgba(255,255,255,.85); padding: 0 4px;
+  }
+  .mast-cap-stack {
+    position: absolute; inset: 0; display: flex; align-items: flex-end; padding: 0 6px 0;
+    gap: 3px; pointer-events: none;
+  }
+  .mast-cap-stack i {
+    flex: 1; border-radius: 3px 3px 0 0; min-width: 0;
+    background: rgba(255,255,255,.35); border: 1px solid rgba(255,255,255,.45);
+    transition: height .35s ease; opacity: .9;
+  }
+  .mast-stats {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px;
+  }
+  @media (max-width: 960px) { .mast-stats { grid-template-columns: 1fr 1fr; } }
+  .mast-stat {
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  }
+  .mast-stat .k { font-size: 11px; color: var(--muted); }
+  .mast-stat .v { font-size: 18px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
   .mast-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 12px; color: var(--muted); }
   .mast-legend b { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  @media (prefers-reduced-motion: reduce) {
+    .mast-cap-water::before { animation: none; }
+    .mast-fill-mem, .mast-fill-time, .mast-barrier, .mast-cap-water, .mast-cap-stack i { transition: none; }
+  }
 </style>
 </head>
 <body>
@@ -319,7 +439,7 @@
       <button data-page="gpu"><span class="idx">05</span>System</button>
     </nav>
     <div class="foot">
-      <div>Paper flow: hetero → SCALA → SAX-prune → FT</div>
+      <div>1.0 TimeCSL → 2.0 SCALA · SAX · MAST</div>
       <div style="margin-top:6px;"><a href="/legacy">Legacy console</a></div>
     </div>
   </aside>
@@ -336,25 +456,49 @@
       <!-- Overview -->
       <section class="page active" id="page-overview">
         <div class="card">
-          <h3>FedCSL = FedAvg + CSL + SCALA + SAX-prune</h3>
-          <p class="muted" style="margin:0; max-width: 72ch;">
-            Shared capacity masks create nested compute views per client; SCALA aligns local and global
-            same-scale features under that mask. Aggregation stays full-parameter FedAvg.
+          <h3><span class="ver-tag v1">1.0</span>TimeCSL — 原文框架 · 多任务优势</h3>
+          <p class="muted" style="margin:0; max-width: 78ch;">
+            集中式 TimeCSL/CSL：无监督对比 Shapelet 学习 → 通用表示 → 可探索下游分析。
+            雷达图（越小越好）展示 CSL 在分类 / 聚类 / 异常检测 / 长序列表示 / 效率上的综合优势；
+            右侧流水线是原文系统框架。
           </p>
-          <div class="pipe">
-            <div class="node"><b>1 Heterogeneity</b><span>Dirichlet α sweep; SSL vs supervised</span></div>
-            <div class="node"><b>2 SCALA</b><span>Scale-level contrastive alignment</span></div>
-            <div class="node"><b>3 SAX-prune</b><span>Motif evidence → slot budgets</span></div>
-            <div class="node"><b>4 MAST</b><span>Time↔memory schedule (soon)</span></div>
-            <div class="node"><b>5 Train / FT</b><span>Pretrain + linear probe</span></div>
-          </div>
+          <img class="fig" src="/static/figures/timecsl_v1.png" alt="TimeCSL 1.0 framework: task radar + pipeline">
+          <p class="fig-cap">来源：TimeCSL (VLDB 2024 demo) Fig.&nbsp;1–2 — overall ranking &amp; unified pipeline.</p>
+          <details style="margin-top:8px;">
+            <summary class="muted" style="cursor:pointer; font-size:12px;">展开 CSL 编码器框架（Shapelet Transformer · multi-grained contrast）</summary>
+            <img class="fig" src="/static/figures/csl_v1_framework.png" alt="CSL overview framework" style="margin-top:8px;">
+            <p class="fig-cap">来源：CSL paper Fig.&nbsp;1 — Overview framework of CSL.</p>
+          </details>
         </div>
+
+        <div class="bridge">
+          <span class="ver-tag v1">1.0 本地</span>
+          <span>单机 · 单域 · 全槽 Shapelet</span>
+          <span class="arrow">→</span>
+          <span class="ver-tag v2">2.0 跨域</span>
+          <span>联邦异构 · 尺度对齐 · 槽位剪枝 · 系统调度</span>
+        </div>
+
+        <div class="card">
+          <h3><span class="ver-tag v2">2.0</span>FedCSL = FedAvg + CSL + SCALA + SAX-prune (+ MAST)</h3>
+          <p class="muted" style="margin:0; max-width: 78ch;">
+            把 TimeCSL 迁到联邦：客户端本地仍是 CSL 编码器；跨客户端用
+            <b>SCALA</b> 做同尺度对齐，用 <b>SAX 剪枝</b> 压本地计算图，再用
+            <b>MAST</b> 做时间↔显存的系统规划。聚合保持全参数 FedAvg。
+          </p>
+          <div class="pipe pipe4">
+            <div class="node"><b>1 本地 → 跨域</b><span>Dirichlet 异构；FedAvg 回路</span></div>
+            <div class="node"><b>2 SCALA</b><span>尺度对比损失 · shared mask</span></div>
+            <div class="node"><b>3 SAX 剪枝</b><span>motif 证据 → 槽位预算 ρ</span></div>
+            <div class="node"><b>4 MAST</b><span>时间换显存 · 轮级调度</span></div>
+        </div>
+          </div>
         <div class="statrow">
           <div class="stat"><div class="n">2|θ|</div><div class="t">Comm payload order</div></div>
           <div class="stat"><div class="n">ρ</div><div class="t">Prune ratio knob</div></div>
           <div class="stat"><div class="n">R×M</div><div class="t">Scale × slot pool</div></div>
           <div class="stat"><div class="n">shared mask</div><div class="t">Student ↔ global</div></div>
-        </div>
+          </div>
         <div class="grid3">
           <div class="card" style="cursor:pointer" onclick="goto('arch'); ArchAnim.play('pipeline');"><h3>Animated architecture</h3><p class="muted" style="margin:0;">Pipeline · SCALA · SAX-prune · MAST.</p></div>
           <div class="card" style="cursor:pointer" onclick="gotoExp('setup')"><h3>Run experiment</h3><p class="muted" style="margin:0;">Partition → SAX → MAST (soon) → pretrain → FT.</p></div>
@@ -375,7 +519,7 @@
             <button data-scene="scala">02 SCALA contrast</button>
             <button data-scene="sax">03 SAX-prune</button>
             <button data-scene="mast">04 MAST</button>
-          </div>
+        </div>
           <div class="toolbar" style="margin-bottom:10px;">
             <button class="btn primary" id="arch-play" onclick="ArchAnim.toggle()">Play</button>
             <button class="btn" onclick="ArchAnim.step(-1)">Prev</button>
@@ -401,23 +545,23 @@
         <div class="exp-panel on" id="exp-setup">
           <div class="card">
             <h3>Setup</h3>
-            <div class="toolbar">
+          <div class="toolbar">
               <label>Dataset
                 <select id="tr-dataset" class="ctl" style="min-width:200px"></select>
-              </label>
+            </label>
               <input id="up-file" type="file" accept=".zip,.csv,.tsv,.npy" style="display:none" onchange="doUpload()">
               <button class="btn" type="button" onclick="$('up-file').click()">Upload dataset</button>
               <label>Clients K <input id="tr-k" class="ctl" type="number" min="2" max="50" value="10" style="width:72px"></label>
               <label>Dirichlet α
-                <select id="tr-alpha" class="ctl">
+              <select id="tr-alpha" class="ctl">
                   <option value="0.05">0.05</option>
                   <option value="0.1" selected>0.1</option>
                   <option value="0.3">0.3</option>
                   <option value="0.5">0.5</option>
                   <option value="1.0">1.0</option>
                   <option value="10.0">10.0</option>
-                </select>
-              </label>
+              </select>
+            </label>
               <label>ρ (SAX) <input id="tr-rho" class="ctl" type="number" min="0" max="0.9" step="0.05" value="0.5" style="width:72px"></label>
               <label title="Only used when Pretrain stack = Spilter">m (Spilter)
                 <input id="tr-m" class="ctl" type="number" min="1" max="8" value="2" style="width:64px">
@@ -436,7 +580,7 @@
           <div class="card" id="tr-demo1">
             <h3>Non-IID partition</h3>
             <div class="muted" id="tr-demo1-summary" style="margin-bottom:8px;">Run Calibrate from Setup first.</div>
-            <div class="client-grid" id="tr-client-grid"></div>
+          <div class="client-grid" id="tr-client-grid"></div>
           </div>
           <div class="card" id="tr-demo2" style="margin-top:12px;">
             <h3 id="tr-demo2-title">Client sample</h3>
@@ -517,66 +661,55 @@
           <div class="card">
             <h3>MAST · Memory-Aware Schedule <span class="coming-soon">Coming Soon</span></h3>
             <p class="muted" style="margin:0 0 10px;">
-              尚未接入真机调度。目标：在同一联邦轮内协调客户端显存——让<strong>快客户端用时间换显存</strong>（拉长本地计算、压低峰值），
-              从而抬高整轮的显存<strong>利用率</strong>（packing），而不是一味抬峰值。
+              概念交互：拖动每个 client 的 MAST 强度，用<strong>时间换显存</strong>。紫色虚线是本轮同步分位线（= max 完成时间）。
+              底部水箱是共享显存容量；峰值下降、利用率上升才是目标。尚未接入真机。
             </p>
             <div class="toolbar">
-              <button class="btn primary" id="mast-play-btn" onclick="MastViz.play()">Play concept</button>
+              <button class="btn primary" onclick="MastViz.optimize()">联邦中心 · 一键最优</button>
               <button class="btn" onclick="MastViz.reset()">Reset</button>
-              <button class="btn" onclick="goto('arch'); ArchAnim.play('mast')">Open Architecture · MAST</button>
-              <span class="muted" id="mast-status">Conceptual only · not wired to training</span>
+              <button class="btn" onclick="goto('arch'); ArchAnim.play('mast')">Architecture · MAST</button>
+              <span class="muted" id="mast-status">Drag intensity · or let server optimize</span>
+            </div>
+
+            <div class="mast-board" id="mast-board">
+              <div class="mast-axis">
+                <div class="muted" style="font-size:11px;">Client</div>
+                <div class="ticks" id="mast-ticks"></div>
+                <div class="muted" style="font-size:11px; text-align:right;">MAST intensity</div>
+              </div>
+              <div style="position:relative;">
+                <div class="mast-barrier-wrap"><div class="mast-barrier" id="mast-barrier" data-label="round sync"></div></div>
+                <div id="mast-clients"></div>
+              </div>
+
+              <div class="mast-cap">
+                <div class="mast-cap-head">
+            <div>
+                    <strong>Shared VRAM capacity</strong>
+                    <span class="muted" style="margin-left:8px; font-size:12px;">concurrent peak vs tank · animated</span>
+              </div>
+                  <div class="mono muted" id="mast-cap-lbl">—</div>
+            </div>
+                <div class="mast-cap-tank" id="mast-cap-tank">
+                  <div class="mast-cap-water" id="mast-cap-water"></div>
+                  <div class="mast-cap-stack" id="mast-cap-stack"></div>
+                  <div class="mast-cap-mark" id="mast-cap-mark" style="bottom:100%"><span>capacity</span></div>
+                </div>
+                <div class="mast-stats">
+                  <div class="mast-stat"><div class="k">Peak VRAM</div><div class="v" id="mast-stat-peak">—</div></div>
+                  <div class="mast-stat"><div class="k">Round barrier</div><div class="v" id="mast-stat-barrier">—</div></div>
+                  <div class="mast-stat"><div class="k">Mem util</div><div class="v" id="mast-stat-util">—</div></div>
+                  <div class="mast-stat"><div class="k">vs baseline peak</div><div class="v" id="mast-stat-delta">—</div></div>
             </div>
           </div>
+        </div>
 
-          <div class="mast-compare">
-            <div class="card">
-              <h3>Without MAST · peak spikes</h3>
-              <p class="muted" style="margin:0 0 8px;">快客户端短时打满显存后空转；慢客户端长时间占槽 → 并发峰值高、利用率低。</p>
-              <div id="mast-naive-lanes"></div>
-              <div style="margin-top:10px; display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-                <div>
-                  <div class="muted" style="margin-bottom:4px;">Peak VRAM (conceptual)</div>
-                  <div class="mast-meter warn" id="mast-naive-peak"><i style="width:92%"></i></div>
-                  <div class="mono" style="margin-top:4px;" id="mast-naive-peak-lbl">92% peak</div>
-                </div>
-                <div>
-                  <div class="muted" style="margin-bottom:4px;">Round util (area / capacity)</div>
-                  <div class="mast-meter" id="mast-naive-util"><i style="width:48%"></i></div>
-                  <div class="mono" style="margin-top:4px;" id="mast-naive-util-lbl">48% util</div>
-                </div>
-              </div>
+            <div class="mast-legend" style="margin-top:12px;">
+              <span><b style="background:linear-gradient(90deg,#ff8182,#cf222e)"></b>显存条（高）</span>
+              <span><b style="background:linear-gradient(90deg,#7ee787,#1a7f37)"></b>显存条（压低后）</span>
+              <span><b style="background:linear-gradient(90deg,#a5d6ff,#0969da)"></b>执行时间条</span>
+              <span><b style="background:#8250df"></b>同步分位线 max(t)</span>
             </div>
-            <div class="card">
-              <h3>With MAST · time ↔ memory</h3>
-              <p class="muted" style="margin:0 0 8px;">快客户端被拉长、压矮；空出的峰值头寸让更多客户端并行 → 峰值下降、利用率上升。</p>
-              <div id="mast-mast-lanes"></div>
-              <div style="margin-top:10px; display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-                <div>
-                  <div class="muted" style="margin-bottom:4px;">Peak VRAM (conceptual)</div>
-                  <div class="mast-meter ok" id="mast-mast-peak"><i style="width:68%"></i></div>
-                  <div class="mono" style="margin-top:4px;" id="mast-mast-peak-lbl">68% peak</div>
-                </div>
-                <div>
-                  <div class="muted" style="margin-bottom:4px;">Round util (area / capacity)</div>
-                  <div class="mast-meter ok" id="mast-mast-util"><i style="width:81%"></i></div>
-                  <div class="mono" style="margin-top:4px;" id="mast-mast-util-lbl">81% util</div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="card">
-            <h3>Idea sketch</h3>
-            <div class="mast-legend">
-              <span><b style="background:linear-gradient(90deg,#ff8182,#cf222e)"></b>高峰值 · 短占用（快客户端未协调）</span>
-              <span><b style="background:linear-gradient(90deg,#7ee787,#1a7f37)"></b>低峰值 · 拉长占用（时间换显存）</span>
-              <span><b style="background:linear-gradient(90deg,#54aeff,#0969da)"></b>慢客户端 · 本来就长驻</span>
-            </div>
-            <ul class="muted" style="margin:10px 0 0; padding-left:18px; line-height:1.55;">
-              <li>输入信号：每客户端速度估计、SAX 激活槽数、本地 batch / 尺度前缀成本。</li>
-              <li>调度动作：对快客户端降并行度（更小 micro-batch / 串行尺度），用 wall-clock 换峰值显存。</li>
-              <li>轮级目标：压低 server 等待窗内的 <em>concurrent peak</em>，抬高显存占用的时间积分（利用率）。</li>
-            </ul>
             <div class="exp-nav-row">
               <button class="btn" onclick="gotoExp('sax')">Back: SAX slots</button>
               <button class="btn primary" onclick="expDone.mast=true; gotoExp('pretrain')">Next: Pretrain</button>
@@ -608,45 +741,45 @@
         <div class="exp-panel" id="exp-pretrain">
           <div class="card">
             <h3>Pretrain</h3>
-            <div class="toolbar">
+          <div class="toolbar">
               <label>Stack
-                <select id="tr-algo" class="ctl">
+              <select id="tr-algo" class="ctl">
                   <option value="fedcsl" selected>FedCSL path (configACF)</option>
                   <option value="spilter">Spilter top-m (legacy)</option>
-                </select>
-              </label>
+              </select>
+            </label>
               <label>Rounds <input id="tr-rounds" class="ctl" type="number" min="1" max="200" value="20" style="width:72px"></label>
               <button class="btn primary" id="tr-pretrain-btn" onclick="doPretrain()">Start pretrain</button>
               <span class="muted" id="tr-pretrain-status">Idle</span>
-            </div>
+          </div>
             <div class="prog" id="tr-prog" style="display:none;"><i id="tr-prog-fill"></i></div>
-            <div class="grid2" id="tr-monitor" style="display:none;">
-              <div>
+          <div class="grid2" id="tr-monitor" style="display:none;">
+            <div>
                 <div class="muted" style="margin-bottom:4px;">testACC / avg_loss</div>
                 <canvas id="tr-acc-chart" width="520" height="110"></canvas>
                 <canvas id="tr-loss-chart" width="520" height="110" style="margin-top:8px;"></canvas>
-              </div>
-              <div>
-                <div class="muted" style="margin-bottom:4px;">Log tail</div>
-                <div class="log-pane" id="tr-log"></div>
-              </div>
             </div>
+            <div>
+                <div class="muted" style="margin-bottom:4px;">Log tail</div>
+              <div class="log-pane" id="tr-log"></div>
+            </div>
+          </div>
             <div class="exp-nav-row">
               <button class="btn" onclick="gotoExp('mast')">Back: MAST</button>
               <button class="btn" onclick="gotoExp('finetune')">Next: Fine-tune</button>
-            </div>
+          </div>
           </div>
         </div>
 
         <div class="exp-panel" id="exp-finetune">
           <div class="card" id="tr-demo4">
             <h3>Fine-tune probe</h3>
-            <div class="toolbar">
+          <div class="toolbar">
               <span class="muted" id="tr-ckpt-info">Need a finished pretrain checkpoint.</span>
               <button class="btn primary" id="tr-ft-btn" onclick="doFinetune()">Run FT</button>
-              <span class="muted" id="tr-ft-status"></span>
-            </div>
-            <div id="tr-ft-result"></div>
+            <span class="muted" id="tr-ft-status"></span>
+          </div>
+          <div id="tr-ft-result"></div>
             <div class="exp-nav-row">
               <button class="btn" onclick="gotoExp('pretrain')">Back: Pretrain</button>
             </div>
@@ -656,19 +789,19 @@
 
       <!-- Infer -->
       <section class="page" id="page-infer">
-        <div class="card">
-          <div class="toolbar">
+          <div class="card">
+            <div class="toolbar">
             <label>Dataset <select id="s5-dataset" class="ctl"></select></label>
             <label>Index <input id="s5-index" class="ctl" type="number" min="0" value="0" style="width:80px"></label>
             <button class="btn" onclick="randomSample()">Random</button>
             <label>Checkpoint <select id="s5-ckpt" class="ctl" style="min-width:220px"></select></label>
             <button class="btn primary" onclick="runInfer()">Infer</button>
-          </div>
+            </div>
           <div class="grid2">
             <div>
               <canvas id="s5-chart" width="640" height="260"></canvas>
-              <div class="muted" id="s5-meta" style="margin-top:6px;"></div>
-            </div>
+            <div class="muted" id="s5-meta" style="margin-top:6px;"></div>
+          </div>
             <div id="s5-result" class="muted">Pick sample + checkpoint.</div>
           </div>
         </div>
@@ -698,7 +831,7 @@ const api = (path, opts={}) => fetch('/api' + path, opts).then(async r => {
 const PALETTE = ['#0969da','#bf3989','#1a7f37','#cf222e','#8250df','#9a6700','#0550ae','#a40e26'];
 
 const PAGES = {
-  overview: { title: 'Overview', desc: 'Paper pipeline: hetero → SCALA → SAX-prune → MAST → FT' },
+  overview: { title: 'Overview', desc: 'TimeCSL 1.0 → FedCSL 2.0：跨域 · SCALA · SAX · MAST' },
   arch:     { title: 'Architecture', desc: 'Animated FedCSL · SCALA · SAX-prune · MAST' },
   exp:      { title: 'Experiment', desc: 'Setup → Partition → SAX → MAST → Pretrain → FT' },
   infer:    { title: 'Inference', desc: 'Frozen encoder probe' },
@@ -729,8 +862,8 @@ function goto(name) {
     $('page-desc').textContent = PAGES.exp.desc;
     showExpPanel(curExp);
   } else {
-    $('page-title').textContent = PAGES[name].title;
-    $('page-desc').textContent = PAGES[name].desc;
+  $('page-title').textContent = PAGES[name].title;
+  $('page-desc').textContent = PAGES[name].desc;
   }
   if (name === 'gpu') refreshGpu();
   if (name === 'arch') ArchAnim.mount();
@@ -1562,95 +1695,204 @@ const ArchAnim = (() => {
   };
 })();
 
-/* MAST conceptual viz (Coming Soon — not wired to training) */
+/* MAST interactive viz (Coming Soon — conceptual, not wired) */
 const MastViz = (() => {
-  const CLIENTS = [
-    { id: 'C0 fast', kind: 'fast' },
-    { id: 'C1 fast', kind: 'fast' },
-    { id: 'C2 slow', kind: 'slow' },
-    { id: 'C3 slow', kind: 'slow' },
+  // baseMem: GB conceptual; baseTime: relative units; α trades mem↓ for time↑
+  const MEM_GAIN = 0.55;   // max fraction of mem removable
+  const TIME_COST = 1.35;  // max relative time stretch
+  const CAPACITY = 24;     // shared tank GB
+  const clients = [
+    { id: 'C0', kind: 'fast', baseMem: 7.2, baseTime: 0.38, alpha: 0 },
+    { id: 'C1', kind: 'fast', baseMem: 6.6, baseTime: 0.45, alpha: 0 },
+    { id: 'C2', kind: 'mid',  baseMem: 5.4, baseTime: 0.72, alpha: 0 },
+    { id: 'C3', kind: 'slow', baseMem: 4.8, baseTime: 1.00, alpha: 0 },
+    { id: 'C4', kind: 'slow', baseMem: 5.1, baseTime: 0.94, alpha: 0 },
   ];
-  let mode = 'idle'; // idle | naive | mast
-  let timer = null;
+  let built = false;
+  let baselinePeak = 0;
 
-  function laneHtml(side) {
-    return CLIENTS.map((c, i) => {
-      const peak = c.kind === 'fast';
-      let left = 4, width = peak ? 28 : 76, cls = peak ? 'tall' : '';
-      if (side === 'mast' && peak) {
-        left = 4; width = 62; cls = 'flat';
-      } else if (side === 'naive' && peak) {
-        left = 4; width = 26; cls = 'tall';
-      } else if (side === 'idle') {
-        width = peak ? 18 : 40; cls = '';
-      }
-      const memLbl = peak
-        ? (side === 'mast' ? 'low·long' : side === 'naive' ? 'high·short' : '…')
-        : 'resident';
-      return `<div class="mast-lane" data-i="${i}">
-        <div class="mono">${c.id}</div>
-        <div class="mast-track"><div class="mast-fill ${cls}" style="left:${left}%;width:${width}%;"></div></div>
-        <div class="mono muted">${memLbl}</div>
-      </div>`;
-    }).join('');
+  function stateOf(c) {
+    const a = Math.max(0, Math.min(1, c.alpha));
+    return {
+      mem: c.baseMem * (1 - MEM_GAIN * a),
+      time: c.baseTime * (1 + TIME_COST * a),
+      alpha: a,
+    };
+  }
+  function metrics() {
+    const st = clients.map(stateOf);
+    const barrier = Math.max(...st.map(s => s.time));
+    const peak = st.reduce((s, x) => s + x.mem, 0);
+    // util ≈ mean concurrent / capacity over [0, barrier]
+    // piecewise: all start at 0; drop mem when each finishes
+    const events = st.map(s => s.time).sort((a, b) => a - b);
+    let alive = st.slice();
+    let tPrev = 0;
+    let area = 0;
+    for (const t of events) {
+      const conc = alive.reduce((s, x) => s + x.mem, 0);
+      area += conc * (t - tPrev);
+      alive = alive.filter(x => x.time > t + 1e-9);
+      tPrev = t;
+    }
+    const util = barrier > 0 ? area / (CAPACITY * barrier) : 0;
+    return { st, barrier, peak, util, area };
+  }
+  function timeScale() {
+    // keep axis stable-ish: cover stretched max
+    const maxT = Math.max(
+      ...clients.map(c => c.baseTime * (1 + TIME_COST)),
+      metrics().barrier,
+    );
+    return maxT * 1.05;
+  }
+  function memCls(mem, base) {
+    const r = mem / base;
+    if (r < 0.72) return 'ok';
+    if (r < 0.9) return 'mid';
+    return '';
   }
 
-  function setMeters(naivePeak, naiveUtil, mastPeak, mastUtil) {
-    const np = $('mast-naive-peak'); const nu = $('mast-naive-util');
-    const mp = $('mast-mast-peak'); const mu = $('mast-mast-util');
-    if (!np) return;
-    np.querySelector('i').style.width = naivePeak + '%';
-    nu.querySelector('i').style.width = naiveUtil + '%';
-    mp.querySelector('i').style.width = mastPeak + '%';
-    mu.querySelector('i').style.width = mastUtil + '%';
-    $('mast-naive-peak-lbl').textContent = naivePeak + '% peak';
-    $('mast-naive-util-lbl').textContent = naiveUtil + '% util';
-    $('mast-mast-peak-lbl').textContent = mastPeak + '% peak';
-    $('mast-mast-util-lbl').textContent = mastUtil + '% util';
+  function build() {
+    const host = $('mast-clients');
+    if (!host) return;
+    host.innerHTML = clients.map((c, i) => `
+      <div class="mast-client" data-i="${i}">
+        <div class="mast-client-meta">
+          <div class="name">${c.id}</div>
+          <div class="tag">${c.kind} · base ${c.baseMem.toFixed(1)}G / ${c.baseTime.toFixed(2)}t</div>
+        </div>
+        <div class="mast-dual">
+          <div class="mast-row">
+            <div class="lbl">显存</div>
+            <div class="mast-track"><div class="mast-fill-mem" id="mast-mem-${i}"></div></div>
+            <div class="mono muted" id="mast-mem-lbl-${i}">—</div>
+          </div>
+          <div class="mast-row">
+            <div class="lbl">时间</div>
+            <div class="mast-track time"><div class="mast-fill-time" id="mast-time-${i}"></div></div>
+            <div class="mono muted" id="mast-time-lbl-${i}">—</div>
+          </div>
+        </div>
+        <div class="mast-intensity">
+          <input type="range" min="0" max="100" value="0" id="mast-alpha-${i}"
+            aria-label="MAST intensity ${c.id}"
+            oninput="MastViz.setAlpha(${i}, this.value)">
+          <div class="val" id="mast-alpha-lbl-${i}">α=0.00 · off</div>
+        </div>
+      </div>`).join('');
+    $('mast-cap-stack').innerHTML = clients.map((_, i) => `<i id="mast-stack-${i}"></i>`).join('');
+    built = true;
+    baselinePeak = clients.reduce((s, c) => s + c.baseMem, 0);
+    render();
+  }
+
+  function renderTicks(maxT) {
+    const ticks = $('mast-ticks');
+    if (!ticks) return;
+    const n = 5;
+    let html = '';
+    for (let i = 0; i <= n; i++) {
+      const p = (i / n) * 100;
+      const v = (maxT * i / n).toFixed(2);
+      html += `<span style="left:${p}%">${v}</span>`;
+    }
+    ticks.innerHTML = html;
   }
 
   function render() {
-    const n = $('mast-naive-lanes');
-    const m = $('mast-mast-lanes');
-    if (!n || !m) return;
-    if (mode === 'idle') {
-      n.innerHTML = laneHtml('idle');
-      m.innerHTML = laneHtml('idle');
-      setMeters(55, 35, 55, 35);
-    } else if (mode === 'naive') {
-      n.innerHTML = laneHtml('naive');
-      m.innerHTML = laneHtml('idle');
-      setMeters(92, 48, 55, 35);
-    } else {
-      n.innerHTML = laneHtml('naive');
-      m.innerHTML = laneHtml('mast');
-      setMeters(92, 48, 68, 81);
+    if (!built) return;
+    const m = metrics();
+    const maxT = timeScale();
+    const maxMemBar = Math.max(...clients.map(c => c.baseMem)) * 1.05;
+    renderTicks(maxT);
+
+    clients.forEach((c, i) => {
+      const s = m.st[i];
+      const memEl = $('mast-mem-' + i);
+      const timeEl = $('mast-time-' + i);
+      if (!memEl) return;
+      memEl.style.width = (100 * s.mem / maxMemBar) + '%';
+      memEl.className = 'mast-fill-mem ' + memCls(s.mem, c.baseMem);
+      timeEl.style.width = (100 * s.time / maxT) + '%';
+      $('mast-mem-lbl-' + i).textContent = s.mem.toFixed(1) + 'G';
+      $('mast-time-lbl-' + i).textContent = s.time.toFixed(2) + 't';
+      const sl = $('mast-alpha-' + i);
+      if (sl && document.activeElement !== sl) sl.value = String(Math.round(s.alpha * 100));
+      $('mast-alpha-lbl-' + i).textContent = s.alpha < 0.01
+        ? 'α=0.00 · off'
+        : `α=${s.alpha.toFixed(2)} · −${(MEM_GAIN * s.alpha * 100).toFixed(0)}% mem / +${(TIME_COST * s.alpha * 100).toFixed(0)}% time`;
+      const stack = $('mast-stack-' + i);
+      if (stack) stack.style.height = (100 * s.mem / CAPACITY) + '%';
+    });
+
+    const barrierPct = Math.min(100, 100 * m.barrier / maxT);
+    const bar = $('mast-barrier');
+    if (bar) {
+      bar.style.left = barrierPct + '%';
+      bar.dataset.label = `round sync · ${m.barrier.toFixed(2)}t`;
     }
+
+    const peakPct = Math.min(110, 100 * m.peak / CAPACITY);
+    const water = $('mast-cap-water');
+    if (water) {
+      water.style.height = Math.min(100, peakPct) + '%';
+      water.className = 'mast-cap-water ' + (peakPct > 95 ? 'warn' : peakPct < 80 ? 'ok' : '');
+    }
+    const mark = $('mast-cap-mark');
+    if (mark) mark.style.bottom = '100%';
+
+    const delta = baselinePeak - m.peak;
+    const deltaPct = baselinePeak > 0 ? (100 * delta / baselinePeak) : 0;
+    $('mast-cap-lbl').textContent =
+      `peak ${m.peak.toFixed(1)} / ${CAPACITY}G  ·  util ${(100 * m.util).toFixed(0)}%`;
+    $('mast-stat-peak').textContent = m.peak.toFixed(1) + 'G';
+    $('mast-stat-barrier').textContent = m.barrier.toFixed(2) + 't';
+    $('mast-stat-util').textContent = (100 * m.util).toFixed(0) + '%';
+    $('mast-stat-delta').textContent = (delta >= 0 ? '−' : '+') + Math.abs(deltaPct).toFixed(0) + '%';
+    $('mast-stat-delta').style.color = delta > 0.05 ? '#1a7f37' : (delta < -0.05 ? '#cf222e' : '');
+  }
+
+  function setAlpha(i, v) {
+    clients[i].alpha = Math.max(0, Math.min(1, Number(v) / 100));
+    render();
+    $('mast-status').textContent =
+      `Manual · ${clients[i].id} α=${clients[i].alpha.toFixed(2)} · peak ${metrics().peak.toFixed(1)}G`;
+  }
+
+  function reset() {
+    clients.forEach(c => { c.alpha = 0; });
+    render();
+    $('mast-status').textContent = 'Reset · all α=0 (no MAST)';
+  }
+
+  /** Stretch fast clients up to the natural straggler barrier to minimize peak. */
+  function optimize() {
+    const naturalBarrier = Math.max(...clients.map(c => c.baseTime));
+    clients.forEach(c => {
+      const room = naturalBarrier / c.baseTime - 1; // how much stretch until hit barrier
+      if (room <= 0.02) {
+        c.alpha = 0;
+      } else {
+        c.alpha = Math.max(0, Math.min(1, room / TIME_COST));
+      }
+    });
+    // tiny polish: if still under barrier, leave as is; peak already minimized under barrier cap
+    render();
+    const m = metrics();
+    $('mast-status').textContent =
+      `Server optimal · fill wait up to ${naturalBarrier.toFixed(2)}t · peak ${m.peak.toFixed(1)}G (−${(100 * (baselinePeak - m.peak) / baselinePeak).toFixed(0)}%)`;
   }
 
   function mount() {
-    if (mode === 'idle') render();
-    $('mast-status').textContent = 'Conceptual only · not wired to training';
+    if (!built) build();
+    else render();
+    if (!$('mast-status').textContent) {
+      $('mast-status').textContent = 'Drag intensity · or let server optimize';
+    }
   }
-  function reset() {
-    if (timer) { clearTimeout(timer); timer = null; }
-    mode = 'idle';
-    render();
-    $('mast-status').textContent = 'Reset · conceptual demo idle';
-  }
-  function play() {
-    if (timer) { clearTimeout(timer); timer = null; }
-    mode = 'naive';
-    render();
-    $('mast-status').textContent = 'Step 1/2 · without MAST: peak spikes, util low';
-    timer = setTimeout(() => {
-      mode = 'mast';
-      render();
-      $('mast-status').textContent = 'Step 2/2 · with MAST: time↔memory · util ↑ (Coming Soon)';
-      timer = null;
-    }, 1400);
-  }
-  return { mount, play, reset };
+
+  return { mount, reset, optimize, setAlpha };
 })();
 
 /* datasets */
@@ -1661,7 +1903,7 @@ async function refreshDatasets() {
       ? `${d.name} (private · N=${d.n_train} · C=${d.channels} · T=${d.seq_len})`
       : d.name;
     return `<option value="${d.id}">${tag}</option>`;
-  }).join('');
+    }).join('');
   ['tr-dataset', 'sax-dataset'].forEach(id => { if ($(id)) $(id).innerHTML = opts; });
   // infer datasets from inference API if available
   try {
@@ -2185,8 +2427,8 @@ function drawSpark(canvasId, series, ymin, ymax) {
     const y = H - 8 - (v - lo) / (hi - lo) * (H - 16);
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   });
-  ctx.stroke();
-}
+    ctx.stroke();
+  }
 
 function drawChart(canvasId, sample) {
   const cv = $(canvasId); const ctx = cv.getContext('2d');
@@ -2253,7 +2495,7 @@ async function refreshGpu() {
       </div>`;
     }).join('');
     $('gpu-updated').textContent = new Date().toLocaleTimeString();
-  } catch (e) {
+    } catch (e) {
     $('gpu-box').innerHTML = `<div class="muted">${e.message}</div>`;
   }
 }

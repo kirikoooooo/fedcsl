@@ -58,12 +58,11 @@ FILL_FAST_FIRST = [
     "Heartbeat",             # 366ch — complete matrix missing, slow
 ]
 
-# Screen (2026-12-08): FedAvg + FedCSL full + ACF-STFT baseline + SAX rho prune.
-# No topk / Length-IG / MP (those stay in status.jsonl from earlier runs).
+# Screen: FedAvg + FedCSL full + SAX rho prune (SCAP).
+# ACF-STFT dual-branch retired 2026-12-17 → archive/.../acf_stft/
 PHASE_A_METHODS = [
     {"method_id": "fedavg", "kind": "fedavg"},
     {"method_id": "fedcsl_full", "kind": "fedcsl"},
-    {"method_id": "acfstft_topm4", "kind": "spilter_topm", "top_m": 4},
     {"method_id": "sax_spread_r50", "kind": "capacity", "discovery": "sax", "decode": "spread_r50"},
     {"method_id": "sax_joint_r50", "kind": "capacity", "discovery": "sax", "decode": "joint_r50"},
     {"method_id": "sax_mass75_r50", "kind": "capacity", "discovery": "sax", "decode": "mass75_r50"},
@@ -269,7 +268,7 @@ def _write_table(rows):
         "# Discover + prune screen（20r + 1%）",
         "",
         "主指标是冻结编码器后 1% 线性头（3 seeds）。α=0.1。协议见 `docs/discover_prune_rank_20r1p.md`。",
-        "方法矩阵：**fedavg / fedcsl_full / acfstft_topm4 / sax_spread_r50 / sax_joint_r50 / sax_mass75_r50**（保留 ACF-STFT 对照；不做 topk / Length-IG / MP）。",
+        "方法矩阵：**fedavg / fedcsl_full / sax_spread_r50 / sax_joint_r50 / sax_mass75_r50**（ACF-STFT 已归档；不做 topk / Length-IG / MP）。",
         "优先论文主集 HAR→LSST→FaceDetection；早期 top 臂结果仍在 `status.jsonl`。",
         "UEA 行的 `fedavg` 若未重跑，暂用 UEA30 FedAvg 1% 扫描 α=0.1；主集需实跑。",
         "",

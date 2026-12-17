@@ -11,7 +11,7 @@ Plug arms
 
 Phase policy (this driver)
   1) small setting-master datasets first
-  2) FT 1% first (--ft-ratios 0.01); SVM last-round kept cheap; FT 5% later
+  2) FT 1% first (--ft-ratios 0.01); ft15 = 1%/5%/100% linear probe (Acc100% ≠ SVM)
 
 Shapelet-path: fedavg / fedprox / fedcsl (in-process FT).
 SSL: fedbyol / fedu2 / orchestra (pretrain → strip_ssl_ckpt → FT).
@@ -144,8 +144,11 @@ def _done(phase: str) -> set[tuple[str, str, str]]:
             continue
         if phase == "ft1" and o.get("ft1p_mean") is None:
             continue
+        # Acc100% = linear probe (ratio 1.0); do not treat SVM as done for ft15.
         if phase == "ft15" and (
-            o.get("ft1p_mean") is None or o.get("ft5p_mean") is None
+            o.get("ft1p_mean") is None
+            or o.get("ft5p_mean") is None
+            or o.get("ft100p_mean") is None
         ):
             continue
         done.add((o["dataset"], o["method"], o["arm"]))
@@ -209,27 +212,33 @@ def write_table(dataset: str, phase: str) -> Path:
             best[key] = r
             continue
         # Prefer rows that already have FT5%; then newer/longer wall.
+        prev_ft100 = prev.get("ft100p_mean") is not None
+        cur_ft100 = r.get("ft100p_mean") is not None
         prev_ft5 = prev.get("ft5p_mean") is not None
         cur_ft5 = r.get("ft5p_mean") is not None
-        if cur_ft5 and not prev_ft5:
+        if cur_ft100 and not prev_ft100:
             best[key] = r
-        elif cur_ft5 == prev_ft5 and float(r.get("wall_sec") or 0) >= float(
-            prev.get("wall_sec") or 0
+        elif cur_ft100 == prev_ft100 and cur_ft5 and not prev_ft5:
+            best[key] = r
+        elif (
+            cur_ft100 == prev_ft100
+            and cur_ft5 == prev_ft5
+            and float(r.get("wall_sec") or 0) >= float(prev.get("wall_sec") or 0)
         ):
             best[key] = r
 
     k = K_BY_DS.get(dataset, 10)
     path = TABLE_DIR / f"scalecl_transfer_{dataset}.md"
     ft_note = (
-        "FT ratios=0.01,0.05"
+        "FT ratios=0.01,0.05,1.0 linear probe (Acc100%=FT100%, not SVM)"
         if phase != "ft1"
-        else "FT ratios=0.01 (phase=ft1; 5% later)"
+        else "FT ratios=0.01 (phase=ft1; 5%/100% later)"
     )
     lines = [
         f"# ScaleCL transfer summary ({dataset})",
         f"Generated: {_now()}",
         f"Protocol: K={k}, rounds=20, α=0.1, seed=42, batch=32, "
-        f"SVM last-round, {ft_note} (3 seeds, val_split=0.2)",
+        f"SVM optional-only, {ft_note} (3 seeds, val_split=0.2)",
         "ScaleCL: weight≈0.2 via `--loss-scale-global-weight 2.0` "
         "(effective ζ·0.1·w), reduction=mean, temperature=T, "
         "normalize on embeddings, KD=False",
@@ -567,7 +576,7 @@ def run_one(dataset: str, method: str, arm: str, phase: str) -> dict:
         if phase == "ft1":
             ok = rc2 == 0 and 0.01 in ft
         else:
-            ok = rc2 == 0 and 0.01 in ft and 0.05 in ft
+            ok = rc2 == 0 and 0.01 in ft and 0.05 in ft and 1.0 in ft
         rec = {
             "ts": _now(),
             "dataset": dataset,
@@ -582,6 +591,8 @@ def run_one(dataset: str, method: str, arm: str, phase: str) -> dict:
             "ft1p_std": None if 0.01 not in ft else ft[0.01]["std"],
             "ft5p_mean": None if 0.05 not in ft else ft[0.05]["mean"],
             "ft5p_std": None if 0.05 not in ft else ft[0.05]["std"],
+            "ft100p_mean": None if 1.0 not in ft else ft[1.0]["mean"],
+            "ft100p_std": None if 1.0 not in ft else ft[1.0]["std"],
             "log": str(ft_log.relative_to(ROOT)).replace("\\", "/"),
             "pretrain_log": str(log_path.relative_to(ROOT)).replace("\\", "/"),
             "cmd": cmd,
@@ -615,11 +626,16 @@ def run_one(dataset: str, method: str, arm: str, phase: str) -> dict:
         "ft1p_std": (ft.get(0.01) or {}).get("std"),
         "ft5p_mean": (ft.get(0.05) or {}).get("mean"),
         "ft5p_std": (ft.get(0.05) or {}).get("std"),
+        "ft100p_mean": (ft.get(1.0) or {}).get("mean"),
+        "ft100p_std": (ft.get(1.0) or {}).get("std"),
         "log": str(log_path.relative_to(ROOT)).replace("\\", "/"),
         "cmd": cmd,
     }
     if proc.returncode != 0:
         rec["status"] = "fail"
+    elif phase == "ft15" and rec.get("ft100p_mean") is None:
+        rec["status"] = "fail"
+        rec["error"] = "missing_ft100_linear_probe"
     _append(rec)
     write_table(dataset, phase)
     return rec
@@ -698,7 +714,8 @@ def main() -> None:
         rec = run_one(ds, m, a, args.phase)
         print(
             f"[{rec['status']}] {ds}/{m}/{a} wall={rec['wall_sec']}s "
-            f"svm={rec.get('svm_last')} ft1={rec.get('ft1p_mean')}",
+            f"ft1={rec.get('ft1p_mean')} ft100={rec.get('ft100p_mean')} "
+            f"svm={rec.get('svm_last')}",
             flush=True,
         )
     write_overview()

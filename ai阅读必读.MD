@@ -41,6 +41,30 @@
 
 ---
 
+# 硬规则：对照禁止 `momentum` / `wd`；仅本文方法可用
+
+**协议**：`FedCSL_All.py` 读 `model.params.wd` / `model.params.momentum` 进 `SGD(...)`。注意代码缺省是 **`wd=1e-4`、`momentum=0.9`**——对照 yml **必须显式写 0**，否则静默吃到非零。
+
+| 角色 | 训练 `wd` | 训练 `momentum` |
+|------|-----------|-----------------|
+| **本文方法**（FedCSL / +SCALA/SCAP） | **`1e-4`** | **`0.9`**（`configACF.yml`） |
+| **对照 baseline**（FedAvg / FedProx / FedBYOL / FedU2 / Orchestra / FedSimCLR / …） | **`0`** | **`0`** |
+
+**现状（已踩坑）**：
+
+- SSL 对照曾写 `wd: 1e-4` + `momentum: 0.9`；AVG/Prox 常只写 `wd: 0`、**漏写 momentum** → 代码默认仍 `0.9`。
+- **2026-12-18**：主对照 yml 训练侧改为 **`wd: 0` + `momentum: 0`**。旧 `result/` 拷贝配置 / 已训 ckpt 仍可能带非零，表注标明。
+- `evaluation.linear_probe.wd` 是 **FT 探针正则**，与训练 encoder 的 `model.params.wd` 无关；本规则只管预训练/联邦训练。
+
+**必须遵守**：
+
+1. **禁止**给对照加非零 `momentum` / `wd` 再与 FedCSL 横比；对照一律 **`0` 且 yml 显式写出**。
+2. 本文方法保持 **`wd=1e-4`、`momentum=0.9`**；本文内部消融不要和对照线混谈「该不该对齐成同一非零优化器」。
+3. FedAvg+SCALA / FedAvg+Joint+SCALA 作对照臂 → **`wd=0`、`momentum=0`**。
+4. 旧表若对照用过非零 momentum/wd：脚注标明。细节见 `docs/fedcsl_vs_fedavg_scala_config.md`。
+
+---
+
 # PROCESS 现在的实验进程
 
 1. 现在处于论文大体框架已定，但细节、实验结果、行文逻辑还不完善的阶段。
@@ -53,6 +77,7 @@
 5. 2026-12-07：PatchTST 有监督扩数据集已停。小集 CPU 快测（Epilepsy 等）Δ≈0，与 SAD 全扫结论不一致，不再扩跑。残留表：`data/patchtst_supervised_hetero.md`。
 6. 2026-12-17：Acc(1%/5%/100%) 硬规则见上文；demo 见 `result/demo_fed_ms_scl/`。旧 align CSV 的 `acc_100pct_svm` 仅作历史，汇总脚本不再写入 Acc100%。
 7. 2026-12-17 清理：ACF-STFT 双分支与 **Spilter 旧论文线**已归档到 `archive/retire_acf_spilter/`（含 PATH_MAP.tsv）。当前论文只保留 **FedCSL = CSL + SCALA + SCAP**（`docs/paper.MD` / `论文撰写/acm_article/fedcsl_acm.*`）。注意：运行时 `algo=spilter` / `configSpilter.yml` / `--capacity-csv` 仍是 **SCAP 实现名**，不要删。`deploy/`、`observability/` 与 `ai指导意见-必读.MD` 已删除。
+8. 2026-12-17 在跑：`result/fedssl_extra/`（论文 FedSSL×4 数据集，写完 `DONE`）；其后队列自动跑损失组合 `result/demo_fed_ms_scl_combos/`（`scripts/queue_ms_scl_combos_after_fedssl.py`）。
 
 ---
 
@@ -61,3 +86,4 @@
 1. 实验轮次混乱：20 轮和 200 轮混用。20 轮只适合下游微调与快速验证；主实验数据通常要用 200 轮（当前论文表大量是 20r 设定总表——以当次协议为准，启动前先确认）。每次启动长实验前必须报预计时间。
 2. 「FedAvg」配置从 FedCSL 拷贝后忘关 `UseJointCL` 等（见上方硬规则）。
 3. 表内 Acc 多源对齐（`worst_by_ft1` / scalecl / setting_master）与同机现跑数字不一致时，先查配置与 FT 协议，再怀疑随机性。
+4. **`wd` / `momentum`**：对照必须均为 `0`，仅本文 FedCSL 用 `1e-4` / `0.9`；缺写会落到代码默认非零（见上方硬规则）。

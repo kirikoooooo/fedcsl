@@ -288,6 +288,14 @@ def main() -> None:
             flush=True,
         )
 
+    # Marker for queue waiters (avoid Windows PID-reuse false positives)
+    n_ok = len(done_keys())
+    (OUT / "DONE").write_text(
+        f"ts={_now()}\nok={n_ok}\njobs_attempted={len(jobs)}\n",
+        encoding="utf-8",
+    )
+    print(f"[fedssl_extra] DONE ok={n_ok}", flush=True)
+
 
 if __name__ == "__main__":
     main()

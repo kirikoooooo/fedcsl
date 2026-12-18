@@ -1,6 +1,6 @@
 # ScaleCL transfer summary (SelfRegulationSCP1)
-Generated: 2026-12-17T22:24:34+08:00
-Protocol: K=10, rounds=20, α=0.1, seed=42, batch=32, SVM last-round, FT ratios=0.01,0.05 (3 seeds, val_split=0.2)
+Generated: 2026-12-18T12:57:49+08:00
+Protocol: K=10, rounds=20, α=0.1, seed=42, batch=32, SVM optional-only, FT ratios=0.01,0.05,1.0 linear probe (Acc100%=FT100%, not SVM) (3 seeds, val_split=0.2)
 ScaleCL: weight≈0.2 via `--loss-scale-global-weight 2.0` (effective ζ·0.1·w), reduction=mean, temperature=T, normalize on embeddings, KD=False
 Arms: baseline | scale_only (=ScaleCL replaces Joint) | joint_scale (=JointCL+ScaleCL)
 
@@ -19,7 +19,7 @@ Arms: baseline | scale_only (=ScaleCL replaces Joint) | joint_scale (=JointCL+Sc
 
 | Method | Baseline SVM | +Joint+Scale SVM | ΔSVM | Baseline FT 1% | +Joint+Scale FT 1% | ΔFT 1% | Baseline FT 5% | +Joint+Scale FT 5% | ΔFT 5% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fedavg | 0.7884 | 0.8055 | +0.0171 | 0.5199 ± 0.0113 | 0.5449 ± 0.0351 | +0.0250 | 0.7110 ± 0.0973 | 0.7509 ± 0.0997 | +0.0399 |
+| fedavg | 0.7884 | — | — | 0.5199 ± 0.0113 | 0.5575 ± 0.0390 | +0.0376 | 0.7110 ± 0.0973 | 0.7463 ± 0.0910 | +0.0353 |
 | fedprox | 0.7952 | 0.7952 | +0.0000 | 0.5199 ± 0.0271 | 0.4881 ± 0.0183 | -0.0318 | 0.7076 ± 0.0764 | 0.7235 ± 0.1017 | +0.0159 |
 | fedcsl | 0.7884 | 0.8055 | +0.0171 | 0.5449 ± 0.0378 | 0.5575 ± 0.0433 | +0.0126 | 0.7531 ± 0.0983 | 0.7395 ± 0.0880 | -0.0136 |
 | fedbyol | 0.8123 | 0.7986 | -0.0137 | 0.5472 ± 0.0613 | 0.6052 ± 0.0460 | +0.0580 | 0.7611 ± 0.0890 | 0.7759 ± 0.0742 | +0.0148 |

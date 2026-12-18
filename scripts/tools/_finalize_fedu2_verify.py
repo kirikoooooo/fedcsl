@@ -61,9 +61,9 @@ def main() -> None:
         "LSST": None,
     }
     lines = [
-        "# FedU2 baseline verify (rerun 2026-12-17)",
+        "# FedU2 baseline verify (rerun 2026-12-18, no mom/wd)",
         "",
-        "Protocol: `configFedU2`, 20r, α=0.1, seed=42; FT 1%/5%/100% = linear probe.",
+        "Protocol: `configFedU2` **wd=0, momentum=0**, 20r, α=0.1, seed=42; FT 1%/5%/100% = linear probe.",
         "LSST uses K=50 (scalecl default). UWave/SCP1/Epilepsy K=10.",
         "",
         "| Dataset | FT 1% | FT 5% | Acc100% (LP) | SVM (not Acc100) | vs prior FT1 |",
@@ -84,7 +84,8 @@ def main() -> None:
         )
     lines += [
         "",
-        "UWave / SCP1 / Epilepsy FT1% fully reproduced.",
+        "对照协议：训练侧禁止 momentum/wd（仅本文 FedCSL 可用）。",
+        "vs prior：对比的是 2026-12-17 带 momentum=0.9/wd=1e-4 的旧 FedU2。",
         "Acc100% linear probe is below SVM where both exist — do not mix columns.",
         "",
     ]

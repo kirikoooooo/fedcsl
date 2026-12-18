@@ -2940,6 +2940,11 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
     batch_size = args.batch_size if args.batch_size is not None else model_cfg['batch_size']
     wd = model_cfg.get('wd', 0.0001)
     momentum = model_cfg.get('momentum', 0.9)
+    print(
+        f"[optimizer] model.params effective: wd={wd} momentum={momentum} "
+        f"(defaults if omitted: wd=1e-4, momentum=0.9)",
+        flush=True,
+    )
     ls = model_cfg['ls']
     l = model_cfg['l']
     beta = model_cfg.get('beta', 0.4)

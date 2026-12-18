@@ -1,6 +1,6 @@
 # ScaleCL transfer overview（FT 1%）
 
-- 更新：2026-12-17 22:34:14 +0800
+- 更新：2026-12-18 12:59:06 +0800
 - Δ = plug − baseline；臂：`scale_only` / `joint_scale`
 - 分表：`data/scalecl_transfer_<DS>.md`（同步 `docs/`）
 

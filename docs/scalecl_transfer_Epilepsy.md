@@ -1,6 +1,6 @@
 # ScaleCL transfer summary (Epilepsy)
-Generated: 2026-12-17T22:25:53+08:00
-Protocol: K=10, rounds=20, α=0.1, seed=42, batch=32, SVM last-round, FT ratios=0.01,0.05 (3 seeds, val_split=0.2)
+Generated: 2026-12-18T12:59:06+08:00
+Protocol: K=10, rounds=20, α=0.1, seed=42, batch=32, SVM optional-only, FT ratios=0.01,0.05,1.0 linear probe (Acc100%=FT100%, not SVM) (3 seeds, val_split=0.2)
 ScaleCL: weight≈0.2 via `--loss-scale-global-weight 2.0` (effective ζ·0.1·w), reduction=mean, temperature=T, normalize on embeddings, KD=False
 Arms: baseline | scale_only (=ScaleCL replaces Joint) | joint_scale (=JointCL+ScaleCL)
 
@@ -8,7 +8,7 @@ Arms: baseline | scale_only (=ScaleCL replaces Joint) | joint_scale (=JointCL+Sc
 
 | Method | Baseline SVM | +ScaleCL SVM | ΔSVM | Baseline FT 1% | +ScaleCL FT 1% | ΔFT 1% | Baseline FT 5% | +ScaleCL FT 5% | ΔFT 5% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fedavg | 0.8406 | 0.8623 | +0.0217 | 0.4324 ± 0.0460 | 0.4807 ± 0.0267 | +0.0483 | 0.4614 ± 0.0385 | 0.5169 ± 0.0267 | +0.0555 |
+| fedavg | 0.8406 | — | — | 0.4324 ± 0.0460 | 0.4807 ± 0.0267 | +0.0483 | 0.4614 ± 0.0385 | 0.5169 ± 0.0267 | +0.0555 |
 | fedprox | 0.8478 | 0.8406 | -0.0072 | 0.4300 ± 0.0444 | 0.4928 ± 0.0177 | +0.0628 | 0.4879 ± 0.0267 | 0.5411 ± 0.0503 | +0.0532 |
 | fedcsl | 0.8478 | 0.8478 | +0.0000 | 0.4251 ± 0.0385 | 0.4831 ± 0.0444 | +0.0580 | 0.4710 ± 0.0360 | 0.5193 ± 0.0342 | +0.0483 |
 | fedbyol | 0.8551 | 0.8623 | +0.0072 | 0.5097 ± 0.0280 | 0.5121 ± 0.0137 | +0.0024 | 0.5773 ± 0.0652 | 0.5845 ± 0.0503 | +0.0072 |
@@ -19,7 +19,7 @@ Arms: baseline | scale_only (=ScaleCL replaces Joint) | joint_scale (=JointCL+Sc
 
 | Method | Baseline SVM | +Joint+Scale SVM | ΔSVM | Baseline FT 1% | +Joint+Scale FT 1% | ΔFT 1% | Baseline FT 5% | +Joint+Scale FT 5% | ΔFT 5% |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fedavg | 0.8406 | 0.8478 | +0.0072 | 0.4324 ± 0.0460 | 0.4855 ± 0.0118 | +0.0531 | 0.4614 ± 0.0385 | 0.5386 ± 0.0326 | +0.0772 |
+| fedavg | 0.8406 | — | — | 0.4324 ± 0.0460 | 0.4855 ± 0.0118 | +0.0531 | 0.4614 ± 0.0385 | 0.5386 ± 0.0326 | +0.0772 |
 | fedprox | 0.8478 | 0.8333 | -0.0145 | 0.4300 ± 0.0444 | 0.5048 ± 0.0493 | +0.0748 | 0.4879 ± 0.0267 | 0.5459 ± 0.0493 | +0.0580 |
 | fedcsl | 0.8478 | 0.8623 | +0.0145 | 0.4251 ± 0.0385 | 0.5072 ± 0.0526 | +0.0821 | 0.4710 ± 0.0360 | 0.5507 ± 0.0329 | +0.0797 |
 | fedbyol | 0.8551 | 0.8623 | +0.0072 | 0.5097 ± 0.0280 | 0.5145 ± 0.0213 | +0.0048 | 0.5773 ± 0.0652 | 0.5870 ± 0.0516 | +0.0097 |

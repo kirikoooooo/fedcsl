@@ -3,11 +3,12 @@
 
 Formal train.py is never edited. Activation requires env:
   FEDCSL_DEMO_MS_SCL_LOSS=mirc|fpdc|mcpc|fcsc|mscc
+  or combinations: mirc+mcpc / mirc,mcpc,fpdc  (order-insensitive unique)
 """
 from __future__ import annotations
 
 import os
-from typing import Optional
+from typing import List, Optional
 
 import numpy as np
 import torch
@@ -17,13 +18,26 @@ import tsaug
 from demo.fed_ms_scl.losses import LOSSES, compute_demo_loss
 
 
-def _env_loss() -> Optional[str]:
+def parse_loss_names(raw: str) -> List[str]:
+    raw = (raw or "").strip().lower().replace(",", "+")
+    parts = [p.strip() for p in raw.split("+") if p.strip()]
+    if not parts:
+        return []
+    out: List[str] = []
+    for p in parts:
+        if p not in LOSSES:
+            raise ValueError(f"unknown demo loss {p!r}; allowed={LOSSES}")
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def _env_losses() -> Optional[List[str]]:
     raw = os.environ.get("FEDCSL_DEMO_MS_SCL_LOSS", "").strip().lower()
     if not raw or raw in {"0", "none", "off", "false"}:
         return None
-    if raw not in LOSSES:
-        raise ValueError(f"FEDCSL_DEMO_MS_SCL_LOSS must be one of {LOSSES}, got {raw}")
-    return raw
+    names = parse_loss_names(raw)
+    return names or None
 
 
 def _env_weight() -> float:
@@ -34,17 +48,18 @@ def _env_weight() -> float:
 
 
 def install() -> Optional[str]:
-    """Patch train.LearningShapeletsCL.update_CL if env asks for a demo loss."""
-    name = _env_loss()
-    if name is None:
+    """Patch train.LearningShapeletsCL.update_CL if env asks for demo loss(es)."""
+    names = _env_losses()
+    if names is None:
         return None
+    label = "+".join(names)
     import train as train_mod
 
     if getattr(train_mod.LearningShapeletsCL, "_demo_ms_scl_patched", False):
-        return name
+        return label
 
     def update_CL_demo(self, x, C_accu_q, c_normalising_factor_q, C_accu_k, c_normalising_factor_k):
-        """FedAvg CSL base (local InfONCE + structure) + one demo loss."""
+        """FedAvg CSL base (local InfONCE + structure) + one/more demo losses."""
         from algo.contrastive import local_infonce_loss
 
         config = self.config
@@ -128,15 +143,16 @@ def install() -> Optional[str]:
         loss = loss + loss_structure
 
         z_g = None
-        need_g = name in ("fpdc", "fcsc") and self.Global_Model is not None
+        need_g = any(n in ("fpdc", "fcsc") for n in names) and self.Global_Model is not None
         if need_g:
             with torch.no_grad():
                 z_g = self.Global_Model(x_q, optimize=None, masking=False)
                 z_g = nn.functional.normalize(z_g, dim=1)
 
-        demo = compute_demo_loss(
-            name, self, q, k, z_g, n_scales, slots, weight=_env_weight()
-        )
+        w = _env_weight()
+        demo = q.new_zeros(())
+        for n in names:
+            demo = demo + compute_demo_loss(n, self, q, k, z_g, n_scales, slots, weight=w)
         loss = loss + demo
 
         self.optimizer.zero_grad()
@@ -156,5 +172,8 @@ def install() -> Optional[str]:
 
     train_mod.LearningShapeletsCL.update_CL = update_CL_demo
     train_mod.LearningShapeletsCL._demo_ms_scl_patched = True
-    print(f"[demo_ms_scl] patched update_CL with loss={name} weight={_env_weight()}", flush=True)
-    return name
+    print(
+        f"[demo_ms_scl] patched update_CL with losses={label} weight={_env_weight()}",
+        flush=True,
+    )
+    return label

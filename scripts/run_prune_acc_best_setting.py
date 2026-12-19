@@ -38,6 +38,7 @@ DATASETS = [
     "SelfRegulationSCP1",
     "Epilepsy",
     "LSST",
+    "HandMovementDirection",
 ]
 RHOS = [0.00, 0.25, 0.50, 0.75, 0.875]
 K = 10
@@ -46,6 +47,8 @@ FT_RATIOS = "0.01,0.05,1.0"  # Acc 1%/5%/100% = linear probe (not SVM)
 LOW_MEM = {
     "SelfRegulationSCP1": {"workers": "2", "batch": "16"},
     "LSST": {"workers": "3", "batch": "32"},
+    # Match extra20r HMD Acc runs (batch 16, workers 2).
+    "HandMovementDirection": {"workers": "2", "batch": "16"},
 }
 
 JOINT_SCALE_FLAGS = [

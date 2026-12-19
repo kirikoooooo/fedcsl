@@ -35,6 +35,7 @@ DATASETS = [
     "Epilepsy",
     "LSST",
     "SelfRegulationSCP1",
+    "HandMovementDirection",
 ]
 SPREAD_RHO = (0.00, 0.25, 0.50, 0.75, 0.875)
 BASELINES = ("fedavg", "fedprox", "fedbyol", "fedu2", "orchestra", "fedcsl")
@@ -84,6 +85,7 @@ EST_MIN = {
     "Epilepsy": 0.55,
     "LSST": 1.1,
     "SelfRegulationSCP1": 1.0,
+    "HandMovementDirection": 0.7,
 }
 
 

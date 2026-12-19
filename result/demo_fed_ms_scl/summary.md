@@ -66,7 +66,7 @@ External FT1%/5% from `data/table3_table5_shared_acc_align.csv` (+ setting_maste
 
 | Method | FT 1% | FT 5% | Acc100% | source |
 |---|---:|---:|---:|---|
-| FedAvg | 0.2294 | — | 0.5214 | ext |
+| FedAvg | 0.2294 | 0.3571 | 0.5318 | ext · ft5 fill |
 | FedProx | 0.1825 | 0.2779 | 0.5232 | ext |
 | FedBYOL | 0.2015 | 0.2705 | 0.5314 | ext · setting_master |
 | FedU2 | 0.2443 | 0.3512 | 0.5330 | ext · setting_master |

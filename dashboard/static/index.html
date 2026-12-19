@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -149,6 +149,13 @@
   .bar-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
   .bar-track { flex: 1; height: 10px; background: #eef1f4; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
   .bar-fill { height: 100%; width: 0; background: linear-gradient(90deg, #0969da, #bf8700); }
+  .infer-badge {
+    font-size: 20px; font-weight: 650; padding: 12px 14px; border-radius: var(--radius);
+    margin-bottom: 12px; border: 1px solid var(--line); background: var(--panel2);
+  }
+  .infer-badge.ok { background: #dafbe1; border-color: #aff5b4; color: var(--ok); }
+  .infer-badge.bad { background: #ffebe9; border-color: #ff8182; color: var(--bad); }
+  .infer-badge .sub { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; }
   .client-card {
     border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; cursor: pointer; background: #fff;
   }
@@ -289,7 +296,7 @@
   .mast-board { position: relative; }
   .mast-axis {
     display: grid; grid-template-columns: 132px 1fr 168px; gap: 10px;
-    align-items: end; margin-bottom: 6px; padding: 0 2px;
+    align-items: end; margin-bottom: 18px; padding: 0 2px;
   }
   .mast-axis .ticks {
     position: relative; height: 18px; border-bottom: 1px solid var(--line);
@@ -329,7 +336,7 @@
     transition: width .35s ease;
   }
   .mast-barrier-wrap {
-    position: absolute; top: 18px; bottom: 0; left: 142px; right: 178px; pointer-events: none; z-index: 2;
+    position: absolute; top: 0; bottom: 0; left: 142px; right: 178px; pointer-events: none; z-index: 2;
   }
   .mast-barrier {
     position: absolute; top: 0; bottom: 0; width: 0;
@@ -338,9 +345,9 @@
   }
   .mast-barrier::after {
     content: attr(data-label);
-    position: absolute; top: -2px; left: 6px; white-space: nowrap;
+    position: absolute; top: -16px; left: 6px; white-space: nowrap;
     font-size: 11px; font-weight: 650; color: #8250df;
-    background: rgba(255,255,255,.9); padding: 0 4px; border-radius: 3px;
+    background: rgba(255,255,255,.92); padding: 0 4px; border-radius: 3px;
   }
   .mast-intensity { display: flex; flex-direction: column; gap: 4px; }
   .mast-intensity input[type=range] {
@@ -385,8 +392,8 @@
     pointer-events: none;
   }
   .mast-cap-mark span {
-    position: absolute; right: 8px; top: -9px; font-size: 11px; color: #8250df;
-    background: rgba(255,255,255,.85); padding: 0 4px;
+    position: absolute; right: 8px; top: 4px; font-size: 11px; color: #8250df;
+    background: rgba(255,255,255,.88); padding: 0 4px; border-radius: 3px;
   }
   .mast-cap-stack {
     position: absolute; inset: 0; display: flex; align-items: flex-end; padding: 0 6px 0;
@@ -447,7 +454,7 @@
   <div class="main">
     <div class="topbar">
       <h1 id="page-title">Overview</h1>
-      <span class="desc" id="page-desc">Map the demo to the FedCSL paper pipeline</span>
+      <span class="desc" id="page-desc">FedCSL demo</span>
       <span class="spacer"></span>
       <button class="btn" onclick="toggleFullscreen()">Fullscreen</button>
     </div>
@@ -456,41 +463,27 @@
       <!-- Overview -->
       <section class="page active" id="page-overview">
         <div class="card">
-          <h3><span class="ver-tag v1">1.0</span>TimeCSL — 原文框架 · 多任务优势</h3>
-          <p class="muted" style="margin:0; max-width: 78ch;">
-            集中式 TimeCSL/CSL：无监督对比 Shapelet 学习 → 通用表示 → 可探索下游分析。
-            雷达图（越小越好）展示 CSL 在分类 / 聚类 / 异常检测 / 长序列表示 / 效率上的综合优势；
-            右侧流水线是原文系统框架。
-          </p>
-          <img class="fig" src="/static/figures/timecsl_v1.png" alt="TimeCSL 1.0 framework: task radar + pipeline">
-          <p class="fig-cap">来源：TimeCSL (VLDB 2024 demo) Fig.&nbsp;1–2 — overall ranking &amp; unified pipeline.</p>
-          <details style="margin-top:8px;">
-            <summary class="muted" style="cursor:pointer; font-size:12px;">展开 CSL 编码器框架（Shapelet Transformer · multi-grained contrast）</summary>
-            <img class="fig" src="/static/figures/csl_v1_framework.png" alt="CSL overview framework" style="margin-top:8px;">
-            <p class="fig-cap">来源：CSL paper Fig.&nbsp;1 — Overview framework of CSL.</p>
-          </details>
+          <h3><span class="ver-tag v1">1.0</span>CSL</h3>
+          <img class="fig" src="/static/figures/csl_fig1_overview.png" alt="Figure 1: Overview framework of CSL.">
+          <p class="fig-cap">Figure 1: Overview framework of CSL.</p>
         </div>
 
         <div class="bridge">
-          <span class="ver-tag v1">1.0 本地</span>
-          <span>单机 · 单域 · 全槽 Shapelet</span>
+          <span class="ver-tag v1">1.0 local</span>
+          <span>single site · full slots</span>
           <span class="arrow">→</span>
-          <span class="ver-tag v2">2.0 跨域</span>
-          <span>联邦异构 · 尺度对齐 · 槽位剪枝 · 系统调度</span>
+          <span class="ver-tag v2">2.0 federated</span>
+          <span>SCALA · SAX prune · MAST</span>
         </div>
 
         <div class="card">
           <h3><span class="ver-tag v2">2.0</span>FedCSL = FedAvg + CSL + SCALA + SAX-prune (+ MAST)</h3>
-          <p class="muted" style="margin:0; max-width: 78ch;">
-            把 TimeCSL 迁到联邦：客户端本地仍是 CSL 编码器；跨客户端用
-            <b>SCALA</b> 做同尺度对齐，用 <b>SAX 剪枝</b> 压本地计算图，再用
-            <b>MAST</b> 做时间↔显存的系统规划。聚合保持全参数 FedAvg。
-          </p>
+          <p class="muted" style="margin:0;">Local CSL encoder; <b>SCALA</b> aligns scales; <b>SAX</b> prunes slots; <b>MAST</b> trades time for memory. Aggregation stays full FedAvg.</p>
           <div class="pipe pipe4">
-            <div class="node"><b>1 本地 → 跨域</b><span>Dirichlet 异构；FedAvg 回路</span></div>
-            <div class="node"><b>2 SCALA</b><span>尺度对比损失 · shared mask</span></div>
-            <div class="node"><b>3 SAX 剪枝</b><span>motif 证据 → 槽位预算 ρ</span></div>
-            <div class="node"><b>4 MAST</b><span>时间换显存 · 轮级调度</span></div>
+            <div class="node"><b>1 Local → FL</b><span>Dirichlet + FedAvg</span></div>
+            <div class="node"><b>2 SCALA</b><span>scale contrast · shared mask</span></div>
+            <div class="node"><b>3 SAX prune</b><span>motif mass → slot budget ρ</span></div>
+            <div class="node"><b>4 MAST</b><span>time ↔ VRAM schedule</span></div>
         </div>
           </div>
         <div class="statrow">
@@ -500,9 +493,9 @@
           <div class="stat"><div class="n">shared mask</div><div class="t">Student ↔ global</div></div>
           </div>
         <div class="grid3">
-          <div class="card" style="cursor:pointer" onclick="goto('arch'); ArchAnim.play('pipeline');"><h3>Animated architecture</h3><p class="muted" style="margin:0;">Pipeline · SCALA · SAX-prune · MAST.</p></div>
-          <div class="card" style="cursor:pointer" onclick="gotoExp('setup')"><h3>Run experiment</h3><p class="muted" style="margin:0;">Partition → SAX → MAST (soon) → pretrain → FT.</p></div>
-          <div class="card" style="cursor:pointer" onclick="gotoExp('mast')"><h3>MAST preview</h3><p class="muted" style="margin:0;">Conceptual time↔memory trade for round-level GPU packing.</p></div>
+          <div class="card" style="cursor:pointer" onclick="goto('arch'); ArchAnim.play('pipeline');"><h3>Animated architecture</h3><p class="muted" style="margin:0;">Pipeline · SCALA · SAX · MAST</p></div>
+          <div class="card" style="cursor:pointer" onclick="gotoExp('setup')"><h3>Run experiment</h3><p class="muted" style="margin:0;">Partition → SAX → Pretrain → FT</p></div>
+          <div class="card" style="cursor:pointer" onclick="gotoExp('mast')"><h3>MAST preview</h3><p class="muted" style="margin:0;">Time ↔ memory (concept)</p></div>
         </div>
       </section>
 
@@ -510,10 +503,7 @@
       <section class="page" id="page-arch">
         <div class="card">
           <h3>Architecture walkthrough</h3>
-          <p class="muted" style="margin:0 0 12px; max-width: 78ch;">
-            分步动画：联邦回路 → SCALA → SAX-prune → MAST（时间换显存的概念调度，尚未接入真机）。
-            参数仍全量 FedAvg；异构先体现在槽激活，再体现在轮内显存占用形态。
-          </p>
+          <p class="muted" style="margin:0 0 12px;">Step animation: FL loop · SCALA · SAX-prune · MAST (concept).</p>
           <div class="arch-tabs" id="arch-tabs">
             <button class="on" data-scene="pipeline">01 Pipeline</button>
             <button data-scene="scala">02 SCALA contrast</button>
@@ -567,7 +557,7 @@
                 <input id="tr-m" class="ctl" type="number" min="1" max="8" value="2" style="width:64px">
               </label>
             </div>
-            <div class="muted" id="tr-calib-status">Select a built-in dataset, or Upload ZIP/CSV (private · partition/SAX demo).</div>
+            <div class="muted" id="tr-calib-status">Pick a dataset, or upload ZIP/CSV.</div>
             <div class="exp-nav-row">
               <button class="btn primary" id="tr-calib-btn" onclick="doCalibrate()">Calibrate → Partition</button>
               <button class="btn" id="tr-calib-stop" onclick="stopCalibrate()" style="display:none">Stop</button>
@@ -584,7 +574,7 @@
           </div>
           <div class="card" id="tr-demo2" style="margin-top:12px;">
             <h3 id="tr-demo2-title">Client sample</h3>
-            <div class="muted" style="margin-bottom:8px;">Click a client card above, then a sample chip to plot the local series.</div>
+            <div class="muted" style="margin-bottom:8px;">Click a client, then a sample.</div>
             <div id="tr-chips"></div>
             <div id="tr-chart-wrap" style="display:none; margin-top:10px;">
               <canvas id="tr-chart" width="760" height="280"></canvas>
@@ -601,9 +591,7 @@
         <div class="exp-panel" id="exp-sax">
           <div class="card">
             <h3>SAX discover · prune ratio</h3>
-            <p class="muted" style="margin:0 0 10px;">
-              Dataset / K / α 继承 Setup，不可改。仅调剪枝比例 ρ；Discover 挖 p(r)，改 ρ 只做 rebudget。
-            </p>
+            <p class="muted" style="margin:0 0 10px;">Dataset / K / α locked from Setup. Tune ρ after Discover.</p>
             <div class="muted" id="exp-sax-sync" style="margin-bottom:8px;"></div>
             <div class="toolbar">
               <label>Dataset <span class="lock-hint">(from Setup)</span>
@@ -619,7 +607,7 @@
               <span class="muted" id="sax-status"></span>
             </div>
             <div class="toolbar" style="align-items:center; margin-top:4px;">
-              <label style="min-width:220px;">剪枝比例 ρ
+              <label style="min-width:220px;">Prune ratio ρ
                 <input id="sax-rho" class="ctl" type="range" min="0" max="0.875" step="0.125" value="0.5" style="width:180px">
               </label>
               <span id="sax-rho-val" style="font-family:var(--mono);font-weight:650;">ρ=0.50</span>
@@ -647,7 +635,7 @@
 
           <div class="card">
             <h3>All clients · scale mass overview</h3>
-            <p class="muted" style="margin:0 0 10px;">Each block = one client’s p(r) mass. Click a block for that client’s scale distribution / slots / heatmap.</p>
+            <p class="muted" style="margin:0 0 10px;">Click a client for p(r), slots, heatmap.</p>
             <div id="sax-client-grid" class="client-grid"></div>
             <select id="sax-cid" class="ctl" style="display:none"></select>
             <div class="exp-nav-row">
@@ -660,12 +648,9 @@
         <div class="exp-panel" id="exp-mast">
           <div class="card">
             <h3>MAST · Memory-Aware Schedule <span class="coming-soon">Coming Soon</span></h3>
-            <p class="muted" style="margin:0 0 10px;">
-              概念交互：拖动每个 client 的 MAST 强度，用<strong>时间换显存</strong>。紫色虚线是本轮同步分位线（= max 完成时间）。
-              底部水箱是共享显存容量；峰值下降、利用率上升才是目标。尚未接入真机。
-            </p>
+            <p class="muted" style="margin:0 0 10px;">Drag intensity to trade time for VRAM. Purple line = round sync. Concept only.</p>
             <div class="toolbar">
-              <button class="btn primary" onclick="MastViz.optimize()">联邦中心 · 一键最优</button>
+              <button class="btn primary" onclick="MastViz.optimize()">Optimize</button>
               <button class="btn" onclick="MastViz.reset()">Reset</button>
               <button class="btn" onclick="goto('arch'); ArchAnim.play('mast')">Architecture · MAST</button>
               <span class="muted" id="mast-status">Drag intensity · or let server optimize</span>
@@ -686,7 +671,7 @@
                 <div class="mast-cap-head">
             <div>
                     <strong>Shared VRAM capacity</strong>
-                    <span class="muted" style="margin-left:8px; font-size:12px;">concurrent peak vs tank · animated</span>
+                    <span class="muted" style="margin-left:8px; font-size:12px;">peak vs capacity</span>
               </div>
                   <div class="mono muted" id="mast-cap-lbl">—</div>
             </div>
@@ -705,10 +690,10 @@
         </div>
 
             <div class="mast-legend" style="margin-top:12px;">
-              <span><b style="background:linear-gradient(90deg,#ff8182,#cf222e)"></b>显存条（高）</span>
-              <span><b style="background:linear-gradient(90deg,#7ee787,#1a7f37)"></b>显存条（压低后）</span>
-              <span><b style="background:linear-gradient(90deg,#a5d6ff,#0969da)"></b>执行时间条</span>
-              <span><b style="background:#8250df"></b>同步分位线 max(t)</span>
+              <span><b style="background:linear-gradient(90deg,#ff8182,#cf222e)"></b>VRAM high</span>
+              <span><b style="background:linear-gradient(90deg,#7ee787,#1a7f37)"></b>VRAM after MAST</span>
+              <span><b style="background:linear-gradient(90deg,#a5d6ff,#0969da)"></b>Time</span>
+              <span><b style="background:#8250df"></b>Sync max(t)</span>
             </div>
             <div class="exp-nav-row">
               <button class="btn" onclick="gotoExp('sax')">Back: SAX slots</button>
@@ -831,11 +816,11 @@ const api = (path, opts={}) => fetch('/api' + path, opts).then(async r => {
 const PALETTE = ['#0969da','#bf3989','#1a7f37','#cf222e','#8250df','#9a6700','#0550ae','#a40e26'];
 
 const PAGES = {
-  overview: { title: 'Overview', desc: 'TimeCSL 1.0 → FedCSL 2.0：跨域 · SCALA · SAX · MAST' },
-  arch:     { title: 'Architecture', desc: 'Animated FedCSL · SCALA · SAX-prune · MAST' },
-  exp:      { title: 'Experiment', desc: 'Setup → Partition → SAX → MAST → Pretrain → FT' },
+  overview: { title: 'Overview', desc: 'TimeCSL 1.0 → FedCSL 2.0' },
+  arch:     { title: 'Architecture', desc: 'FL · SCALA · SAX · MAST' },
+  exp:      { title: 'Experiment', desc: 'Setup → Partition → SAX → Pretrain → FT' },
   infer:    { title: 'Inference', desc: 'Frozen encoder probe' },
-  gpu:      { title: 'System', desc: 'GPU utilization and processes' },
+  gpu:      { title: 'System', desc: 'GPU' },
 };
 const EXP_STEPS = ['setup', 'partition', 'sax', 'mast', 'pretrain', 'finetune'];
 const EXP_TITLES = {
@@ -922,7 +907,7 @@ const ArchAnim = (() => {
       title: 'Pipeline',
       steps: [
         {
-          cap: '<b>联邦下发</b> — Server 广播 θ<sub>g</sub>→各 Client（全量权重）。D<sub>k</sub> 只存本地；链路上只走模型参数。',
+          cap: '<b>Broadcast</b> — Server sends θ<sub>g</sub>. Data D<sub>k</sub> stays local.',
           paint: (svg) => paintPipeline(svg, 1),
         },
       ],
@@ -931,23 +916,23 @@ const ArchAnim = (() => {
       title: 'SCALA',
       steps: [
         {
-          cap: '<b>全量槽池</b> — 每尺度最多 M 个 shapelet 槽（示意 M=4）。本地 student 与 global-copy 先都能看到完整 R×M。',
+          cap: '<b>Full slot pool</b> — R scales × M slots (demo M=4).',
           paint: (svg) => paintScala(svg, 0),
         },
         {
-          cap: '<b>本地增强（CSL）</b> — 两路本地增强视图 v₁/v₂ 在同尺度上做 InfoNCE + structure；先强化局部表示，尚未对齐全局。',
+          cap: '<b>Local CSL</b> — views v₁/v₂, same-scale InfoNCE.',
           paint: (svg) => paintScala(svg, 1),
         },
         {
-          cap: '<b>Capacity mask</b> — SAX 预算得到前缀 m<sub>k,r</sub>：蓝=保留，斜线=剪掉。异构 = 哪些槽激活，不是换一套参数。',
+          cap: '<b>Capacity mask</b> — prefix m<sub>k,r</sub>; blue = keep, hatch = prune.',
           paint: (svg) => paintScala(svg, 2),
         },
         {
-          cap: '<b>共享 mask</b> — global-copy 套同一 {m<sub>k,r</sub>}，两边编码同一前缀，同尺度特征维数对齐，才能做 SCALA。',
+          cap: '<b>Shared mask</b> — student and global copy use the same {m<sub>k,r</sub>}.',
           paint: (svg) => paintScala(svg, 3),
         },
         {
-          cap: '<b>SCALA 同尺度拉近</b> — L<sub>sCL</sub>=Σ<sub>r</sub> CE(q<sub>g</sub><sup>(r)</sup>(k<sup>(r)</sup>)ᵀ/τ)；m<sub>k,r</sub>=0 的尺度跳过；等权、无周期重加权。',
+          cap: '<b>SCALA</b> — same-scale contrast; skip m<sub>k,r</sub>=0.',
           paint: (svg) => paintScala(svg, 4),
         },
       ],
@@ -956,23 +941,23 @@ const ArchAnim = (() => {
       title: 'SAX-prune',
       steps: [
         {
-          cap: '<b>Shapelet 长度 = SAX 窗长</b> — 编码器尺度池 {ℓ<sub>r</sub>}；每个长度只在序列上切同长窗口（示意 ℓ∈{8,16,24,32}）。',
+          cap: '<b>Length = SAX window</b> — scales {ℓ<sub>r</sub>}.',
           paint: (svg) => paintSax(svg, 0),
         },
         {
-          cap: '<b>按长度独立挖掘</b> — 同长窗 → SAX 符号化 → 同 word 成 motif；词频作 ψ<sub>r,m</sub>（短/长尺度各挖各的）。',
+          cap: '<b>Mine per length</b> — windows → SAX words → motifs ψ<sub>r,m</sub>.',
           paint: (svg) => paintSax(svg, 1),
         },
         {
-          cap: '<b>获取分布</b> — G<sub>r</sub>=Σψ<sub>r,·</sub>，再归一：p(r)=G<sub>r</sub>/ΣG，p(m|r)=ψ/G<sub>r</sub>。motif 多的长度 → 更大 p(r)。',
+          cap: '<b>Distribution</b> — p(r)=G<sub>r</sub>/ΣG. More motifs → larger p(r).',
           paint: (svg) => paintSax(svg, 2),
         },
         {
-          cap: '<b>分布 → 裁剪模型</b> — B 按 p(ℓ) 摊到各长度得 m<sub>k,ℓ</sub>；右侧二维图 = 尺度×槽 的嵌套前缀（蓝=保留，斜线=裁掉）。',
+          cap: '<b>Budget → mask</b> — allocate B by p(ℓ) to get m<sub>k,ℓ</sub>.',
           paint: (svg) => paintSax(svg, 3),
         },
         {
-          cap: '<b>二维容量视图</b> — 裁剪后的计算图 R×M；前向/SCALA 只跑蓝色前缀。参数张量仍全宽，通信 Θ(|θ|)。',
+          cap: '<b>R×M view</b> — compute on blue prefix; comm still Θ(|θ|).',
           paint: (svg) => paintSax(svg, 4),
         },
       ],
@@ -981,19 +966,19 @@ const ArchAnim = (() => {
       title: 'MAST',
       steps: [
         {
-          cap: '<b>异构客户端</b> — 同轮内快/慢并存。快客户端算得快、显存峰值往往也更高；慢客户端长时间占住显存槽。',
+          cap: '<b>Heterogeneous clients</b> — fast vs slow in one round.',
           paint: (svg) => paintMast(svg, 0),
         },
         {
-          cap: '<b>无协调</b> — 快客户端短时打满 VRAM 后空转；并发峰值贴近上限，整轮时间积分利用率偏低。',
+          cap: '<b>No coordination</b> — fast clients spike VRAM, then idle.',
           paint: (svg) => paintMast(svg, 1),
         },
         {
-          cap: '<b>时间 ↔ 显存</b> — MAST 对快客户端降并行度（更小 micro-batch / 串行尺度），拉长本地 wall-clock，压低峰值。',
+          cap: '<b>Time ↔ memory</b> — slower fast clients to cut peak VRAM.',
           paint: (svg) => paintMast(svg, 2),
         },
         {
-          cap: '<b>利用率上升</b> — 峰值头寸让出后，更多客户端可同时推进；concurrent peak ↓，round util ↑（概念示意，尚未接入）。',
+          cap: '<b>Higher util</b> — peak ↓, concurrent clients ↑. Concept only.',
           paint: (svg) => paintMast(svg, 3),
         },
       ],
@@ -1764,12 +1749,12 @@ const MastViz = (() => {
         </div>
         <div class="mast-dual">
           <div class="mast-row">
-            <div class="lbl">显存</div>
+            <div class="lbl">VRAM</div>
             <div class="mast-track"><div class="mast-fill-mem" id="mast-mem-${i}"></div></div>
             <div class="mono muted" id="mast-mem-lbl-${i}">—</div>
           </div>
           <div class="mast-row">
-            <div class="lbl">时间</div>
+            <div class="lbl">Time</div>
             <div class="mast-track time"><div class="mast-fill-time" id="mast-time-${i}"></div></div>
             <div class="mono muted" id="mast-time-lbl-${i}">—</div>
           </div>
@@ -1787,6 +1772,11 @@ const MastViz = (() => {
     render();
   }
 
+  function timeTrackBox() {
+    const track = document.querySelector('#mast-clients .mast-track.time');
+    return track ? track.getBoundingClientRect() : null;
+  }
+
   function renderTicks(maxT) {
     const ticks = $('mast-ticks');
     if (!ticks) return;
@@ -1798,6 +1788,21 @@ const MastViz = (() => {
       html += `<span style="left:${p}%">${v}</span>`;
     }
     ticks.innerHTML = html;
+  }
+
+  function placeBarrier(barrier, maxT) {
+    const bar = $('mast-barrier');
+    const wrap = document.querySelector('.mast-barrier-wrap');
+    const tr = timeTrackBox();
+    if (!bar || !wrap) return;
+    if (tr) {
+      const wr = wrap.getBoundingClientRect();
+      const x = (tr.left - wr.left) + tr.width * Math.min(1, barrier / Math.max(maxT, 1e-9));
+      bar.style.left = x + 'px';
+    } else {
+      bar.style.left = Math.min(100, 100 * barrier / maxT) + '%';
+    }
+    bar.dataset.label = `round sync · ${barrier.toFixed(2)}t`;
   }
 
   function render() {
@@ -1826,12 +1831,7 @@ const MastViz = (() => {
       if (stack) stack.style.height = (100 * s.mem / CAPACITY) + '%';
     });
 
-    const barrierPct = Math.min(100, 100 * m.barrier / maxT);
-    const bar = $('mast-barrier');
-    if (bar) {
-      bar.style.left = barrierPct + '%';
-      bar.dataset.label = `round sync · ${m.barrier.toFixed(2)}t`;
-    }
+    placeBarrier(m.barrier, maxT);
 
     const peakPct = Math.min(110, 100 * m.peak / CAPACITY);
     const water = $('mast-cap-water');
@@ -1891,6 +1891,8 @@ const MastViz = (() => {
       $('mast-status').textContent = 'Drag intensity · or let server optimize';
     }
   }
+
+  window.addEventListener('resize', () => { if (built) render(); });
 
   return { mount, reset, optimize, setAlpha };
 })();
@@ -2281,11 +2283,10 @@ function renderSax() {
   if (!saxData) return;
   const lens = saxData.scale_lengths.map(String);
   drawBars('sax-mean-p', lens, saxData.mean_p_s, 'p');
-  $('sax-mean-p-meta').textContent =
-    `Average motif mass p(r) over clients (independent of ρ).`;
+  $('sax-mean-p-meta').textContent = `Mean p(r) across clients.`;
   drawBars('sax-mean', lens, saxData.mean_slots, 'slots');
   $('sax-mean-meta').textContent =
-    `Mean active slots under ρ=${saxData.rho}. B=${saxData.total_budget}/${saxData.full_slots}.`;
+    `ρ=${saxData.rho} · B=${saxData.total_budget}/${saxData.full_slots}`;
 
   const prev = $('sax-cid').value;
   $('sax-cid').innerHTML = saxData.clients.map(c =>
@@ -2456,11 +2457,46 @@ function drawChart(canvasId, sample) {
 async function randomSample() {
   $('s5-index').value = Math.floor(Math.random() * 200);
 }
+function inferEsc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+function renderInferResult(pred, sample, checkpoint) {
+  const scores = Array.isArray(pred.scores) ? pred.scores : [];
+  const predClass = pred.pred_class ?? pred.pred ?? pred.prediction;
+  const label = pred.label ?? sample.label;
+  const correct = pred.correct ?? (predClass === label);
+  const top = scores[0] || {};
+  const conf = top.prob != null ? `${(top.prob * 100).toFixed(1)}%` : '—';
+  const bars = scores.map(s => {
+    const pct = ((s.prob || 0) * 100).toFixed(1);
+    return `<div class="bar-row">
+      <span class="mono muted" style="width:28px;font-size:12px;">${inferEsc(s.class)}</span>
+      <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+      <span class="mono" style="width:48px;font-size:12px;text-align:right;">${pct}%</span>
+    </div>`;
+  }).join('');
+  const ckptName = String(checkpoint || '').split(/[/\\]/).pop();
+  const ms = v => (v == null ? '—' : `${v} ms`);
+  return `
+    <div class="infer-badge ${correct ? 'ok' : 'bad'}">
+      ${correct ? 'Correct' : 'Mismatch'} · class ${inferEsc(predClass)}
+      <span class="sub">confidence ${conf} · true label ${inferEsc(label)}</span>
+    </div>
+    <div class="muted" style="margin-bottom:8px;">Class scores</div>
+    ${bars || '<div class="muted">No class scores</div>'}
+    <div class="muted" style="margin-top:12px;">Forward ${ms(pred.forward_ms)} · classify ${ms(pred.svm_ms)} · total ${ms(pred.elapsed_ms)}</div>
+    <div class="muted">Feature dim ${inferEsc(pred.feature_dim ?? '—')} · ${inferEsc(ckptName)}</div>`;
+}
 async function runInfer() {
   const dataset = $('s5-dataset').value;
   const index = parseInt($('s5-index').value) || 0;
   const checkpoint = $('s5-ckpt').value;
-  $('s5-result').textContent = 'Running…';
+  const box = $('s5-result');
+  box.className = 'muted';
+  if (!checkpoint) { box.textContent = 'Pick a checkpoint first.'; return; }
+  box.textContent = 'Running… first run may fit the classifier (10–60s).';
   try {
     const sample = await api(`/inference/sample?dataset=${encodeURIComponent(dataset)}&index=${index}`);
     drawChart('s5-chart', sample);
@@ -2469,11 +2505,11 @@ async function runInfer() {
       method: 'POST', headers: {'content-type':'application/json'},
       body: JSON.stringify({ dataset, checkpoint, index }),
     });
-    $('s5-result').innerHTML = `<div style="font-size:22px;font-weight:650;margin-bottom:8px;">pred ${pred.pred ?? pred.prediction}</div>
-      <div class="muted">true ${pred.label ?? sample.label}</div>
-      <pre style="font-family:var(--mono);font-size:12px;white-space:pre-wrap;">${JSON.stringify(pred, null, 2)}</pre>`;
+    box.className = '';
+    box.innerHTML = renderInferResult(pred, sample, checkpoint);
   } catch (e) {
-    $('s5-result').textContent = 'Infer failed: ' + e.message;
+    box.className = 'muted';
+    box.textContent = 'Infer failed: ' + e.message;
   }
 }
 

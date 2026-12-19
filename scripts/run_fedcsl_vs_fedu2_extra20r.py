@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""FedCSL vs FedU2 @ 20 rounds on Heartbeat / HandMovementDirection / SCP2.
+"""Baselines + FedCSL @ 20r on extra UEA sets.
 
 Protocol
   - rounds=20, α=0.1, seed=42, K=10
-  - Acc 1%/5%/100% = linear probe
-  - FedU2: configFedU2, wd=0, momentum=0, no Joint/Scale/ACF
+  - Acc 1%/5%/100% = linear probe only（不做 SVM）
+  - 对照: FedAvg/FedProx/FedBYOL/FedU2/Orchestra → wd=0, momentum=0
   - FedCSL: configACF, wd=1e-4, momentum=0.9, JointCL+ScaleCL (KD/ACF off)
 """
 from __future__ import annotations
@@ -28,36 +28,83 @@ SUMMARY = OUT / "summary.md"
 DATA_MD = ROOT / "data" / "compare_fedcsl_fedu2_extra20r.md"
 
 DATASETS = (
-    "HandMovementDirection",  # small-first
+    "HandMovementDirection",
     "Heartbeat",
     "SelfRegulationSCP2",
+    "PhonemeSpectra",
+    "SpokenArabicDigits",
 )
-METHODS = ("fedu2", "fedcsl")
+METHODS = ("fedavg", "fedprox", "fedbyol", "fedu2", "orchestra", "fedcsl")
+SHAPELET = {"fedavg", "fedprox", "fedcsl"}
+SSL = {"fedbyol", "fedu2", "orchestra"}
 ROUNDS = 20
 TAG = "cmp20x"
 
-K_BY_DS = {ds: 10 for ds in DATASETS}
-LOW_MEM = {
-    "Heartbeat": {"workers": "2", "batch": "16"},  # C=61
-    "HandMovementDirection": {"workers": "2", "batch": "16"},
-    "SelfRegulationSCP2": {"workers": "2", "batch": "16"},  # T=1152
+CFG = {
+    "fedavg": "config/configAVG_FT20.yml",
+    "fedprox": "config/configFedProx.yml",
+    "fedbyol": "config/configBYOL.yml",
+    "fedu2": "config/configFedU2.yml",
+    "orchestra": "config/configOrchestra.yml",
+    "fedcsl": "config/configACF.yml",
+}
+ALGO = {
+    "fedavg": "fedavg",
+    "fedprox": "fedprox",
+    "fedbyol": "byol",
+    "fedu2": "fedu2",
+    "orchestra": "orchestra",
+    "fedcsl": "fedcsl",
 }
 
-# Heartbeat: discover FedAvg/FedCSL ~54/64 min; HMD smaller; SCP2 ~SCP1-ish.
+K_BY_DS = {ds: 10 for ds in DATASETS}
+LOW_MEM = {
+    "Heartbeat": {"workers": "2", "batch": "16"},
+    "HandMovementDirection": {"workers": "2", "batch": "16"},
+    "SelfRegulationSCP2": {"workers": "2", "batch": "16"},
+    "PhonemeSpectra": {"workers": "2", "batch": "16"},
+    "SpokenArabicDigits": {"workers": "2", "batch": "16"},
+}
+
+# Measured walls from prior fedu2/fedcsl on these sets.
 EST_MIN = {
-    ("HandMovementDirection", "fedu2"): 18,
-    ("HandMovementDirection", "fedcsl"): 22,
-    ("Heartbeat", "fedu2"): 55,
-    ("Heartbeat", "fedcsl"): 65,
-    ("SelfRegulationSCP2", "fedu2"): 40,
-    ("SelfRegulationSCP2", "fedcsl"): 35,
+    ("HandMovementDirection", "fedavg"): 2,
+    ("HandMovementDirection", "fedprox"): 2,
+    ("HandMovementDirection", "fedbyol"): 2,
+    ("HandMovementDirection", "fedu2"): 2,
+    ("HandMovementDirection", "orchestra"): 3,
+    ("HandMovementDirection", "fedcsl"): 2,
+    ("Heartbeat", "fedavg"): 50,
+    ("Heartbeat", "fedprox"): 50,
+    ("Heartbeat", "fedbyol"): 50,
+    ("Heartbeat", "fedu2"): 50,
+    ("Heartbeat", "orchestra"): 55,
+    ("Heartbeat", "fedcsl"): 26,
+    ("SelfRegulationSCP2", "fedavg"): 22,
+    ("SelfRegulationSCP2", "fedprox"): 22,
+    ("SelfRegulationSCP2", "fedbyol"): 26,
+    ("SelfRegulationSCP2", "fedu2"): 26,
+    ("SelfRegulationSCP2", "orchestra"): 28,
+    ("SelfRegulationSCP2", "fedcsl"): 18,
+    # PhonemeSpectra: 2026-05 FedCSL ~30 s/round @batch32; laptop batch16 按 ~2× 粗估，含 FT。
+    ("PhonemeSpectra", "fedavg"): 20,
+    ("PhonemeSpectra", "fedprox"): 50,
+    ("PhonemeSpectra", "fedbyol"): 25,
+    ("PhonemeSpectra", "fedu2"): 25,
+    ("PhonemeSpectra", "orchestra"): 30,
+    ("PhonemeSpectra", "fedcsl"): 25,
+    # SpokenArabicDigits: 2026-12-14 稳定轮 s/round ×20，batch16 相对 batch32 按 1.5×，含 FT。
+    ("SpokenArabicDigits", "fedavg"): 16,
+    ("SpokenArabicDigits", "fedprox"): 45,
+    ("SpokenArabicDigits", "fedbyol"): 20,
+    ("SpokenArabicDigits", "fedu2"): 21,
+    ("SpokenArabicDigits", "orchestra"): 22,
+    ("SpokenArabicDigits", "fedcsl"): 21,
 }
 
 FT_RE = re.compile(
     r"(?P<pct>[0-9.]+)%\s*\|\s*[^|]+\|\s*(?P<mean>[0-9.eE+-]+)\s*±\s*(?P<std>[0-9.eE+-]+)"
 )
-SVM_RE = re.compile(r"Classification:\s*train=[0-9.eE+-]+\s+test=([0-9.eE+-]+)")
-SSL_TEST_RE = re.compile(r"test_acc=([0-9.eE+-]+)")
 
 
 def _now() -> str:
@@ -93,53 +140,47 @@ def parse_ft(text: str) -> dict[float, tuple[float, float]]:
     return out
 
 
-def parse_svm(text: str) -> float | None:
-    ms = list(SVM_RE.finditer(text))
-    if ms:
-        return float(ms[-1].group(1))
-    ms = list(SSL_TEST_RE.finditer(text))
-    return float(ms[-1].group(1)) if ms else None
-
-
 def mem(dataset: str) -> dict[str, str]:
     return LOW_MEM.get(dataset, {"workers": "3", "batch": "32"})
+
+
+def _common_env() -> dict:
+    return {
+        **os.environ,
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+    }
+
+
+def _baseline_ablation_flags(method: str) -> list[str]:
+    """对照关闭 Joint/Scale/ACF；FedCSL 开 Joint+Scale。"""
+    base = ["--disable-joint-kd", "--disable-scale-kd", "--disable-acf"]
+    if method == "fedcsl":
+        return base + [
+            "--enable-joint-cl", "--loss-joint-weight", "1.0",
+            "--enable-scale-cl",
+            "--loss-scale-local-weight", "0",
+            "--loss-scale-global-weight", "2.0",
+        ]
+    return base + [
+        "--disable-joint-cl", "--loss-joint-weight", "0",
+        "--disable-scale-cl",
+        "--loss-scale-local-weight", "0",
+        "--loss-scale-global-weight", "0",
+    ]
 
 
 def build_pretrain_cmd(dataset: str, method: str) -> list[str]:
     k = str(K_BY_DS[dataset])
     m = mem(dataset)
     desc = f"{TAG}_{dataset}_{method}"
-    if method == "fedu2":
-        return [
-            PY, "-u", "FedCSL_All.py",
-            "-dataset", dataset,
-            "--config", "config/configFedU2.yml",
-            "--algo", "fedu2",
-            "--num-client", k,
-            "--num-rounds", str(ROUNDS),
-            "--dirichlet-alpha", "0.1",
-            "--seed", "42",
-            "--batch-size", m["batch"],
-            "--server-gpu", "0",
-            "--client-gpus", "0",
-            "--client-workers", m["workers"],
-            "--eval-protocol", "svm",
-            "--eval-every-n-rounds", "10000",
-            "--eval-last-n-rounds", "1",
-            "--eval-skip-round0",
-            "--description", desc,
-            "--scale-memory-cache",
-            "--disable-joint-kd", "--disable-scale-kd", "--disable-acf",
-            "--disable-joint-cl", "--loss-joint-weight", "0",
-            "--disable-scale-cl",
-            "--loss-scale-local-weight", "0",
-            "--loss-scale-global-weight", "0",
-        ]
-    return [
+    cmd = [
         PY, "-u", "FedCSL_All.py",
         "-dataset", dataset,
-        "--config", "config/configACF.yml",
-        "--algo", "fedcsl",
+        "--config", CFG[method],
+        "--algo", ALGO[method],
         "--num-client", k,
         "--num-rounds", str(ROUNDS),
         "--dirichlet-alpha", "0.1",
@@ -148,21 +189,21 @@ def build_pretrain_cmd(dataset: str, method: str) -> list[str]:
         "--server-gpu", "0",
         "--client-gpus", "0",
         "--client-workers", m["workers"],
-        "--eval-protocol", "svm",
+        # 不做 SVM：关掉末轮/周期下游 SVM
         "--eval-every-n-rounds", "10000",
-        "--eval-last-n-rounds", "1",
+        "--eval-last-n-rounds", "0",
         "--eval-skip-round0",
-        "--ft-ratios", "0.01,0.05,1.0",
-        "--ft-seeds", "3",
-        "--ft-val-split", "0.2",
         "--description", desc,
         "--scale-memory-cache",
-        "--disable-joint-kd", "--disable-scale-kd", "--disable-acf",
-        "--enable-joint-cl", "--loss-joint-weight", "1.0",
-        "--enable-scale-cl",
-        "--loss-scale-local-weight", "0",
-        "--loss-scale-global-weight", "2.0",
     ]
+    cmd += _baseline_ablation_flags(method)
+    if method in SHAPELET:
+        cmd += [
+            "--ft-ratios", "0.01,0.05,1.0",
+            "--ft-seeds", "3",
+            "--ft-val-split", "0.2",
+        ]
+    return cmd
 
 
 def find_ckpt(dataset: str, desc: str) -> Path | None:
@@ -176,8 +217,8 @@ def find_ckpt(dataset: str, desc: str) -> Path | None:
     return max(cands, key=lambda p: p.stat().st_mtime) if cands else None
 
 
-def run_ssl_ft(dataset: str, stripped: Path) -> tuple[int, float, Path]:
-    desc = f"{TAG}_{dataset}_fedu2_ft"
+def run_ssl_ft(dataset: str, method: str, stripped: Path) -> tuple[int, float, Path]:
+    desc = f"{TAG}_{dataset}_{method}_ft"
     log_path = LOG_DIR / f"{desc}.log"
     k = str(K_BY_DS[dataset])
     m = mem(dataset)
@@ -200,21 +241,16 @@ def run_ssl_ft(dataset: str, stripped: Path) -> tuple[int, float, Path]:
         "--ft-ratios", "0.01,0.05,1.0",
         "--ft-seeds", "3",
         "--ft-val-split", "0.2",
+        "--eval-every-n-rounds", "10000",
+        "--eval-last-n-rounds", "0",
         "--description", desc,
         "--scale-memory-cache",
     ]
-    env = {
-        **os.environ,
-        "PYTHONIOENCODING": "utf-8",
-        "PYTHONUTF8": "1",
-        "CUDA_VISIBLE_DEVICES": "0",
-        "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
-    }
     print("=====", " ".join(cmd), flush=True)
     t0 = time.perf_counter()
     with log_path.open("w", encoding="utf-8", errors="replace") as fh:
         proc = subprocess.run(
-            cmd, cwd=str(ROOT), stdout=fh, stderr=subprocess.STDOUT, env=env
+            cmd, cwd=str(ROOT), stdout=fh, stderr=subprocess.STDOUT, env=_common_env()
         )
     return proc.returncode, time.perf_counter() - t0, log_path
 
@@ -224,26 +260,19 @@ def run_one(dataset: str, method: str) -> dict:
     log_path = LOG_DIR / f"{desc}.log"
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     STRIP_DIR.mkdir(parents=True, exist_ok=True)
-    env = {
-        **os.environ,
-        "PYTHONIOENCODING": "utf-8",
-        "PYTHONUTF8": "1",
-        "CUDA_VISIBLE_DEVICES": "0",
-        "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
-    }
+
     cmd = build_pretrain_cmd(dataset, method)
     print("=====", " ".join(cmd), flush=True)
     t0 = time.perf_counter()
     with log_path.open("w", encoding="utf-8", errors="replace") as fh:
         proc = subprocess.run(
-            cmd, cwd=str(ROOT), stdout=fh, stderr=subprocess.STDOUT, env=env
+            cmd, cwd=str(ROOT), stdout=fh, stderr=subprocess.STDOUT, env=_common_env()
         )
     wall = time.perf_counter() - t0
     text = log_path.read_text(encoding="utf-8", errors="replace")
     ft = parse_ft(text)
-    svm = parse_svm(text)
 
-    if method == "fedu2" and proc.returncode == 0:
+    if method in SSL and proc.returncode == 0:
         ckpt = find_ckpt(dataset, desc)
         if ckpt is None:
             return {
@@ -257,14 +286,14 @@ def run_one(dataset: str, method: str) -> dict:
                 "error": "ckpt not found after pretrain",
                 "log": str(log_path.relative_to(ROOT)).replace("\\", "/"),
             }
-        stripped = STRIP_DIR / f"{dataset}_fedu2_20r.pt"
+        stripped = STRIP_DIR / f"{dataset}_{method}_20r.pt"
         strip_cmd = [
             PY, str(ROOT / "scripts" / "strip_ssl_ckpt.py"),
             str(ckpt), str(stripped),
         ]
         print("=====", " ".join(strip_cmd), flush=True)
         subprocess.run(strip_cmd, cwd=str(ROOT), check=True)
-        rc2, wall2, ft_log = run_ssl_ft(dataset, stripped)
+        rc2, wall2, ft_log = run_ssl_ft(dataset, method, stripped)
         wall += wall2
         ft = parse_ft(ft_log.read_text(encoding="utf-8", errors="replace"))
         if rc2 != 0:
@@ -280,7 +309,7 @@ def run_one(dataset: str, method: str) -> dict:
         "status": "ok" if proc.returncode == 0 and ft1 is not None else "fail",
         "returncode": proc.returncode,
         "wall_sec": round(wall, 1),
-        "svm_last": svm,
+        "svm_last": None,  # 本批不做 SVM
         "ft1p_mean": None if ft1 is None else ft1[0],
         "ft1p_std": None if ft1 is None else ft1[1],
         "ft5p_mean": None if ft5 is None else ft5[0],
@@ -314,30 +343,30 @@ def write_summary() -> None:
         return "—" if x is None else f"{float(x):.4f}"
 
     lines = [
-        "# FedCSL vs FedU2 @ 20 rounds (extra datasets)",
+        "# Baselines + FedCSL @ 20 rounds (extra datasets)",
         "",
         f"Updated: {_now()}",
-        "Protocol: 20r, α=0.1, seed=42, K=10; Acc=linear probe 1%/5%/100%.",
-        "FedU2: `configFedU2` wd=0 momentum=0；FedCSL: `configACF` JointCL+ScaleCL "
-        "(KD/ACF off), wd=1e-4 momentum=0.9。",
-        "Datasets: HandMovementDirection / Heartbeat / SelfRegulationSCP2。",
+        "Protocol: 20r, α=0.1, seed=42, K=10; Acc=linear probe 1%/5%/100%（**无 SVM**）。",
+        "对照 FedAvg/FedProx/FedBYOL/FedU2/Orchestra：`wd=0 momentum=0`；"
+        "FedCSL：`configACF` JointCL+ScaleCL（KD/ACF off），`wd=1e-4 momentum=0.9`。",
+        "Datasets: " + " / ".join(DATASETS) + "。",
         "",
-        "| Dataset | Method | FT 1% | FT 5% | Acc100% (LP) | SVM | wall_s |",
-        "|---|---|---:|---:|---:|---:|---:|",
+        "| Dataset | Method | FT 1% | FT 5% | Acc100% (LP) | wall_s |",
+        "|---|---|---:|---:|---:|---:|",
     ]
     for ds in DATASETS:
         for method in METHODS:
             o = best.get((ds, method))
             if o is None:
-                lines.append(f"| {ds} | {method} | — | — | — | — | — |")
+                lines.append(f"| {ds} | {method} | — | — | — | — |")
             else:
                 lines.append(
                     f"| {ds} | {method} | {fmt(o.get('ft1p_mean'))} | "
                     f"{fmt(o.get('ft5p_mean'))} | {fmt(o.get('ft100p_mean'))} | "
-                    f"{fmt(o.get('svm_last'))} | {o.get('wall_sec', '—')} |"
+                    f"{o.get('wall_sec', '—')} |"
                 )
-        lines.append("| | | | | | | |")
-    lines += ["", "Acc100% = linear probe only；SVM 另列，不得混用。", ""]
+        lines.append("| | | | | | |")
+    lines += ["", "Acc100% = linear probe only。", ""]
     text = "\n".join(lines)
     OUT.mkdir(parents=True, exist_ok=True)
     SUMMARY.write_text(text, encoding="utf-8")
@@ -350,7 +379,12 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--datasets", nargs="+", default=list(DATASETS))
-    ap.add_argument("--methods", nargs="+", default=list(METHODS), choices=list(METHODS))
+    ap.add_argument(
+        "--methods",
+        nargs="+",
+        default=list(METHODS),
+        choices=list(METHODS),
+    )
     args = ap.parse_args()
 
     jobs = [(ds, m) for ds in args.datasets for m in args.methods]
@@ -365,6 +399,7 @@ def main() -> None:
     for ds, method in pending:
         print(f"  {ds}/{method}  ~{EST_MIN.get((ds, method), 30)} min", flush=True)
 
+    write_summary()
     for ds, method in pending:
         rec = run_one(ds, method)
         append(rec)

@@ -24,8 +24,10 @@ from sklearn.svm import SVC
 from torch import nn, optim
 
 from algo.client_selection import make_selector, available_methods
+from algo.contrastive import get_scale_transfer_config, is_scale_transfer_enabled
+from algo.covariate_shift import apply_covariate_shift_from_env
 from algo.scale_allocation import knapsack_lagrangian_assign
-from blocks import mix_slot_widths
+from blocks import mix_slot_widths, strict_capacity_plan_from_csv
 from dataset_utils import *   # noqa: F401,F403  (LoadDataset_* 全家桶)
 from fedavg import fedavg
 from fedutil import cal_score, normalize_to_near_one
@@ -79,6 +81,35 @@ parser.add_argument('--loss-scale-local-weight', type=float, default=None,
                     help='Multiplier for the per-scale local contrastive group (default: config/1.0)')
 parser.add_argument('--loss-scale-global-weight', type=float, default=None,
                     help='Multiplier for the per-scale global CL/KD group (default: config/1.0)')
+parser.add_argument('--enable-scale-cl-transfer', action='store_true', default=False,
+                    help='Enable the generic per-scale InfoNCE transfer (contrastive only, no KD); '
+                         'replaces joint/scale-CL/KD switches by default, or coexists when '
+                         '--scale-transfer-coexist is set')
+parser.add_argument('--scale-transfer-weight', '--loss-scale-transfer-weight',
+                    dest='scale_transfer_weight', type=float, default=None,
+                    help='Weight for the generic per-scale InfoNCE transfer (default: 0.2 when enabled)')
+parser.add_argument('--scale-transfer-reduction', type=str, default=None,
+                    choices=['mean', 'sum'],
+                    help='Per-scale reduction for the generic scale transfer loss (default: mean)')
+parser.add_argument('--scale-transfer-temperature', type=float, default=None,
+                    help='InfoNCE temperature for the generic scale transfer loss (default: model T)')
+parser.add_argument('--scale-transfer-symmetric', dest='scale_transfer_symmetric',
+                    action='store_true', default=None,
+                    help='Average teacher->student and student->teacher per-scale InfoNCE')
+parser.add_argument('--no-scale-transfer-symmetric', dest='scale_transfer_symmetric',
+                    action='store_false',
+                    help='Use teacher->student per-scale InfoNCE only')
+parser.add_argument('--scale-transfer-scale-weights', type=str, default=None,
+                    help='Comma-separated non-negative weights per scale; use none for uniform')
+parser.add_argument('--no-scale-transfer-normalize-full', dest='scale_transfer_normalize_full',
+                    action='store_false', default=None,
+                    help='Disable whole-feature L2 normalization before per-scale slicing')
+parser.add_argument('--scale-transfer-coexist', dest='scale_transfer_coexist',
+                    action='store_true', default=None,
+                    help='Keep ablation joint/scale CL+KD losses and add scale transfer on top')
+parser.add_argument('--scale-transfer-replace', dest='scale_transfer_coexist',
+                    action='store_false',
+                    help='Replace joint/global-scale CL+KD losses with scale transfer (default)')
 parser.add_argument('--algo', type=str, default=None,
                     help='Override config.algo, e.g. fedcsl or fedavg')
 parser.add_argument('--disable-joint-cl', action='store_true', default=False,
@@ -99,6 +130,22 @@ parser.add_argument('--enable-joint-kd', action='store_true', default=False,
                     help='Force ablation.UseJointKD=true')
 parser.add_argument('--enable-scale-kd', action='store_true', default=False,
                     help='Force ablation.UseScaleKD=true')
+parser.add_argument('--enable-cross-scale-negatives', action='store_true', default=False,
+                    help='Use other length-scale features as additional SCALA negatives')
+parser.add_argument('--enable-cross-scale-positives', action='store_true', default=False,
+                    help='Treat all scales of the same sample as SCALA positives')
+parser.add_argument('--enable-scale-reg', action='store_true', default=False,
+                    help='Enable global scale-direction diversity regularizer')
+parser.add_argument('--loss-scale-reg-weight', type=float, default=None,
+                    help='Multiplier for the global scale-direction diversity regularizer')
+parser.add_argument('--enable-scale-dep', action='store_true', default=False,
+                    help='Enable cross-scale dependency matrix diversity regularizer')
+parser.add_argument('--loss-scale-dep-weight', type=float, default=None,
+                    help='Multiplier for the cross-scale dependency matrix regularizer')
+parser.add_argument('--scale-dep-mode', type=str, default=None,
+                    help='Cross-scale dependency regularizer mode: kernel|moment|cos2')
+parser.add_argument('--scale-dep-temperature', type=float, default=None,
+                    help='Gaussian-kernel temperature for scale_dep kernel mode')
 parser.add_argument('-g', '--to-cuda', default=True, type=bool)
 parser.add_argument('-e', '--eval-per-x-epochs', default=10, type=int)
 parser.add_argument('-d', '--dist-measure', default='mix', type=str)
@@ -115,10 +162,15 @@ parser.add_argument('--client-selection-ratio', type=float, default=None, help='
 parser.add_argument('--client-selection-method', type=str, default=None, choices=['uniform', 'omp', 'oort', 'fedcs'], help='Client selection: uniform, omp, oort, or fedcs (adaptive client sampling)')
 parser.add_argument('--min-selection-prob', type=float, default=None, help='Minimum selection probability')
 parser.add_argument('--ema-alpha', type=float, default=None, help='EMA smoothing coefficient (0.0-1.0)')
+parser.add_argument('--select-before-local-training', action='store_true', default=False,
+                    help='Sample participants before local training (true partial participation; uniform sampler only)')
+parser.add_argument('--sync-global-each-round', action='store_true', default=False,
+                    help='Synchronize FedAvg clients to the global model before each local round')
 parser.add_argument('--description', type=str, default=None, help='Experiment description (overrides config file)')
 parser.add_argument('--dirichlet-alpha', type=float, default=None, help='Dirichlet alpha for data heterogeneity (overrides config file)')
 parser.add_argument('--num-client', type=int, default=None, help='Number of federated clients (overrides config file)')
 parser.add_argument('--num-rounds', type=int, default=None, help='Number of federated rounds (overrides config file)')
+parser.add_argument('--num-epoch', type=int, default=None, help='Local training epochs per round (overrides config file)')
 parser.add_argument('--sleepedf-train-fraction', type=float, default=1.0,
                     help='Class-stratified fraction of SleepEDF training data (default: 1.0, full data)')
 parser.add_argument('--sleepedf-test-fraction', type=float, default=1.0,
@@ -138,6 +190,10 @@ parser.add_argument('--eval-last-n-rounds', type=int, default=0,
                     help='Always evaluate the final N training rounds (0 disables; paper uses 10)')
 parser.add_argument('--eval-skip-round0', action='store_true', default=False,
                     help='Skip the round-0 evaluation when only final/last-N metrics are needed')
+parser.add_argument('--shapelet-scales', type=int, default=8,
+                    help='Number of shapelet length scales (diagnostic capacity control; default: 8)')
+parser.add_argument('--shapelets-per-scale', type=int, default=40,
+                    help='Number of shapelets per length scale (diagnostic capacity control; default: 40)')
 # 下游微调消融（协议 A：冻结 encoder + 线性分类头，见 docs/downstream_finetuning_ablation.md）
 parser.add_argument('--ft-ratios', type=str, default=None,
                     help='Comma-separated label ratios for the downstream fine-tuning ablation, '
@@ -192,6 +248,10 @@ parser.add_argument('--save-final-checkpoint', action='store_true', default=Fals
                     help='Save the final-round global model even when fine-tuning is disabled')
 parser.add_argument('--final-checkpoint-path', type=str, default=None,
                     help='Explicit path for the final-round checkpoint (used to hand off between Argo steps)')
+parser.add_argument('--save-rounds', type=str, default=None,
+                    help='Comma-separated 1-based rounds at which to save bare global checkpoints, e.g. 20,50,100,200')
+parser.add_argument('--round-checkpoint-dir', type=str, default=None,
+                    help='Directory for --save-rounds checkpoints (default: under result/<dataset>)')
 parser.add_argument('--load-state', type=str, default=None,
                     help='Load a bare state_dict before training/eval; use with --num-rounds 0 for fine-tune-only runs')
 parser.add_argument('--capacity-csv', type=str, default=None,
@@ -201,7 +261,7 @@ parser.add_argument('--capacity-csv', type=str, default=None,
                          'shapelets_size_and_len (uniform width over kept scales).')
 parser.add_argument('--capacity-arch-plug', action='store_true',
                     help='With --capacity-csv: shrink shared encoder architecture (for SSL plug / FT of '
-                         'pruned SSL ckpt). Skips fedcsl slot-mask capacity_csv mode.')
+                         'pruned SSL ckpt) to the exact CSV slot budget. Skips fedcsl slot-mask capacity_csv mode.')
 parser.add_argument('--capacity-eval', type=str, default='union', choices=['union', 'full'],
                     help='Capacity-mode server eval features: union = only slots trained by some client (default); '
                          'full = literal full 8-scale transform')
@@ -223,6 +283,8 @@ _LOSS_KEYS = (
     "scale",
     "scale_local",
     "scale_global",
+    "scale_reg",
+    "scale_dep",
     "cca",
     "sdl",
     "proximal",
@@ -422,6 +484,149 @@ if _applied_ablation_overrides:
     print(f"[ablation] effective overrides: {_applied_ablation_overrides}", flush=True)
 
 
+def _apply_scale_idea_overrides(cfg, cli_args):
+    """Apply opt-in cross-scale contrastive and scale-regularizer overrides."""
+    ablation = cfg.setdefault("ablation", {})
+    scale_cl = cfg.get("scale_cl")
+    scale_cl = dict(scale_cl) if isinstance(scale_cl, dict) else {}
+    scale_reg = cfg.get("scale_reg")
+    scale_reg = dict(scale_reg) if isinstance(scale_reg, dict) else {}
+    scale_dep = cfg.get("scale_dep")
+    scale_dep = dict(scale_dep) if isinstance(scale_dep, dict) else {}
+    applied = {}
+
+    enable_neg = bool(getattr(cli_args, "enable_cross_scale_negatives", False))
+    enable_pos = bool(getattr(cli_args, "enable_cross_scale_positives", False))
+    if enable_neg and enable_pos:
+        raise SystemExit(
+            "--enable-cross-scale-negatives and --enable-cross-scale-positives are mutually exclusive"
+        )
+    if enable_neg:
+        scale_cl["cross_scale_mode"] = "negative"
+        ablation["UseScaleCL"] = True
+        applied["cross_scale_mode"] = "negative"
+    elif enable_pos:
+        scale_cl["cross_scale_mode"] = "positive"
+        ablation["UseScaleCL"] = True
+        applied["cross_scale_mode"] = "positive"
+
+    if getattr(cli_args, "enable_scale_reg", False):
+        scale_reg["global_direction_diversity"] = True
+        ablation["UseGlobalDirectionDiversity"] = True
+        applied["global_direction_diversity"] = True
+
+    weight = getattr(cli_args, "loss_scale_reg_weight", None)
+    if weight is not None:
+        weight = float(weight)
+        if weight < 0.0:
+            raise SystemExit(f"--loss-scale-reg-weight must be >= 0, got {weight}")
+        scale_reg["weight"] = weight
+        applied["scale_reg_weight"] = weight
+
+    if getattr(cli_args, "enable_scale_dep", False):
+        scale_dep["enabled"] = True
+        ablation["UseScaleDep"] = True
+        applied["scale_dep"] = True
+
+    dep_weight = getattr(cli_args, "loss_scale_dep_weight", None)
+    if dep_weight is not None:
+        dep_weight = float(dep_weight)
+        if dep_weight < 0.0:
+            raise SystemExit(f"--loss-scale-dep-weight must be >= 0, got {dep_weight}")
+        scale_dep["weight"] = dep_weight
+        applied["scale_dep_weight"] = dep_weight
+
+    dep_mode = getattr(cli_args, "scale_dep_mode", None)
+    if dep_mode is not None:
+        dep_mode = str(dep_mode).strip().lower()
+        if dep_mode not in {"kernel", "moment", "cos2"}:
+            raise SystemExit(
+                f"--scale-dep-mode must be one of kernel|moment|cos2, got {dep_mode!r}"
+            )
+        scale_dep["mode"] = dep_mode
+        applied["scale_dep_mode"] = dep_mode
+
+    dep_temp = getattr(cli_args, "scale_dep_temperature", None)
+    if dep_temp is not None:
+        dep_temp = float(dep_temp)
+        if dep_temp <= 0.0:
+            raise SystemExit(
+                f"--scale-dep-temperature must be > 0, got {dep_temp}"
+            )
+        scale_dep["temperature"] = dep_temp
+        applied["scale_dep_temperature"] = dep_temp
+
+    if scale_cl:
+        cfg["scale_cl"] = scale_cl
+    if scale_reg:
+        cfg["scale_reg"] = scale_reg
+    if scale_dep:
+        cfg["scale_dep"] = scale_dep
+    return applied
+
+
+_applied_scale_idea_overrides = _apply_scale_idea_overrides(config, args)
+if _applied_scale_idea_overrides:
+    print(f"[scale-idea] effective overrides: {_applied_scale_idea_overrides}", flush=True)
+
+
+def _apply_scale_transfer_overrides(cfg, cli_args):
+    """Apply generic per-scale InfoNCE transfer overrides (disabled by default)."""
+    raw = cfg.get("scale_transfer")
+    raw = dict(raw) if isinstance(raw, dict) else {}
+    changed = False
+    if getattr(cli_args, "enable_scale_cl_transfer", False):
+        raw["enabled"] = True
+        changed = True
+    if getattr(cli_args, "scale_transfer_weight", None) is not None:
+        raw["weight"] = float(cli_args.scale_transfer_weight)
+        changed = True
+    if getattr(cli_args, "scale_transfer_reduction", None) is not None:
+        raw["reduction"] = str(cli_args.scale_transfer_reduction).strip().lower()
+        changed = True
+    if getattr(cli_args, "scale_transfer_temperature", None) is not None:
+        raw["temperature"] = float(cli_args.scale_transfer_temperature)
+        changed = True
+    symmetric = getattr(cli_args, "scale_transfer_symmetric", None)
+    if symmetric is not None:
+        raw["symmetric"] = bool(symmetric)
+        changed = True
+    normalize_full = getattr(cli_args, "scale_transfer_normalize_full", None)
+    if normalize_full is not None:
+        raw["normalize_full"] = bool(normalize_full)
+        changed = True
+    coexist = getattr(cli_args, "scale_transfer_coexist", None)
+    if coexist is not None:
+        raw["replace_existing"] = not bool(coexist)
+        changed = True
+    raw_scale_weights = getattr(cli_args, "scale_transfer_scale_weights", None)
+    if raw_scale_weights is not None:
+        text = str(raw_scale_weights).strip()
+        if text.lower() in {"", "none", "null"}:
+            raw["scale_weights"] = None
+        else:
+            raw["scale_weights"] = [
+                float(item.strip()) for item in text.split(",") if item.strip()
+            ]
+        changed = True
+    if changed:
+        cfg["scale_transfer"] = raw
+    try:
+        effective = get_scale_transfer_config(cfg)
+    except ValueError as exc:
+        raise SystemExit(f"[scale-transfer] 配置错误: {exc}")
+    if effective["enabled"] and effective["replace_existing"]:
+        ablation = cfg.setdefault("ablation", {})
+        for key in ("UseJointCL", "UseJointKD", "UseScaleCL", "UseScaleKD"):
+            ablation[key] = False
+    return effective
+
+
+_effective_scale_transfer = _apply_scale_transfer_overrides(config, args)
+if _effective_scale_transfer["enabled"]:
+    print(f"[scale-transfer] enabled: {_effective_scale_transfer}", flush=True)
+
+
 def _sanitize_filename(s):
     """按当前操作系统替换非法文件名字符，保证 Win/Linux 兼容。"""
     if s is None:
@@ -436,6 +641,49 @@ def _sanitize_filename(s):
     for c in invalid_chars:
         s = s.replace(c, "_")
     return s.strip() or "run"
+
+
+def _parse_round_list(raw):
+    if raw is None:
+        return set()
+    rounds = set()
+    for token in str(raw).split(","):
+        token = token.strip()
+        if not token:
+            continue
+        try:
+            value = int(token)
+        except ValueError as exc:
+            raise SystemExit(f"invalid --save-rounds value: {token!r}") from exc
+        if value < 1:
+            raise SystemExit(f"--save-rounds values must be >= 1, got {value}")
+        rounds.add(value)
+    return rounds
+
+
+def _save_round_checkpoint(state_dict, round_dir, desc_safe, round_number):
+    os.makedirs(round_dir, exist_ok=True)
+    path = os.path.join(
+        round_dir,
+        f"{desc_safe}_round{int(round_number)}.pt",
+    )
+    tmp_path = path + ".tmp"
+    torch.save(state_dict, tmp_path)
+    os.replace(tmp_path, path)
+    return path
+
+
+def _result_root():
+    return os.environ.get("FEDCSL_RESULT_ROOT", "").strip() or "./result"
+
+
+def _checkpoint_root():
+    return os.environ.get("FEDCSL_CHECKPOINT_ROOT", "").strip() or "./checkpoint"
+
+
+def _resume_dir():
+    override = os.environ.get("FEDCSL_RESUME_DIR", "").strip()
+    return override or os.path.join(_checkpoint_root(), "resume")
 
 
 def _is_spilter_algo(algo_name):
@@ -528,16 +776,18 @@ def _client_scale_score_batch(X_client, model, beta, batch_size=64, device=None)
     if next(model.parameters()).is_cuda:
         x = x.to(model_device)
     num_shapelet_lengths = len(model.shapelets_size_and_len)
-    num_shapelet_per_length = model.num_shapelets // num_shapelet_lengths
+    scale_dims = [int(v) for v in model.shapelets_size_and_len.values()]
     pscore = period_score(x, alpha=beta)
     if pscore is None or len(pscore) == 0:
         with torch.no_grad():
             feat = model(x, optimize=None, masking=False)
             feat = nn.functional.normalize(feat, dim=1)
             pscore = np.zeros(num_shapelet_lengths, dtype=np.float32)
-            for i in range(num_shapelet_lengths):
-                sl = feat[:, i * num_shapelet_per_length: (i + 1) * num_shapelet_per_length]
+            offset = 0
+            for i, width in enumerate(scale_dims):
+                sl = feat[:, offset: offset + width]
                 pscore[i] = float(sl.pow(2).sum().item())
+                offset += width
     pscore = np.asarray(pscore, dtype=np.float32).ravel()
     return int(np.argmax(pscore))
 
@@ -574,16 +824,18 @@ def _client_scale_scores_batch(X_client, model, beta, batch_size=64, device=None
         x = x.to(model_device)
 
     num_shapelet_lengths = len(model.shapelets_size_and_len)
-    num_shapelet_per_length = model.num_shapelets // num_shapelet_lengths
+    scale_dims = [int(v) for v in model.shapelets_size_and_len.values()]
     pscore = period_score(x, alpha=beta)
     if pscore is None or len(pscore) == 0:
         with torch.no_grad():
             feat = model(x, optimize=None, masking=False)
             feat = nn.functional.normalize(feat, dim=1)
             pscore = np.zeros(num_shapelet_lengths, dtype=np.float32)
-            for i in range(num_shapelet_lengths):
-                sl = feat[:, i * num_shapelet_per_length: (i + 1) * num_shapelet_per_length]
+            offset = 0
+            for i, width in enumerate(scale_dims):
+                sl = feat[:, offset: offset + width]
                 pscore[i] = float(sl.pow(2).sum().item())
+                offset += width
     return _normalize_scale_scores(pscore, num_shapelet_lengths)
 
 
@@ -1286,56 +1538,8 @@ def _plan_capacity_csv_client_scales(csv_path, model, y_fed):
 
 
 def _prune_shapelets_size_and_len_from_capacity_csv(csv_path, shapelets_size_and_len):
-    """Pluggable prune for shared-encoder SSL: shrink pool from capacity CSV.
-
-    Scales with max m == 0 are dropped. Remaining scales use a **uniform**
-    slot width (mean of per-scale max m, rounded up to a multiple of 3 for mix
-    branch balance). MixModelShapelets.forward reshapes as (B, n_scales, -1),
-    so unequal per-scale widths are invalid for the shared SSL encoder.
-    """
-    import csv as _csv
-
-    if not os.path.isfile(csv_path):
-        raise SystemExit(f"[capacity-plug] CSV not found: {csv_path}")
-    rows = list(_csv.reader(open(csv_path, newline="", encoding="utf-8")))
-    if not rows:
-        raise SystemExit("[capacity-plug] empty CSV")
-    header = [h.strip() for h in rows[0]]
-    if not header or header[0].lower() != "client":
-        raise SystemExit(f"[capacity-plug] bad CSV header: {header}")
-    lengths = [int(k) for k in shapelets_size_and_len.keys()]
-    col = {}
-    for j, name in enumerate(header[1:], 1):
-        L = int(str(name).lstrip("s"))
-        col[L] = j
-    if sorted(col) != sorted(lengths):
-        raise SystemExit(
-            f"[capacity-plug] CSV scales {sorted(col)} != model pool {sorted(lengths)}"
-        )
-    max_m = {L: 0 for L in lengths}
-    for row in rows[1:]:
-        if not row or not str(row[0]).strip():
-            continue
-        for L in lengths:
-            m = int(row[col[L]].strip())
-            cap = int(shapelets_size_and_len[L])
-            if not (0 <= m <= cap):
-                raise SystemExit(
-                    f"[capacity-plug] scale s{L}: m={m} outside [0,{cap}]"
-                )
-            if m > max_m[L]:
-                max_m[L] = m
-    kept = [L for L in lengths if max_m[L] > 0]
-    if not kept:
-        raise SystemExit("[capacity-plug] all scales pruned to 0")
-    mean_m = sum(max_m[L] for L in kept) / float(len(kept))
-    # Mix splits each scale into //3 + //3 + remainder; keep width % 3 == 0.
-    # Floor the mean so total slots stay ≤ sum(max_m) (capacity upper bound).
-    uniform = int(max(3, (int(mean_m) // 3) * 3))
-    orig_cap = min(int(shapelets_size_and_len[L]) for L in kept)
-    uniform = min(uniform, orig_cap)
-    pruned = {L: uniform for L in kept}
-    return pruned, max_m
+    """Plug an exact-budget per-scale capacity plan into the shared encoder."""
+    return strict_capacity_plan_from_csv(csv_path, shapelets_size_and_len)
 
 
 def _is_ssl_baseline_algo(algo_name):
@@ -2227,21 +2431,48 @@ def _train_client_worker(
     client_scale_plans,
     client_scale_scores,
     capacity_slot_masks=None,
+    sync_global_each_round=False,
 ):
     if device.type == "cuda":
         torch.cuda.set_device(device)
 
     teacher = None
     algo_name = str(shared_kwargs.get("config", {}).get("algo", "fedcsl")).lower()
-    ab = (shared_kwargs.get("config", {}) or {}).get("ablation", {}) or {}
-    need_teacher = algo_name in ("fedcsl", "spilter", "fedcsl-spilter", "fedprox", "moon")
-    # Pluggable Joint/Scale CL/KD on fedavg (and any other shapelet-path algo).
-    if any(bool(ab.get(k, False)) for k in (
-        "UseJointCL", "UseJointKD", "UseScaleCL", "UseScaleKD",
-    )):
-        need_teacher = True
+    config_for_teacher = shared_kwargs.get("config", {}) or {}
+    ab = config_for_teacher.get("ablation", {}) or {}
+    demo_loss = os.environ.get("FEDCSL_DEMO_MS_SCL_LOSS", "").strip().lower()
+    demo_needs_teacher = demo_loss in ("fpdc", "fcsc")
+    need_teacher = (
+        algo_name in ("fedcsl", "spilter", "fedcsl-spilter", "fedprox", "moon")
+        or is_scale_transfer_enabled(config_for_teacher)
+        or demo_needs_teacher
+        or bool((config_for_teacher.get("scale_reg") or {}).get("global_direction_diversity", False))
+        or any(
+            bool(ab.get(k, False))
+            for k in (
+                "UseJointCL",
+                "UseJointKD",
+                "UseScaleCL",
+                "UseScaleKD",
+                "UseGlobalDirectionDiversity",
+            )
+        )
+    )
     if need_teacher and round_idx != 0:
-        teacher = LearningShapeletsCL(**{**shared_kwargs, "device": device})
+        if demo_needs_teacher:
+            # Demo FPDC/FCSC only need the global teacher features.  Construct
+            # the teacher without advancing the shared training RNG stream so
+            # all five-loss arms keep the same data-order randomness.
+            rng_devices = []
+            if device.type == "cuda":
+                rng_devices = [
+                    torch.cuda.current_device() if device.index is None else int(device.index)
+                ]
+            with torch.random.fork_rng(devices=rng_devices):
+                torch.manual_seed(0)
+                teacher = LearningShapeletsCL(**{**shared_kwargs, "device": device})
+        else:
+            teacher = LearningShapeletsCL(**{**shared_kwargs, "device": device})
         _load_state_to_model(teacher.model, server_state_cpu)
         teacher.model.eval()
         for p in teacher.model.parameters():
@@ -2251,6 +2482,15 @@ def _train_client_worker(
     for idx in client_indices:
         c = clientList[idx]
         c.set_device(device)
+        if algo_name == "moon":
+            _load_state_to_model(c.model, server_state_cpu)
+        if algo_name == "fedavg" and sync_global_each_round:
+            # Standard FedAvg synchronizes every participant to the current
+            # global model before local work.  The aggregate server model is
+            # not merely an evaluation artifact.  Reset momentum as well so a
+            # round cannot inherit stale local optimizer state.
+            _load_state_to_model(c.model, server_state_cpu)
+            c.optimizer = None
         if c.optimizer is None:
             c.set_optimizer(optim.SGD(c.model.parameters(), lr=lr, weight_decay=wd, momentum=momentum))
         else:
@@ -2269,8 +2509,6 @@ def _train_client_worker(
                 for p in previous_model.model.parameters():
                     p.requires_grad_(False)
         c.Previous_Model = previous_model.model if previous_model is not None else None
-        if algo_name == "moon":
-            _load_state_to_model(c.model, server_state_cpu)
         selected_scales = []
         if client_scale_plans is not None and idx < len(client_scale_plans):
             selected_scales = [int(scale_idx) for scale_idx in client_scale_plans[idx]]
@@ -2527,7 +2765,7 @@ def _eval_svm_train_test(transformation, transformation_test, y_train, y_test, *
     y_test = _to_numpy_labels(y_test)
     grid = c_grid or _SVC_C_GRID
     scores = _parallel_svm_grid(transformation, y_train, transformation, y_train, grid)
-    best_acc, c_best = max(scores, key=lambda item: item[1])
+    c_best, best_acc = max(scores, key=lambda item: item[1])
     clf = SVC(C=c_best, random_state=42)
     clf.fit(transformation, y_train)
     train_acc = accuracy_score(clf.predict(transformation), y_train)
@@ -2543,7 +2781,7 @@ def _eval_svm_with_val(transformation_train, transformation_test, transformation
     scores = _parallel_svm_grid(
         transformation_train, y_train, transformation_val, y_val, grid
     )
-    best_val_acc, c_best = max(scores, key=lambda item: item[1])
+    c_best, best_val_acc = max(scores, key=lambda item: item[1])
     clf = SVC(C=c_best, random_state=42)
     clf.fit(transformation_train, y_train)
     train_acc = accuracy_score(clf.predict(transformation_train), y_train)
@@ -2712,6 +2950,91 @@ def _stratified_subset_indices(y_np, ratio, rng, min_per_class=1):
     return idx
 
 
+def _stratified_quota_indices(y_np, ratio, rng):
+    """按总配额 round(N * ratio) 分层抽取，避免小数据集被每类下限抬高比例。"""
+    y_np = np.asarray(y_np)
+    n_total = int(len(y_np))
+    if n_total == 0:
+        return np.asarray([], dtype=np.int64)
+    classes, counts = np.unique(y_np, return_counts=True)
+    ratio = float(ratio)
+    if ratio >= 1.0:
+        target = n_total
+    else:
+        target = max(1, min(n_total, int(round(n_total * ratio))))
+    quotas = counts.astype(np.float64) * (target / float(n_total))
+    alloc = np.floor(quotas).astype(np.int64)
+    remaining = int(target - alloc.sum())
+    if remaining > 0:
+        fractions = quotas - alloc
+        tie_break = rng.random(len(classes))
+        order = np.lexsort((tie_break, -fractions))
+        for idx in order:
+            if remaining <= 0:
+                break
+            if alloc[idx] < counts[idx]:
+                alloc[idx] += 1
+                remaining -= 1
+    if remaining > 0:
+        for idx in rng.permutation(len(classes)):
+            room = int(counts[idx] - alloc[idx])
+            if room <= 0:
+                continue
+            add = min(room, remaining)
+            alloc[idx] += add
+            remaining -= add
+            if remaining <= 0:
+                break
+    idx_parts = []
+    for c, k in zip(classes, alloc):
+        if k <= 0:
+            continue
+        c_idx = np.flatnonzero(y_np == c)
+        idx_parts.append(rng.choice(c_idx, size=int(k), replace=False))
+    if not idx_parts:
+        return np.asarray([rng.integers(0, n_total)], dtype=np.int64)
+    return np.sort(np.concatenate(idx_parts))
+
+
+def _ft_sampling_plan(y_np, ratios, min_per_class=1):
+    """为多比例微调选择抽样模式；每类下限导致比例塌缩时改用总配额抽样。"""
+    y_np = np.asarray(y_np)
+    n_total = int(len(y_np))
+    classes, counts = np.unique(y_np, return_counts=True)
+    sorted_ratios = sorted(float(r) for r in ratios)
+    legacy_counts = {}
+    legacy_sizes = {}
+    for ratio in sorted_ratios:
+        per_class = tuple(
+            int(min(int(c), max(int(min_per_class), int(round(int(c) * ratio)))))
+            for c in counts
+        )
+        legacy_counts[ratio] = per_class
+        legacy_sizes[ratio] = int(sum(per_class))
+    collisions = []
+    for i, r1 in enumerate(sorted_ratios):
+        for r2 in sorted_ratios[i + 1:]:
+            if legacy_counts[r1] == legacy_counts[r2]:
+                collisions.append((r1, r2))
+    if collisions:
+        mode = "quota"
+        subset_sizes = {
+            ratio: (n_total if ratio >= 1.0 else max(1, min(n_total, int(round(n_total * ratio)))))
+            for ratio in sorted_ratios
+        }
+    else:
+        mode = "legacy_min1"
+        subset_sizes = legacy_sizes
+    return {
+        "mode": mode,
+        "collisions": collisions,
+        "n_train": n_total,
+        "n_classes": int(len(classes)),
+        "legacy_per_class": {ratio: list(values) for ratio, values in legacy_counts.items()},
+        "subset_sizes": subset_sizes,
+    }
+
+
 def _finetune_subset_eval(
     transformation,
     transformation_test,
@@ -2745,20 +3068,27 @@ def _finetune_subset_eval(
     y_test_enc = np.asarray([class_to_idx[c] for c in y_test_np.tolist()], dtype=np.int64)
     x_all = np.asarray(transformation)
     x_test = np.asarray(transformation_test)
+    sampling_plan = _ft_sampling_plan(y_train_np, ratios)
 
     results = {}
     for ratio in ratios:
         per_seed = {}
         for seed in range(seeds):
             rng = np.random.default_rng(seed)
-            idx = _stratified_subset_indices(y_train_np, ratio, rng)
+            if sampling_plan["mode"] == "quota":
+                idx = _stratified_quota_indices(y_train_np, ratio, rng)
+            else:
+                idx = _stratified_subset_indices(y_train_np, ratio, rng)
 
             x_sub = x_all[idx]
             y_sub = y_train_enc_full[idx]
             x_val = None
             y_val_enc = None
             if len(idx) >= min_val_samples and 0.0 < val_split < 1.0:
-                val_idx = _stratified_subset_indices(y_train_np[idx], val_split, rng)
+                if sampling_plan["mode"] == "quota":
+                    val_idx = _stratified_quota_indices(y_train_np[idx], val_split, rng)
+                else:
+                    val_idx = _stratified_subset_indices(y_train_np[idx], val_split, rng)
                 rest_idx = np.setdiff1d(np.arange(len(idx)), val_idx, assume_unique=True)
                 x_val = x_sub[val_idx]
                 y_val_enc = y_sub[val_idx]
@@ -2773,7 +3103,7 @@ def _finetune_subset_eval(
             )
             per_seed[seed] = float(test_acc)
         results[ratio] = per_seed
-    return results
+    return results, sampling_plan
 
 
 def _make_downstream_eval_fns(config, protocol_override=None):
@@ -2891,7 +3221,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
     numClient = args.num_client if args.num_client is not None else fed_cfg['numClient']
     numClient = max(1, int(numClient))
     numRound = args.num_rounds if args.num_rounds is not None else fed_cfg['numRound']
-    numEpoch = fed_cfg['numEpoch']
+    numEpoch = args.num_epoch if args.num_epoch is not None else fed_cfg['numEpoch']
     dirichlet_alpha = args.dirichlet_alpha if args.dirichlet_alpha is not None else fed_cfg['dirichlet_alpha']
     algo = config.get('algo', 'fedcsl')
     use_client_selection = args.use_client_selection if args.use_client_selection else fed_cfg.get('use_client_selection', False)
@@ -3001,8 +3331,24 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
     config['model']['params']['batch_size'] = batch_size
 
     desc_safe = _sanitize_filename(config.get('description', ''))
+    save_rounds = _parse_round_list(args.save_rounds)
+    round_checkpoint_dir = None
+    if save_rounds:
+        if args.round_checkpoint_dir:
+            round_checkpoint_dir = args.round_checkpoint_dir
+            if not os.path.isabs(round_checkpoint_dir):
+                round_checkpoint_dir = os.path.abspath(round_checkpoint_dir)
+        else:
+            round_checkpoint_dir = os.path.join(
+                _result_root(), dataset, f"{desc_safe}_round_checkpoints"
+            )
+        os.makedirs(round_checkpoint_dir, exist_ok=True)
     formatted_date = datetime.now().strftime("%Y-%m-%d-%H") + desc_safe
-    logTxt = f"./result/{dataset}/{formatted_date}_l={l}_lr={lr}_epoch{numEpoch}_alphadir{dirichlet_alpha}_{desc_safe}.txt"
+    logTxt = os.path.join(
+        _result_root(),
+        dataset,
+        f"{formatted_date}_l={l}_lr={lr}_epoch{numEpoch}_alphadir{dirichlet_alpha}_{desc_safe}.txt",
+    )
     _ACTIVE_RESULT_LOG = logTxt
     os.makedirs(os.path.dirname(logTxt), exist_ok=True)
 
@@ -3042,6 +3388,14 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         f"effective_sleepedf_subset_seed: {args.sleepedf_subset_seed}",
         f"effective_algo: {config.get('algo', 'fedcsl')}",
         f"effective_ablation: {config.get('ablation', {})}",
+        f"effective_scale_transfer: {_effective_scale_transfer}",
+        f"effective_scale_cl: {config.get('scale_cl', {})}",
+        f"effective_scale_reg: {config.get('scale_reg', {})}",
+        f"effective_scale_dep: {config.get('scale_dep', {})}",
+        f"effective_save_rounds: {sorted(save_rounds)}",
+        f"effective_round_checkpoint_dir: {round_checkpoint_dir}",
+        f"effective_result_root: {_result_root()}",
+        f"effective_checkpoint_root: {_checkpoint_root()}",
         f"effective_loss_weights: base={model_cfg.get('loss_base_weight', 1.0)} "
         f"joint={model_cfg.get('loss_joint_weight', 1.0)} "
         f"scale_local={model_cfg.get('loss_scale_local_weight', 1.0)} "
@@ -3117,12 +3471,43 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         exit(0)
     # ------------------------------------------------------------------------------------------------------------
 
+    # 可选的可控协变量偏移。默认环境变量未设置时不改变任何行为；开启后
+    # 只变换训练端客户端数据，测试集保持原始分布。
+    covariate_meta, X_all, y_all, X_fed, y_fed = apply_covariate_shift_from_env(
+        dataset=dataset,
+        X_all=np.asarray(X_all),
+        y_all=np.asarray(y_all),
+        X_fed=X_fed,
+        y_fed=y_fed,
+        num_clients=numClient,
+        seed=int(original_seed),
+    )
+    if covariate_meta is not None:
+        print(
+            f"[covariate-shift] scheme={covariate_meta['scheme']} "
+            f"label_partition={covariate_meta['label_partition']} "
+            f"alpha={covariate_meta['covariate_alpha']:.3g} "
+            f"bin_mode={covariate_meta['bin_mode']} "
+            f"label_client_nmi={covariate_meta['label_client_nmi']:.4f} "
+            f"bin_client_nmi={covariate_meta['bin_client_nmi']:.4f}",
+            flush=True,
+        )
+        with open(logTxt, mode="a", encoding="utf-8") as f:
+            f.write("covariate_shift_meta: " + yaml.dump(covariate_meta).replace("\n", " ") + "\n")
+
     n_ts, n_channels, len_ts = X_all.shape
     loss_func = nn.CrossEntropyLoss()
     num_classes = len(set(y_all))
+    shapelet_scales = max(1, int(args.shapelet_scales))
+    shapelets_per_scale = max(1, int(args.shapelets_per_scale))
+    shapelet_lengths = np.linspace(
+        min(128, max(3, int(0.1 * len_ts))),
+        int(0.8 * len_ts),
+        shapelet_scales,
+        dtype=int,
+    )
     shapelets_size_and_len = {
-        int(i): 40
-        for i in np.linspace(min(128, max(3, int(0.1 * len_ts))), int(0.8 * len_ts), 8, dtype=int)
+        int(length): shapelets_per_scale for length in np.unique(shapelet_lengths)
     }
     print("shapelet initialized!")
 
@@ -3136,17 +3521,23 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         _plug_msg = (
             f"[capacity-plug] algo={algo.lower()} csv={args.capacity_csv} "
             f"slots {_full_slots}->{_pruned_slots} "
+            f"target_slots={_cap_max.get('target_slots')} "
+            f"ratio={_cap_max.get('ratio')} "
             f"scales={list(shapelets_size_and_len.keys())} "
             f"caps={list(shapelets_size_and_len.values())} "
-            f"per_scale_max={_cap_max}"
+            f"widths={_cap_max.get('per_scale_width')} "
+            f"per_scale_max={_cap_max.get('per_scale_max')}"
         )
         print(_plug_msg, flush=True)
         _append_text_to_log(logTxt, _plug_msg)
 
-    # 有监督 FL-bench 风格基线：SCAFFOLD / FedProto 不走 CSL 多尺度对比流程，直接接入。
-    if algo.lower() in ('scaffold', 'fedproto'):
-        if args.capacity_csv:
-            raise SystemExit("[capacity] --capacity-csv not supported for scaffold/fedproto")
+    # 有监督 FL-bench 风格基线：SCAFFOLD / FedProto / FedAvg-CE 不走 CSL 多尺度对比流程。
+    if algo.lower() in ('scaffold', 'fedproto', 'fedavg_sup'):
+        if args.capacity_csv and not bool(args.capacity_arch_plug):
+            raise SystemExit(
+                "[capacity] --capacity-csv requires --capacity-arch-plug for "
+                "scaffold/fedproto/fedavg_sup"
+            )
         from algo.baseline_runner import run_baseline
         run_baseline(
             algo=algo.lower(),
@@ -3208,6 +3599,9 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
             round_eval_interval=round_eval_interval,
             eval_last_n_rounds=int(args.eval_last_n_rounds or 0),
             eval_skip_round0=bool(args.eval_skip_round0),
+            save_rounds=save_rounds,
+            round_checkpoint_dir=round_checkpoint_dir,
+            description=desc_safe,
         )
         return
 
@@ -3758,6 +4152,36 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         client_actual_peaks = {i: None for i in range(numClient)}
         client_train_secs = {i: None for i in range(numClient)}
 
+        # Standard cross-device FedAvg samples participants before local work.
+        # The historical path applies the selector only at aggregation time; that
+        # is a full-participation proxy and remains the default for compatibility.
+        round_select_mask = None
+        round_client_groups = client_groups
+        if use_client_selection and selector is not None and args.select_before_local_training:
+            if client_selection_method != 'uniform':
+                raise SystemExit(
+                    "--select-before-local-training currently supports only "
+                    "--client-selection-method uniform"
+                )
+            round_select_mask = selector.on_round_start(
+                round, client_losses=client_losses, y_fed=y_fed
+            )
+            round_client_groups = [
+                [idx for idx in indices if round_select_mask[idx] != 0]
+                for indices in client_groups
+            ]
+            selected_ids = [i for i, flag in enumerate(round_select_mask) if flag != 0]
+            print(
+                f"[participant-selection] round={round} selected={selected_ids} "
+                f"({len(selected_ids)}/{numClient})",
+                flush=True,
+            )
+            with open(logTxt, mode="a+", encoding="utf-8") as f:
+                f.write(
+                    f"[participant-selection] round={round} "
+                    f"selected={selected_ids} ({len(selected_ids)}/{numClient})\n"
+                )
+
         server_state_cpu = _state_dict_to_cpu(server.model.state_dict())
         client_scale_plans = cached_client_scale_plans
         round_scale_hist = cached_scale_hist
@@ -3801,7 +4225,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         train_stage_t0 = time.perf_counter()
         with ThreadPoolExecutor(max_workers=client_workers) as executor:
             futures = []
-            for worker_id, indices in enumerate(client_groups):
+            for worker_id, indices in enumerate(round_client_groups):
                 if not indices:
                     continue
                 futures.append(executor.submit(
@@ -3827,6 +4251,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                     client_scale_plans,
                     train_client_scale_scores,
                     cached_capacity_slot_masks,
+                    bool(args.sync_global_each_round),
                 ))
             for future in as_completed(futures):
                 for result in future.result():
@@ -3937,7 +4362,11 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         agg_stage_t0 = time.perf_counter()
         if use_scale_split_comm:
             if use_client_selection and selector is not None:
-                select_mask = selector.on_round_start(round, client_losses=client_losses, y_fed=y_fed)
+                select_mask = (
+                    round_select_mask
+                    if round_select_mask is not None
+                    else selector.on_round_start(round, client_losses=client_losses, y_fed=y_fed)
+                )
                 print(f"[{selector.name}] 选择掩码: {select_mask}")
                 filtered_payloads = []
                 for i, payload in enumerate(client_scale_states):
@@ -3984,7 +4413,11 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 )
 
         elif use_client_selection and selector is not None:
-            select_mask = selector.on_round_start(round, client_losses=client_losses, y_fed=y_fed)
+            select_mask = (
+                round_select_mask
+                if round_select_mask is not None
+                else selector.on_round_start(round, client_losses=client_losses, y_fed=y_fed)
+            )
             print(f"[{selector.name}] 选择掩码: {select_mask}")
             w_global = selector.aggregate(w_locals, y_fed, scores, select_mask)
             if w_global is None:  # 策略未覆盖时回退默认 FedAvg
@@ -4000,6 +4433,21 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
             w_global = fedavg(w_locals, y_fed, scores)
             _load_state_to_model(server.model, w_global)
         agg_stage_sec = time.perf_counter() - agg_stage_t0
+
+        if round_checkpoint_dir is not None and (round + 1) in save_rounds:
+            try:
+                round_ckpt_path = _save_round_checkpoint(
+                    _state_dict_to_cpu(server.model.state_dict()),
+                    round_checkpoint_dir,
+                    desc_safe,
+                    round + 1,
+                )
+                print(
+                    f"[round {round}] saved checkpoint → {round_ckpt_path}",
+                    flush=True,
+                )
+            except Exception as e:  # pragma: no cover
+                print(f"[round {round}] 保存轮次 checkpoint 失败: {e}", flush=True)
 
         # ----- 下游 SVC 评估 -----
         eval_stage_t0 = time.perf_counter()
@@ -4157,11 +4605,22 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
 
             # 线性头超参与 linear_probe 协议同源（evaluation.linear_probe 字段可覆盖）
             ft_lp_params = _evaluation_config(config).get("linear_probe") or {}
-            ft_results = _finetune_subset_eval(
+            ft_results, ft_sampling = _finetune_subset_eval(
                 transformation_ft, transformation_test_ft, y_all, y_test,
                 ratios=ft_ratios, seeds=ft_seeds,
                 val_split=ft_val_split, min_val_samples=ft_min_samples,
                 params=ft_lp_params,
+            )
+
+            ft_sampling_line = (
+                "[ft-sampling] "
+                f"mode={ft_sampling['mode']} "
+                f"n_train={ft_sampling['n_train']} n_classes={ft_sampling['n_classes']} "
+                "subset_sizes="
+                + ",".join(
+                    f"{ratio:g}:{ft_sampling['subset_sizes'][ratio]}"
+                    for ratio in sorted(ft_sampling["subset_sizes"])
+                )
             )
 
             lines = [
@@ -4170,8 +4629,26 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 f"checkpoint: final-round (round {numRound}) global model",
                 f"val_split: {ft_val_split} (only applied when subset >= {ft_min_samples} samples; "
                 "otherwise best-on-train, footnote in tables)",
-                "ratio | per-seed test acc | mean ± std",
+                ft_sampling_line,
             ]
+            if ft_sampling["mode"] == "quota":
+                collision_text = ", ".join(
+                    f"{r1:.2%}/{r2:.2%}" for r1, r2 in ft_sampling["collisions"]
+                )
+                lines.append(
+                    f"sampling: quota (legacy per-class floor collapsed {collision_text}; "
+                    "total quota allocated by largest remainder)"
+                )
+            else:
+                lines.append("sampling: class-stratified (per-class minimum 1)")
+            lines.append(
+                "subset sizes: "
+                + ", ".join(
+                    f"{ratio:.2%}={ft_sampling['subset_sizes'][ratio]}/{ft_sampling['n_train']}"
+                    for ratio in sorted(ft_sampling["subset_sizes"])
+                )
+            )
+            lines.append("ratio | per-seed test acc | mean ± std")
             for ratio in sorted(ft_results):
                 accs = [ft_results[ratio][s] for s in sorted(ft_results[ratio])]
                 lines.append(
@@ -4193,6 +4670,11 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 "loaded_state": loaded_state_path,
                 "ft_ratios": ft_ratios,
                 "ft_seeds": ft_seeds,
+                "ft_sampling_mode": ft_sampling["mode"],
+                "ft_subset_sizes": {
+                    f"{ratio:.2f}": int(size)
+                    for ratio, size in sorted(ft_sampling["subset_sizes"].items())
+                },
                 "ft_results": {
                     str(ratio): {str(s): ft_results[ratio][s] for s in ft_results[ratio]}
                     for ratio in ft_results
@@ -4219,9 +4701,9 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
 
 def save_model(state_dict, dataset, formatted_date):
     """保存 best state_dict 到 ./checkpoint/<dataset>/<date>_<dataset>_model.pt。"""
-    checkpoint_dir = f'./checkpoint/{dataset}'
+    checkpoint_dir = os.path.join(_checkpoint_root(), dataset)
     safe_date = _sanitize_filename(formatted_date) if formatted_date else formatted_date
-    model_path = f'{checkpoint_dir}/{safe_date}_{dataset}_model.pt'
+    model_path = os.path.join(checkpoint_dir, f'{safe_date}_{dataset}_model.pt')
     os.makedirs(checkpoint_dir, exist_ok=True)
     torch.save(state_dict, model_path)
     print(f"Model saved to {model_path}")
@@ -4232,9 +4714,9 @@ def save_final_model(state_dict, dataset, formatted_date, explicit_path=None):
     if explicit_path:
         model_path = explicit_path
     else:
-        checkpoint_dir = f'./checkpoint/{dataset}'
+        checkpoint_dir = os.path.join(_checkpoint_root(), dataset)
         safe_date = _sanitize_filename(formatted_date) if formatted_date else formatted_date
-        model_path = f'{checkpoint_dir}/{safe_date}_{dataset}_model_final_round.pt'
+        model_path = os.path.join(checkpoint_dir, f'{safe_date}_{dataset}_model_final_round.pt')
     parent = os.path.dirname(model_path)
     if parent:
         os.makedirs(parent, exist_ok=True)
@@ -4245,15 +4727,13 @@ def save_final_model(state_dict, dataset, formatted_date, explicit_path=None):
 
 # ---------------------------------------------------------------------------
 # 断点续训：每 N round 覆盖保存 server+clients state_dict + 元信息
-# 文件：./checkpoint/resume/fedcsl_<dataset>_<desc>.pt
+# 文件：<checkpoint_root>/resume/fedcsl_<dataset>_<desc>.pt
 # ---------------------------------------------------------------------------
-_RESUME_DIR = "./checkpoint/resume"
-
-
 def _resume_ckpt_path(dataset, formatted_date):
-    os.makedirs(_RESUME_DIR, exist_ok=True)
+    resume_dir = _resume_dir()
+    os.makedirs(resume_dir, exist_ok=True)
     safe = _sanitize_filename(formatted_date) if formatted_date else "default"
-    return os.path.join(_RESUME_DIR, f"fedcsl_{dataset}_{safe}.pt")
+    return os.path.join(resume_dir, f"fedcsl_{dataset}_{safe}.pt")
 
 
 def _save_resume_ckpt(path, round_idx, server, clientList,

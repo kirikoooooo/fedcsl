@@ -30,6 +30,14 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, Subset
 
+from ..contrastive import (
+    forward_shapelet_features,
+    get_scale_transfer_config,
+    scale_transfer_loss_from_features,
+    shapelets_size_and_len_from_model,
+)
+from ..ts_aug import make_two_views
+
 
 class AttrDict(dict):
     """支持点号访问的 dict，递归包装子 dict。
@@ -76,6 +84,12 @@ class FedAvgClient:
         self.device = device or (
             torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
         )
+        raw_scale_transfer = getattr(args, "scale_transfer", None)
+        self.scale_transfer_cfg = get_scale_transfer_config(
+            {"scale_transfer": dict(raw_scale_transfer)} if raw_scale_transfer else None
+        )
+        self.scale_transfer_teacher = None
+        self.current_round = 0
         self.dataset = dataset
         self.model = model.to(self.device)
 
@@ -124,6 +138,7 @@ class FedAvgClient:
     def set_parameters(self, package: Dict[str, Any]) -> None:
         self.client_id = int(package["client_id"])
         self.local_epoch = int(package["local_epoch"])
+        self.current_round = int(package.get("current_round", self.current_round))
         self.load_data_indices()
 
         if (
@@ -160,6 +175,69 @@ class FedAvgClient:
         self.set_parameters(server_package)
         self.train_with_eval()
         return self.package()
+
+    def _scale_transfer_active(self) -> bool:
+        return (
+            bool(self.scale_transfer_cfg.get("enabled", False))
+            and self.scale_transfer_teacher is not None
+            and int(getattr(self, "current_round", 0)) > 0
+        )
+
+    def _compute_scale_transfer_loss(
+        self,
+        x_teacher: torch.Tensor,
+        *,
+        student_features: Optional[torch.Tensor] = None,
+        student_input: Optional[torch.Tensor] = None,
+        teacher_model: Optional[nn.Module] = None,
+    ) -> Optional[torch.Tensor]:
+        if not self._scale_transfer_active():
+            return None
+        teacher = teacher_model if teacher_model is not None else self.scale_transfer_teacher
+        if teacher is None:
+            return None
+        if student_features is None:
+            if student_input is None:
+                raise ValueError("student_features or student_input is required")
+            student_features = forward_shapelet_features(self.model, student_input)
+        with torch.no_grad():
+            teacher_features = forward_shapelet_features(teacher, x_teacher)
+        shapelets = (
+            shapelets_size_and_len_from_model(self.model)
+            or shapelets_size_and_len_from_model(teacher)
+        )
+        if shapelets is None:
+            raise ValueError(
+                "scale_transfer requires a multi-scale shapelet encoder; "
+                f"got {type(self.model).__name__}"
+            )
+        cfg = self.scale_transfer_cfg
+        temperature = cfg.get("temperature")
+        if temperature is None:
+            temperature = 0.1
+        return scale_transfer_loss_from_features(
+            teacher_features,
+            student_features,
+            loss_func=getattr(self, "criterion", None) or nn.CrossEntropyLoss(),
+            temperature=float(temperature),
+            weight=float(cfg.get("weight", 0.2)),
+            reduction=str(cfg.get("reduction", "mean")),
+            scale_weights=cfg.get("scale_weights"),
+            shapelets_size_and_len=shapelets,
+            normalize_full=bool(cfg.get("normalize_full", True)),
+            symmetric=bool(cfg.get("symmetric", False)),
+        )
+
+    def _append_scale_transfer(self, loss: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        if not self._scale_transfer_active():
+            return loss
+        x_q, x_k = make_two_views(x, self.device)
+        transfer_loss = self._compute_scale_transfer_loss(
+            x_q, student_input=x_k
+        )
+        if transfer_loss is None:
+            return loss
+        return loss + transfer_loss
 
     def package(self) -> Dict[str, Any]:
         model_params = self.model.state_dict()
@@ -202,6 +280,7 @@ class FedAvgClient:
                 y = y.to(self.device, non_blocking=True).long()
                 logits = self.model(x)
                 loss = self.criterion(logits, y)
+                loss = self._append_scale_transfer(loss, x)
                 self.optimizer.zero_grad()
                 loss.backward()
                 self.optimizer.step()
@@ -253,6 +332,7 @@ class FedAvgServer:
         return dict(
             client_id=client_id,
             local_epoch=local_epoch,
+            current_round=int(self.current_epoch),
             **self.get_client_model_params(client_id),
             optimizer_state=self.client_optimizer_states.get(client_id, {}),
             lr_scheduler_state=self.client_lr_scheduler_states.get(client_id, {}),

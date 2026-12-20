@@ -19,17 +19,33 @@ import yaml
 
 # 对比学习/蒸馏损失模块（见 algo/contrastive/）。每项对应一个消融开关。
 from algo.contrastive import (
+    get_scale_transfer_config,
     local_infonce_loss,
     joint_contrastive_loss,
     joint_distill_loss,
     moon_contrastive_loss,
     scale_contrastive_loss,
+    scale_transfer_loss_from_features,
+    scale_transfer_loss_from_slices,
     scale_distill_loss,
 )
 from algo.contrastive.scale_batched import (
     batched_scale_local_infonce,
     batched_scale_contrastive,
     batched_scale_distill,
+)
+from algo.contrastive.scale_cl import (
+    cross_scale_contrastive_loss,
+    cross_scale_positive_contrastive_loss,
+    get_scale_cl_config,
+)
+from algo.contrastive.scale_reg import (
+    get_scale_reg_config,
+    global_direction_diversity_loss,
+)
+from algo.contrastive.scale_dep import (
+    cross_scale_dependency_uniformity_loss,
+    get_scale_dep_config,
 )
 
 # 环境变量 FEDCSL_BATCHED_SCALE=1 时，多尺度 InfoNCE/KL 走 bmm 批量化（数值对齐逐尺度循环）。
@@ -168,6 +184,48 @@ class LearningShapeletsCL:
         params = (self.config.get('model') or {}).get('params') or {}
         return float(params.get(name, 1.0))
 
+    def _scale_transfer_config(self):
+        return get_scale_transfer_config(self.config or {})
+
+    def _scale_cl_config(self):
+        return get_scale_cl_config(self.config or {})
+
+    def _scale_reg_config(self):
+        return get_scale_reg_config(self.config or {})
+
+    def _scale_dep_config(self):
+        return get_scale_dep_config(self.config or {})
+
+    def _scale_transfer_temperature(self, transfer_cfg):
+        temperature = (transfer_cfg or {}).get("temperature")
+        if temperature is None:
+            return float(self.T)
+        return float(temperature)
+
+    def _model_shapelets_size_and_len(self):
+        return getattr(self.model, "shapelets_size_and_len", self.shapelets_size_and_len)
+
+    @staticmethod
+    def _scale_cca_variance(scale_tensors):
+        if not scale_tensors:
+            return torch.tensor(0.0)
+        widths = [int(t.shape[1]) for t in scale_tensors]
+        max_width = max(widths)
+        stacked = torch.stack(
+            [
+                torch.nn.functional.pad(t, (0, max_width - int(t.shape[1])))
+                for t in scale_tensors
+            ],
+            dim=1,
+        )
+        active = stacked.new_zeros((len(scale_tensors), max_width))
+        for idx, width in enumerate(widths):
+            active[idx, :width] = 1.0
+        counts = active.sum(dim=0).clamp_min(1.0).unsqueeze(0)
+        square_sum = stacked.square().sum(dim=1)
+        feature_sum = stacked.sum(dim=1)
+        return (square_sum - feature_sum.square() / counts).sum()
+
     def _is_spilter_algo(self):
         return self._algo_name() in (
             'spilter',
@@ -194,15 +252,17 @@ class LearningShapeletsCL:
                 normalized.append(scale_idx)
         return normalized
 
-    def _resolve_scale_scores(self, x, pscore, num_shapelet_lengths, num_shapelet_per_length):
+    def _resolve_scale_scores(self, x, pscore, num_shapelet_lengths, scale_dims):
         if pscore is None or (hasattr(pscore, "__len__") and len(pscore) == 0):
             with torch.no_grad():
                 _q_tmp = self.model(x, optimize=None, masking=False)
                 _q_tmp = nn.functional.normalize(_q_tmp, dim=1)
                 pscore = np.zeros(num_shapelet_lengths, dtype=np.float32)
-                for _li in range(num_shapelet_lengths):
-                    _qi = _q_tmp[:, _li * num_shapelet_per_length: (_li + 1) * num_shapelet_per_length]
+                offset = 0
+                for _li, _width in enumerate(scale_dims):
+                    _qi = _q_tmp[:, offset: offset + int(_width)]
                     pscore[_li] = float(_qi.pow(2).sum().item())
+                    offset += int(_width)
         pscore = np.asarray(pscore, dtype=np.float32).ravel()
         if pscore.size < num_shapelet_lengths:
             padded = np.zeros(num_shapelet_lengths, dtype=np.float32)
@@ -213,8 +273,8 @@ class LearningShapeletsCL:
         pscore = np.nan_to_num(pscore, nan=0.0, posinf=0.0, neginf=0.0)
         return pscore
 
-    def _pick_grouped_scales(self, x, pscore, num_shapelet_lengths, num_shapelet_per_length):
-        pscore = self._resolve_scale_scores(x, pscore, num_shapelet_lengths, num_shapelet_per_length)
+    def _pick_grouped_scales(self, x, pscore, num_shapelet_lengths, scale_dims):
+        pscore = self._resolve_scale_scores(x, pscore, num_shapelet_lengths, scale_dims)
         if num_shapelet_lengths <= 1:
             return [0], pscore
 
@@ -236,21 +296,21 @@ class LearningShapeletsCL:
             selected.append(int(np.argmax(pscore)))
         return selected, pscore
 
-    def _resolve_teacher_scale_indices(self, x, pscore, num_shapelet_lengths, num_shapelet_per_length):
+    def _resolve_teacher_scale_indices(self, x, pscore, num_shapelet_lengths, scale_dims):
         selected = self._normalize_scale_indices(self.Selected_Scales, num_shapelet_lengths)
         if selected:
             return selected
         selected, _ = self._pick_grouped_scales(
-            x, pscore, num_shapelet_lengths, num_shapelet_per_length
+            x, pscore, num_shapelet_lengths, scale_dims
         )
         return selected
 
-    def _get_cached_scale_scores(self, x, num_shapelet_lengths, num_shapelet_per_length):
+    def _get_cached_scale_scores(self, x, num_shapelet_lengths, scale_dims):
         if self.Cached_Scale_Scores is not None:
             cached = np.asarray(self.Cached_Scale_Scores, dtype=np.float32).ravel()
             if cached.size:
                 return self._resolve_scale_scores(
-                    x, cached, num_shapelet_lengths, num_shapelet_per_length
+                    x, cached, num_shapelet_lengths, scale_dims
                 )
         return None
 
@@ -290,6 +350,8 @@ class LearningShapeletsCL:
         scale=None,
         scale_local=None,
         scale_global=None,
+        scale_reg=None,
+        scale_dep=None,
         cca=None,
         sdl=None,
         proximal=None,
@@ -311,6 +373,8 @@ class LearningShapeletsCL:
             "scale": _to_float(scale),
             "scale_local": _to_float(scale_local),
             "scale_global": _to_float(scale_global),
+            "scale_reg": _to_float(scale_reg),
+            "scale_dep": _to_float(scale_dep),
             "cca": _to_float(cca),
             "sdl": _to_float(sdl),
             "proximal": _to_float(proximal),
@@ -332,6 +396,43 @@ class LearningShapeletsCL:
             selected_scales = [0]
         scale_weights = self._selected_scale_loss_weights(selected_scales)
 
+        ab = self.config.get("ablation", {}) or {}
+        transfer_cfg = self._scale_transfer_config()
+        transfer_enabled = bool(transfer_cfg["enabled"])
+        replace_existing = transfer_enabled and bool(transfer_cfg.get("replace_existing", True))
+        if replace_existing:
+            use_joint_cl = False
+            use_joint_kd = False
+            use_scale_cl = False
+            use_scale_kd = False
+        else:
+            use_joint_cl = bool(ab.get("UseJointCL", False))
+            use_joint_kd = bool(ab.get("UseJointKD", False))
+            use_scale_cl = bool(ab.get("UseScaleCL", False))
+            use_scale_kd = bool(ab.get("UseScaleKD", False))
+        transfer_scale_weights = transfer_cfg["scale_weights"]
+        if transfer_scale_weights is not None and len(transfer_scale_weights) == len(
+            self.shapelets_size_and_len
+        ):
+            transfer_scale_weights = [transfer_scale_weights[i] for i in selected_scales]
+        transfer_teacher_slices = []
+        transfer_student_slices = []
+        scale_cl_cfg = self._scale_cl_config()
+        scale_reg_cfg = self._scale_reg_config()
+        use_cross_scale_negatives = bool(
+            use_scale_cl and scale_cl_cfg["cross_scale_negatives"]
+        )
+        use_cross_scale_positives = bool(
+            use_scale_cl and scale_cl_cfg["cross_scale_positives"]
+        )
+        use_cross_scale_pool = use_cross_scale_negatives or use_cross_scale_positives
+        use_scale_reg = bool(scale_reg_cfg["enabled"])
+        scale_dep_cfg = self._scale_dep_config()
+        use_scale_dep = bool(scale_dep_cfg["enabled"])
+        cross_teacher_slices = []
+        cross_student_slices = []
+        dep_student_slices = []
+
         loss = torch.tensor(0.0, device=device)
         loss_local_jointCLKD = torch.tensor(0.0, device=device)
         loss_global_CLKD_mutiscale = torch.tensor(0.0, device=device)
@@ -342,34 +443,80 @@ class LearningShapeletsCL:
         scale_global_weight = self._loss_weight('loss_scale_global_weight')
 
         for scale_idx in selected_scales:
-            q = self.model.encode_scale(x_q, scale_idx, masking=False)
-            k = self.model.encode_scale(x_k, scale_idx, masking=False)
-            q = nn.functional.normalize(q, dim=1)
-            k = nn.functional.normalize(k, dim=1)
+            q_raw = self.model.encode_scale(x_q, scale_idx, masking=False)
+            k_raw = self.model.encode_scale(x_k, scale_idx, masking=False)
+            q = nn.functional.normalize(q_raw, dim=1)
+            k = nn.functional.normalize(k_raw, dim=1)
+            if use_scale_dep:
+                dep_student_slices.append(k_raw)
 
             loss += local_infonce_loss(q, k, self.loss_func, self.T) * gamma * base_weight
             scale_weight = scale_weights.get(int(scale_idx), 5.0)
             loss_local_CLKD_mutiscale += local_infonce_loss(q, k, self.loss_func, self.T) * scale_weight
 
             if self.Global_Model is not None:
-                q_g = self.Global_Model.encode_scale(x_q, scale_idx, masking=False)
-                k_g = self.Global_Model.encode_scale(x_k, scale_idx, masking=False)
+                with torch.no_grad():
+                    q_g_raw = self.Global_Model.encode_scale(x_q, scale_idx, masking=False)
+                    k_g_raw = None
+                    if use_joint_kd or use_scale_kd:
+                        k_g_raw = self.Global_Model.encode_scale(x_k, scale_idx, masking=False)
+                q_g = nn.functional.normalize(q_g_raw, dim=1)
+                k_g = nn.functional.normalize(k_g_raw, dim=1) if k_g_raw is not None else None
 
-                q_g = nn.functional.normalize(q_g, dim=1)
-                k_g = nn.functional.normalize(k_g, dim=1)
-
-                if self.config["ablation"]["UseJointCL"]:
+                if use_joint_cl:
                     loss_local_jointCLKD += joint_contrastive_loss(q_g, k, self.loss_func, self.T)
-                if self.config["ablation"]["UseJointKD"]:
+                if use_joint_kd:
                     loss_local_jointCLKD += joint_distill_loss(q, q_g, k, k_g, zeta)
-                if self.config["ablation"]["UseScaleCL"]:
+                if (use_scale_cl and use_cross_scale_pool) or use_scale_reg:
+                    cross_teacher_slices.append(q_g_raw)
+                    cross_student_slices.append(k_raw)
+                if use_scale_cl and not use_cross_scale_pool:
                     loss_global_CLKD_mutiscale += scale_contrastive_loss(
                         q_g, k, self.loss_func, self.T, weight=5.0
                     )
-                if self.config["ablation"]["UseScaleKD"]:
+                if use_scale_kd:
                     loss_global_CLKD_mutiscale += scale_distill_loss(
                         q_g, q, k_g, k, weight=5.0, zeta=zeta
                     )
+                if transfer_enabled:
+                    transfer_teacher_slices.append(q_g_raw)
+                    transfer_student_slices.append(k_raw)
+
+        if use_cross_scale_negatives and cross_teacher_slices:
+            loss_global_CLKD_mutiscale += cross_scale_contrastive_loss(
+                cross_teacher_slices,
+                cross_student_slices,
+                loss_func=self.loss_func,
+                temperature=self.T,
+                weights=[5.0] * len(cross_teacher_slices),
+                include_same_sample=scale_cl_cfg["include_same_sample"],
+            )
+
+        if use_cross_scale_positives and cross_teacher_slices:
+            loss_global_CLKD_mutiscale += cross_scale_positive_contrastive_loss(
+                cross_teacher_slices,
+                cross_student_slices,
+                loss_func=self.loss_func,
+                temperature=self.T,
+                weights=[5.0] * len(cross_teacher_slices),
+            )
+
+        scale_reg_raw = torch.tensor(0.0, device=device)
+        if use_scale_reg and cross_teacher_slices:
+            scale_reg_raw = global_direction_diversity_loss(
+                cross_student_slices,
+                cross_teacher_slices,
+            )
+        scale_dep_raw = torch.tensor(0.0, device=device)
+        if use_scale_dep and dep_student_slices:
+            scale_dep_raw = cross_scale_dependency_uniformity_loss(
+                dep_student_slices,
+                mode=scale_dep_cfg["mode"],
+                temperature=scale_dep_cfg["temperature"],
+                include_diagonal=scale_dep_cfg["include_diagonal"],
+                center=scale_dep_cfg["center"],
+                eps=scale_dep_cfg["eps"],
+            )
 
         num_selected = float(len(selected_scales))
         loss = loss / num_selected
@@ -377,22 +524,49 @@ class LearningShapeletsCL:
         loss_global_CLKD_mutiscale = loss_global_CLKD_mutiscale / num_selected
         loss_local_CLKD_mutiscale = loss_local_CLKD_mutiscale / num_selected
 
-        scaled_global = loss_global_CLKD_mutiscale * zeta * 0.1 * scale_global_weight
-        scaled_joint = loss_local_jointCLKD * gamma * 0.5 * joint_weight
+        transfer_loss = torch.tensor(0.0, device=device)
+        if transfer_enabled and transfer_teacher_slices:
+            transfer_loss = scale_transfer_loss_from_slices(
+                transfer_teacher_slices,
+                transfer_student_slices,
+                loss_func=self.loss_func,
+                temperature=self._scale_transfer_temperature(transfer_cfg),
+                weight=transfer_cfg["weight"],
+                reduction=transfer_cfg["reduction"],
+                scale_weights=transfer_scale_weights,
+                normalize_full=transfer_cfg["normalize_full"],
+                symmetric=transfer_cfg["symmetric"],
+            )
+        scaled_global = torch.tensor(0.0, device=device)
+        if transfer_enabled:
+            scaled_global = scaled_global + transfer_loss
+        if not replace_existing:
+            scaled_global = scaled_global + loss_global_CLKD_mutiscale * zeta * 0.1 * scale_global_weight
+        scaled_joint = (
+            torch.tensor(0.0, device=device)
+            if replace_existing
+            else loss_local_jointCLKD * gamma * 0.5 * joint_weight
+        )
         scaled_local = loss_local_CLKD_mutiscale * gamma * 0.1 * scale_local_weight
+        scaled_scale_reg = scale_reg_raw * scale_reg_cfg["weight"]
+        scaled_scale_dep = scale_dep_raw * scale_dep_cfg["weight"]
         loss += scaled_global
         loss += scaled_joint
         loss += scaled_local
+        loss += scaled_scale_reg
+        loss += scaled_scale_dep
 
         zero = torch.tensor(0.0, device=device)
         breakdown = self._loss_record(
             loss,
-            base=loss - scaled_global - scaled_joint - scaled_local,
+            base=loss - scaled_global - scaled_joint - scaled_local - scaled_scale_reg - scaled_scale_dep,
             structure=zero,
             joint=scaled_joint,
-            scale=scaled_global + scaled_local,
+            scale=scaled_global + scaled_local + scaled_scale_reg + scaled_scale_dep,
             scale_local=scaled_local,
             scale_global=scaled_global,
+            scale_reg=scaled_scale_reg,
+            scale_dep=scaled_scale_dep,
             cca=zero,
             sdl=zero,
             proximal=zero,
@@ -545,77 +719,184 @@ class LearningShapeletsCL:
         loss_global_CLKD_mutiscale = torch.tensor(0.0, device=device)
         loss_local_CLKD_mutiscale = torch.tensor(0.0, device=device)
 
+        ab = self.config.get("ablation", {}) or {}
+        transfer_cfg = self._scale_transfer_config()
+        transfer_enabled = bool(transfer_cfg["enabled"])
+        replace_existing = transfer_enabled and bool(transfer_cfg.get("replace_existing", True))
+        if replace_existing:
+            use_joint_cl = False
+            use_joint_kd = False
+            use_scale_cl = False
+            use_scale_kd = False
+        else:
+            use_joint_cl = bool(ab.get("UseJointCL", False))
+            use_joint_kd = bool(ab.get("UseJointKD", False))
+            use_scale_cl = bool(ab.get("UseScaleCL", False))
+            use_scale_kd = bool(ab.get("UseScaleKD", False))
+        transfer_scale_weights = transfer_cfg["scale_weights"]
+        if transfer_scale_weights is not None and len(transfer_scale_weights) == len(
+            self.shapelets_size_and_len
+        ):
+            transfer_scale_weights = [transfer_scale_weights[i] for i in selected_scales]
+        transfer_teacher_slices = []
+        transfer_student_slices = []
+        scale_cl_cfg = self._scale_cl_config()
+        scale_reg_cfg = self._scale_reg_config()
+        use_cross_scale_negatives = bool(
+            use_scale_cl and scale_cl_cfg["cross_scale_negatives"]
+        )
+        use_cross_scale_positives = bool(
+            use_scale_cl and scale_cl_cfg["cross_scale_positives"]
+        )
+        use_cross_scale_pool = use_cross_scale_negatives or use_cross_scale_positives
+        use_scale_reg = bool(scale_reg_cfg["enabled"])
+        scale_dep_cfg = self._scale_dep_config()
+        use_scale_dep = bool(scale_dep_cfg["enabled"])
+        cross_teacher_slices = []
+        cross_student_slices = []
+        dep_student_slices = []
+
         if self.Global_Model is not None:
-            if use_forward_slices:
-                feat_g_q = self.Global_Model(x_q, optimize=None, masking=False)
-                feat_g_k = self.Global_Model(x_k, optimize=None, masking=False)
-                q_g = self._cat_slices_from_full_forward(self.Global_Model, feat_g_q, selected_scales)
-                k_g = self._cat_slices_from_full_forward(self.Global_Model, feat_g_k, selected_scales)
-            elif use_legacy_duplicate_aux:
-                q_g = self._encode_stitched_scales(self.Global_Model, x_q, selected_scales)
-                k_g = self._encode_stitched_scales(self.Global_Model, x_k, selected_scales)
-            else:
-                q_g, pcs_g_q = self._forward_spilter_submodel_tensors(
-                    self.Global_Model, x_q, selected_scales, slot_masks=slot_masks
-                )
-                k_g, pcs_g_k = self._forward_spilter_submodel_tensors(
-                    self.Global_Model, x_k, selected_scales, slot_masks=slot_masks
-                )
+            with torch.no_grad():
+                if use_forward_slices:
+                    feat_g_q = self.Global_Model(x_q, optimize=None, masking=False)
+                    feat_g_k = self.Global_Model(x_k, optimize=None, masking=False)
+                    q_g = self._cat_slices_from_full_forward(self.Global_Model, feat_g_q, selected_scales)
+                    k_g = self._cat_slices_from_full_forward(self.Global_Model, feat_g_k, selected_scales)
+                elif use_legacy_duplicate_aux:
+                    q_g = self._encode_stitched_scales(self.Global_Model, x_q, selected_scales)
+                    k_g = self._encode_stitched_scales(self.Global_Model, x_k, selected_scales)
+                else:
+                    q_g, pcs_g_q = self._forward_spilter_submodel_tensors(
+                        self.Global_Model, x_q, selected_scales, slot_masks=slot_masks
+                    )
+                    k_g, pcs_g_k = self._forward_spilter_submodel_tensors(
+                        self.Global_Model, x_k, selected_scales, slot_masks=slot_masks
+                    )
             q_g = nn.functional.normalize(q_g, dim=1)
             k_g = nn.functional.normalize(k_g, dim=1)
 
-            if self.config["ablation"]["UseJointCL"]:
+            if use_joint_cl:
                 loss_local_jointCLKD += joint_contrastive_loss(q_g, k, self.loss_func, self.T)
-            if self.config["ablation"]["UseJointKD"]:
+            if use_joint_kd:
                 loss_local_jointCLKD += joint_distill_loss(q, q_g, k, k_g, zeta)
 
         for scale_idx in selected_scales:
             si = int(scale_idx)
             if use_forward_slices:
-                qi = self.model.slice_scale_features(feat_q, si)
-                ki = self.model.slice_scale_features(feat_k, si)
+                qi_raw = self.model.slice_scale_features(feat_q, si)
+                ki_raw = self.model.slice_scale_features(feat_k, si)
             elif use_legacy_duplicate_aux:
-                qi = self.model.encode_scale(x_q, si, masking=False)
-                ki = self.model.encode_scale(x_k, si, masking=False)
+                qi_raw = self.model.encode_scale(x_q, si, masking=False)
+                ki_raw = self.model.encode_scale(x_k, si, masking=False)
             else:
-                qi = pcs_q[si]
-                ki = pcs_k[si]
-            qi = nn.functional.normalize(qi, dim=1)
-            ki = nn.functional.normalize(ki, dim=1)
+                qi_raw = pcs_q[si]
+                ki_raw = pcs_k[si]
+            qi = nn.functional.normalize(qi_raw, dim=1)
+            ki = nn.functional.normalize(ki_raw, dim=1)
+            if use_scale_dep:
+                dep_student_slices.append(ki_raw)
             scale_weight = scale_weights.get(si, 5.0)
             loss_local_CLKD_mutiscale += local_infonce_loss(qi, ki, self.loss_func, self.T) * scale_weight
 
             if self.Global_Model is not None:
-                if use_forward_slices:
-                    qi_g = self.Global_Model.slice_scale_features(feat_g_q, si)
-                    ki_g = self.Global_Model.slice_scale_features(feat_g_k, si)
-                elif use_legacy_duplicate_aux:
-                    qi_g = self.Global_Model.encode_scale(x_q, si, masking=False)
-                    ki_g = self.Global_Model.encode_scale(x_k, si, masking=False)
-                else:
-                    qi_g = pcs_g_q[si]
-                    ki_g = pcs_g_k[si]
-                qi_g = nn.functional.normalize(qi_g, dim=1)
-                ki_g = nn.functional.normalize(ki_g, dim=1)
-                if self.config["ablation"]["UseScaleCL"]:
+                with torch.no_grad():
+                    if use_forward_slices:
+                        qi_g_raw = self.Global_Model.slice_scale_features(feat_g_q, si)
+                        ki_g_raw = self.Global_Model.slice_scale_features(feat_g_k, si)
+                    elif use_legacy_duplicate_aux:
+                        qi_g_raw = self.Global_Model.encode_scale(x_q, si, masking=False)
+                        ki_g_raw = self.Global_Model.encode_scale(x_k, si, masking=False)
+                    else:
+                        qi_g_raw = pcs_g_q[si]
+                        ki_g_raw = pcs_g_k[si]
+                qi_g = nn.functional.normalize(qi_g_raw, dim=1)
+                ki_g = nn.functional.normalize(ki_g_raw, dim=1)
+                if (use_scale_cl and use_cross_scale_pool) or use_scale_reg:
+                    cross_teacher_slices.append(qi_g_raw)
+                    cross_student_slices.append(ki_raw)
+                elif use_scale_cl:
                     loss_global_CLKD_mutiscale += scale_contrastive_loss(
                         qi_g, ki, self.loss_func, self.T, weight=5.0
                     )
-                if self.config["ablation"]["UseScaleKD"]:
+                if use_scale_kd:
                     loss_global_CLKD_mutiscale += scale_distill_loss(
                         qi_g, qi, ki_g, ki, weight=5.0, zeta=zeta
                     )
+                if transfer_enabled:
+                    transfer_teacher_slices.append(qi_g_raw)
+                    transfer_student_slices.append(ki_raw)
+
+        if use_cross_scale_negatives and cross_teacher_slices:
+            loss_global_CLKD_mutiscale += cross_scale_contrastive_loss(
+                cross_teacher_slices,
+                cross_student_slices,
+                loss_func=self.loss_func,
+                temperature=self.T,
+                weights=[5.0] * len(cross_teacher_slices),
+                include_same_sample=scale_cl_cfg["include_same_sample"],
+            )
+        if use_cross_scale_positives and cross_teacher_slices:
+            loss_global_CLKD_mutiscale += cross_scale_positive_contrastive_loss(
+                cross_teacher_slices,
+                cross_student_slices,
+                loss_func=self.loss_func,
+                temperature=self.T,
+                weights=[5.0] * len(cross_teacher_slices),
+            )
+
+        scale_reg_raw = torch.tensor(0.0, device=device)
+        if use_scale_reg and cross_teacher_slices:
+            scale_reg_raw = global_direction_diversity_loss(
+                cross_student_slices,
+                cross_teacher_slices,
+            )
+        scale_dep_raw = torch.tensor(0.0, device=device)
+        if use_scale_dep and dep_student_slices:
+            scale_dep_raw = cross_scale_dependency_uniformity_loss(
+                dep_student_slices,
+                mode=scale_dep_cfg["mode"],
+                temperature=scale_dep_cfg["temperature"],
+                include_diagonal=scale_dep_cfg["include_diagonal"],
+                center=scale_dep_cfg["center"],
+                eps=scale_dep_cfg["eps"],
+            )
 
         num_selected = float(len(selected_scales))
         loss_local_CLKD_mutiscale = loss_local_CLKD_mutiscale / num_selected
         loss_global_CLKD_mutiscale = loss_global_CLKD_mutiscale / num_selected
 
-        scaled_global = loss_global_CLKD_mutiscale * zeta * 0.1 * scale_global_weight
-        scaled_joint = loss_local_jointCLKD * gamma * 0.5 * joint_weight
+        transfer_loss = torch.tensor(0.0, device=device)
+        if transfer_enabled and transfer_teacher_slices:
+            transfer_loss = scale_transfer_loss_from_slices(
+                transfer_teacher_slices,
+                transfer_student_slices,
+                loss_func=self.loss_func,
+                temperature=self._scale_transfer_temperature(transfer_cfg),
+                weight=transfer_cfg["weight"],
+                reduction=transfer_cfg["reduction"],
+                scale_weights=transfer_scale_weights,
+                normalize_full=transfer_cfg["normalize_full"],
+                symmetric=transfer_cfg["symmetric"],
+            )
+        scaled_global = torch.tensor(0.0, device=device)
+        if transfer_enabled:
+            scaled_global = scaled_global + transfer_loss
+        if not replace_existing:
+            scaled_global = scaled_global + loss_global_CLKD_mutiscale * zeta * 0.1 * scale_global_weight
+        scaled_joint = (
+            torch.tensor(0.0, device=device)
+            if replace_existing
+            else loss_local_jointCLKD * gamma * 0.5 * joint_weight
+        )
         scaled_local = loss_local_CLKD_mutiscale * gamma * 0.1 * scale_local_weight
+        scaled_scale_reg = scale_reg_raw * scale_reg_cfg["weight"]
+        scaled_scale_dep = scale_dep_raw * scale_dep_cfg["weight"]
         loss += scaled_global
         loss += scaled_joint
         loss += scaled_local
+        loss += scaled_scale_reg
+        loss += scaled_scale_dep
 
         zero = torch.tensor(0.0, device=device)
         breakdown = self._loss_record(
@@ -623,9 +904,11 @@ class LearningShapeletsCL:
             base=loss_base,
             structure=zero,
             joint=scaled_joint,
-            scale=scaled_global + scaled_local,
+            scale=scaled_global + scaled_local + scaled_scale_reg + scaled_scale_dep,
             scale_local=scaled_local,
             scale_global=scaled_global,
+            scale_reg=scaled_scale_reg,
+            scale_dep=scaled_scale_dep,
             cca=zero,
             sdl=zero,
             proximal=zero,
@@ -690,13 +973,13 @@ class LearningShapeletsCL:
 
         #print(x_q, x_k)
 
-        num_shapelet_lengths = len(self.shapelets_size_and_len)
-        num_shapelet_per_length = self.num_shapelets // num_shapelet_lengths
+        scale_dims = [int(v) for v in self._model_shapelets_size_and_len().values()]
+        num_shapelet_lengths = len(scale_dims)
         #-----------------checked
         pscore = None
         if config['ablation']['UseACF']:
             pscore = self._get_cached_scale_scores(
-                x, num_shapelet_lengths, num_shapelet_per_length
+                x, num_shapelet_lengths, scale_dims
             )
             if pscore is None:
                 pscore = period_score(x, alpha=self.beta)
@@ -705,7 +988,7 @@ class LearningShapeletsCL:
         algo_name = self._algo_name()
         if self._uses_selected_scale_algo():
             selected_scale_indices = self._resolve_teacher_scale_indices(
-                x, pscore, num_shapelet_lengths, num_shapelet_per_length
+                x, pscore, num_shapelet_lengths, scale_dims
             )
 
         with torch.autograd.set_detect_anomaly(False):
@@ -715,6 +998,8 @@ class LearningShapeletsCL:
             joint_weight = self._loss_weight('loss_joint_weight')
             scale_local_weight = self._loss_weight('loss_scale_local_weight')
             scale_global_weight = self._loss_weight('loss_scale_global_weight')
+            transfer_cfg = self._scale_transfer_config()
+            transfer_enabled = bool(transfer_cfg["enabled"])
 
             if self._uses_selected_scale_algo():
                 loss, loss_cca, loss_sdl, loss_breakdown = self._compute_selected_scale_losses(
@@ -728,12 +1013,12 @@ class LearningShapeletsCL:
                 return loss_breakdown, C_accu_q, c_normalising_factor_q, C_accu_k, c_normalising_factor_k
 
             # q,k  =(8x320)
-            q = self.model(x_q, optimize=None, masking=False)
-            k = self.model(x_k, optimize=None, masking=False)
+            q_raw = self.model(x_q, optimize=None, masking=False)
+            k_raw = self.model(x_k, optimize=None, masking=False)
 
             # 归一化 (供后续 SDL / CCA 使用)
-            q = nn.functional.normalize(q, dim=1)
-            k = nn.functional.normalize(k, dim=1)
+            q = nn.functional.normalize(q_raw, dim=1)
+            k = nn.functional.normalize(k_raw, dim=1)
 
             # [基础项] 局部 InfoNCE (algo/contrastive/local_infonce.py)
             loss = local_infonce_loss(q, k, self.loss_func, self.T) * gamma * base_weight
@@ -748,25 +1033,71 @@ class LearningShapeletsCL:
                 'spilter',
                 'fedcsl-spilter',
             )
-            ab = config["ablation"]
-            use_joint_cl = bool(ab.get("UseJointCL", False))
-            use_joint_kd = bool(ab.get("UseJointKD", False))
-            use_scale_cl = bool(ab.get("UseScaleCL", False))
-            use_scale_kd = bool(ab.get("UseScaleKD", False))
+            ab = config.get("ablation", {}) or {}
+            replace_existing = transfer_enabled and bool(
+                transfer_cfg.get("replace_existing", True)
+            )
+            if replace_existing:
+                use_joint_cl = False
+                use_joint_kd = False
+                use_scale_cl = False
+                use_scale_kd = False
+            else:
+                use_joint_cl = bool(ab.get("UseJointCL", False))
+                use_joint_kd = bool(ab.get("UseJointKD", False))
+                use_scale_cl = bool(ab.get("UseScaleCL", False))
+                use_scale_kd = bool(ab.get("UseScaleKD", False))
+            if transfer_enabled and not _is_fedcsl_like:
+                # FedAvg tuning only toggles JointCL; never pull FedCSL scale
+                # CL/KD or JointKD into non-FedCSL base algorithms.
+                use_joint_kd = False
+                use_scale_cl = False
+                use_scale_kd = False
+            scale_cl_cfg = self._scale_cl_config()
+            scale_reg_cfg = self._scale_reg_config()
+            scale_dep_cfg = self._scale_dep_config()
+            use_scale_dep = bool(scale_dep_cfg["enabled"])
+            use_cross_scale_negatives = bool(
+                use_scale_cl and scale_cl_cfg["cross_scale_negatives"]
+            )
+            use_cross_scale_positives = bool(
+                use_scale_cl and scale_cl_cfg["cross_scale_positives"]
+            )
+            use_cross_scale_pool = use_cross_scale_negatives or use_cross_scale_positives
+            use_scale_reg = bool(scale_reg_cfg["enabled"])
+            joint_cl_for_fedavg = (
+                _cur_algo == 'fedavg'
+                and not replace_existing
+                and use_joint_cl
+            )
             # 仅当任一依赖教师特征的损失开启时才做 Global_Model 前向，
             # 否则 disable-* 只关 loss、不关算力，计时消融会失真。
             need_teacher_feats = (
                 self.Global_Model is not None
-                and (use_joint_cl or use_joint_kd or use_scale_cl or use_scale_kd)
+                and (
+                    use_joint_cl
+                    or use_joint_kd
+                    or use_scale_cl
+                    or use_scale_kd
+                    or use_scale_reg
+                )
             )
             need_scale_local = float(scale_local_weight) > 1e-12
+            if transfer_enabled and not _is_fedcsl_like:
+                # Non-FedCSL methods never consume the local scale group, so
+                # skip its computation when transfer is active.
+                need_scale_local = False
             q_g = None
             k_g = None
+            teacher_q_raw = None
             if need_teacher_feats:
-                k_g = self.Global_Model(x_k, optimize=None, masking=False)
-                k_g = nn.functional.normalize(k_g, dim=1)
-                q_g = self.Global_Model(x_q, optimize=None, masking=False)
-                q_g = nn.functional.normalize(q_g, dim=1)
+                with torch.no_grad():
+                    teacher_q_raw = self.Global_Model(x_q, optimize=None, masking=False)
+                    if use_joint_kd or use_scale_kd:
+                        k_g = self.Global_Model(x_k, optimize=None, masking=False)
+                q_g = nn.functional.normalize(teacher_q_raw, dim=1)
+                if k_g is not None:
+                    k_g = nn.functional.normalize(k_g, dim=1)
 
                 # [UseJointCL] 全局↔本地 InfoNCE (algo/contrastive/joint_cl.py)
                 if use_joint_cl:
@@ -776,11 +1107,29 @@ class LearningShapeletsCL:
                 if use_joint_kd:
                     loss_local_jointCLKD += joint_distill_loss(q, q_g, k, k_g, zeta)
 
+            transfer_scale_loss = torch.tensor(0.0, device=self.device)
+            if transfer_enabled and self.Global_Model is not None:
+                if teacher_q_raw is not None:
+                    transfer_q_g = teacher_q_raw
+                else:
+                    with torch.no_grad():
+                        transfer_q_g = self.Global_Model(x_q, optimize=None, masking=False)
+                transfer_scale_loss = scale_transfer_loss_from_features(
+                    transfer_q_g,
+                    k_raw,
+                    shapelets_size_and_len=self._model_shapelets_size_and_len(),
+                    loss_func=self.loss_func,
+                    temperature=self._scale_transfer_temperature(transfer_cfg),
+                    weight=transfer_cfg["weight"],
+                    reduction=transfer_cfg["reduction"],
+                    scale_weights=transfer_cfg["scale_weights"],
+                    normalize_full=transfer_cfg["normalize_full"],
+                    symmetric=transfer_cfg["symmetric"],
+                )
 
-            q_sum = None
-            q_square_sum = None
-            k_sum = None
-            k_square_sum = None
+
+            q_scales = []
+            k_scales = []
 
             loss_sdl = 0
 
@@ -819,9 +1168,14 @@ class LearningShapeletsCL:
                 device=self.device,
                 dtype=q.dtype,
             )
+            use_batched_scale = (
+                _BATCHED_SCALE
+                and len(set(scale_dims)) == 1
+                and not use_cross_scale_pool
+            )
 
             # 多尺度 CL/KD：默认逐尺度小矩阵；FEDCSL_BATCHED_SCALE=1 时 bmm 批量化。
-            if _BATCHED_SCALE and (
+            if use_batched_scale and (
                 need_scale_local
                 or (need_teacher_feats and (use_scale_cl or use_scale_kd))
             ):
@@ -829,7 +1183,7 @@ class LearningShapeletsCL:
                     loss_local_CLKD_mutiscale = batched_scale_local_infonce(
                         q, k, num_shapelet_lengths, self.T, precision_tensor
                     )
-                if need_teacher_feats and use_scale_cl:
+                if need_teacher_feats and use_scale_cl and not use_cross_scale_pool:
                     loss_global_CLKD_mutiscale = loss_global_CLKD_mutiscale + batched_scale_contrastive(
                         q_g, k, num_shapelet_lengths, self.T, precision_tensor
                     )
@@ -838,13 +1192,72 @@ class LearningShapeletsCL:
                         q_g, q, k_g, k, num_shapelet_lengths, precision_tensor, zeta
                     )
 
-            # 多尺度本地与全局对齐 + CCA/SDL 结构项（结构项仍逐尺度，状态依赖 C_accu）。
-            for length_i in range(num_shapelet_lengths):
-                # 提取对应 scale 的表征切片
-                qi = q[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
-                ki = k[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
+            q_g_slices = []
+            k_slices = []
+            scale_reg_raw = torch.tensor(0.0, device=self.device)
+            scale_dep_raw = torch.tensor(0.0, device=self.device)
+            need_cross_teacher_slices = need_teacher_feats and (
+                (use_scale_cl and use_cross_scale_pool) or use_scale_reg
+            )
+            if need_cross_teacher_slices or use_scale_dep:
+                scale_offset = 0
+                for scale_width in scale_dims:
+                    scale_end = scale_offset + int(scale_width)
+                    k_slices.append(k[:, scale_offset:scale_end])
+                    if need_cross_teacher_slices:
+                        q_g_slices.append(q_g[:, scale_offset:scale_end])
+                    scale_offset = scale_end
 
-                if not _BATCHED_SCALE:
+            if need_teacher_feats and use_cross_scale_negatives:
+                loss_global_CLKD_mutiscale = (
+                    loss_global_CLKD_mutiscale
+                    + cross_scale_contrastive_loss(
+                        q_g_slices,
+                        k_slices,
+                        loss_func=self.loss_func,
+                        temperature=self.T,
+                        weights=[float(p) for p in precisions],
+                        include_same_sample=scale_cl_cfg["include_same_sample"],
+                    )
+                )
+            elif need_teacher_feats and use_cross_scale_positives:
+                loss_global_CLKD_mutiscale = (
+                    loss_global_CLKD_mutiscale
+                    + cross_scale_positive_contrastive_loss(
+                        q_g_slices,
+                        k_slices,
+                        loss_func=self.loss_func,
+                        temperature=self.T,
+                        weights=[float(p) for p in precisions],
+                    )
+                )
+
+            if use_scale_reg and q_g_slices:
+                scale_reg_raw = global_direction_diversity_loss(
+                    k_slices,
+                    q_g_slices,
+                )
+            if use_scale_dep and k_slices:
+                scale_dep_raw = cross_scale_dependency_uniformity_loss(
+                    k_slices,
+                    mode=scale_dep_cfg["mode"],
+                    temperature=scale_dep_cfg["temperature"],
+                    include_diagonal=scale_dep_cfg["include_diagonal"],
+                    center=scale_dep_cfg["center"],
+                    eps=scale_dep_cfg["eps"],
+                )
+
+            # 多尺度本地与全局对齐 + CCA/SDL 结构项（结构项仍逐尺度，状态依赖 C_accu）。
+            scale_offset = 0
+            for length_i, scale_width in enumerate(scale_dims):
+                scale_start = scale_offset
+                scale_end = scale_offset + int(scale_width)
+                scale_offset = scale_end
+                # 提取对应 scale 的表征切片
+                qi = q[:, scale_start:scale_end]
+                ki = k[:, scale_start:scale_end]
+
+                if not use_batched_scale:
                     # [基础项] 本地 scale 对比；权重为 0 时跳过算力
                     if need_scale_local:
                         loss_local_CLKD_mutiscale += precisions[length_i] * local_infonce_loss(
@@ -852,11 +1265,11 @@ class LearningShapeletsCL:
                         )
 
                     if need_teacher_feats and (use_scale_cl or use_scale_kd):
-                        qi_g = q_g[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
-                        ki_g = k_g[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
+                        qi_g = q_g[:, scale_start:scale_end]
+                        ki_g = k_g[:, scale_start:scale_end] if use_scale_kd else None
 
                         # [UseScaleCL] 多尺度全局↔本地 InfoNCE (algo/contrastive/scale_cl.py)
-                        if use_scale_cl:
+                        if use_scale_cl and not use_cross_scale_pool:
                             loss_global_CLKD_mutiscale += scale_contrastive_loss(
                                 qi_g, ki, self.loss_func, self.T, weight=precisions[length_i]
                             )
@@ -868,17 +1281,7 @@ class LearningShapeletsCL:
                             )
 
 
-                # if q_sum!=None:
-                #     print(len(x[0]))
-                #     print(q.shape)
-                #     print(q_sum.shape)
-                #     print(qi.shape)
-                if q_sum == None:
-                    q_sum = qi
-                    q_square_sum = qi * qi
-                else:
-                    q_sum = q_sum + qi
-                    q_square_sum = q_square_sum + qi * qi
+                q_scales.append(qi)
 
                 # 单样本 batch 无法估计协方差（B-1=0）。直接跳过本尺度累积，
                 # 避免 inf/NaN 经聚合扩散到全局模型。
@@ -888,12 +1291,7 @@ class LearningShapeletsCL:
                     C_appx_q = C_accu_t_q / c_normalising_factor_q
                     loss_sdl += torch.norm(C_appx_q.flatten()[:-1].view(C_appx_q.shape[0] - 1, C_appx_q.shape[0] + 1)[:, 1:], 1).sum()
                     C_accu_q[length_i] = C_accu_t_q.detach()
-                if k_sum == None:
-                    k_sum = ki
-                    k_square_sum = ki * ki
-                else:
-                    k_sum = k_sum + ki
-                    k_square_sum = k_square_sum + ki * ki
+                k_scales.append(ki)
 
                 if ki.shape[0] > 1:
                     C_mini_k = torch.matmul(ki.t(), ki) / (ki.shape[0] - 1)
@@ -910,7 +1308,7 @@ class LearningShapeletsCL:
 
 
 
-            loss_cca = 0.5 * torch.sum(q_square_sum - q_sum * q_sum / num_shapelet_lengths) + 0.5 * torch.sum(k_square_sum - k_sum * k_sum / num_shapelet_lengths)
+            loss_cca = 0.5 * self._scale_cca_variance(q_scales) + 0.5 * self._scale_cca_variance(k_scales)
             loss_structure = torch.tensor(0.0, device=self.device)
             # 原文
             loss_structure = self.l3 * (loss_cca + self.l4 * loss_sdl)
@@ -923,16 +1321,43 @@ class LearningShapeletsCL:
             scaled_global_clkd = torch.tensor(0.0, device=self.device)
             scaled_joint_clkd = torch.tensor(0.0, device=self.device)
             scaled_local_clkd = torch.tensor(0.0, device=self.device)
-            # FedCSL 原路径始终挂三项；其它算法仅在对应 ablation/权重开启时挂上（可插拔）。
-            if _is_fedcsl_like or use_scale_cl or use_scale_kd:
-                scaled_global_clkd = loss_global_CLKD_mutiscale * zeta * 0.1 * scale_global_weight
-                loss += scaled_global_clkd
-            if _is_fedcsl_like or use_joint_cl or use_joint_kd:
-                scaled_joint_clkd = loss_local_jointCLKD * gamma * 0.5 * joint_weight
-                loss += scaled_joint_clkd
-            if _is_fedcsl_like or need_scale_local:
+            scaled_scale_reg = torch.tensor(0.0, device=self.device)
+            scaled_scale_dep = torch.tensor(0.0, device=self.device)
+            if transfer_enabled:
+                scaled_global_clkd = scaled_global_clkd + transfer_scale_loss
+            if _is_fedcsl_like:
+                if not replace_existing:
+                    scaled_global_clkd = (
+                        scaled_global_clkd
+                        + loss_global_CLKD_mutiscale * zeta * 0.1 * scale_global_weight
+                    )
+                    scaled_joint_clkd = loss_local_jointCLKD * gamma * 0.5 * joint_weight
                 scaled_local_clkd = loss_local_CLKD_mutiscale * gamma * 0.1 * scale_local_weight
-                loss += scaled_local_clkd
+            elif transfer_enabled:
+                # Transfer mode keeps the local FedAvg tuning semantics:
+                # only an explicitly enabled JointCL can coexist with transfer.
+                if not replace_existing and joint_cl_for_fedavg:
+                    scaled_joint_clkd = loss_local_jointCLKD * gamma * 0.5 * joint_weight
+            else:
+                # Pluggable Joint/Scale CL/KD on other shapelet-path methods.
+                if use_scale_cl or use_scale_kd:
+                    scaled_global_clkd = (
+                        scaled_global_clkd
+                        + loss_global_CLKD_mutiscale * zeta * 0.1 * scale_global_weight
+                    )
+                if use_joint_cl or use_joint_kd:
+                    scaled_joint_clkd = loss_local_jointCLKD * gamma * 0.5 * joint_weight
+                if need_scale_local:
+                    scaled_local_clkd = loss_local_CLKD_mutiscale * gamma * 0.1 * scale_local_weight
+            if use_scale_reg:
+                scaled_scale_reg = scale_reg_raw * scale_reg_cfg["weight"]
+            if use_scale_dep:
+                scaled_scale_dep = scale_dep_raw * scale_dep_cfg["weight"]
+            loss += scaled_global_clkd
+            loss += scaled_joint_clkd
+            loss += scaled_local_clkd
+            loss += scaled_scale_reg
+            loss += scaled_scale_dep
 
             loss_proximal = torch.tensor(0.0, device=self.device)
 
@@ -976,9 +1401,11 @@ class LearningShapeletsCL:
             base=loss_base,
             structure=loss_structure,
             joint=scaled_joint_clkd,
-            scale=scaled_global_clkd + scaled_local_clkd,
+            scale=scaled_global_clkd + scaled_local_clkd + scaled_scale_reg + scaled_scale_dep,
             scale_local=scaled_local_clkd,
             scale_global=scaled_global_clkd,
+            scale_reg=scaled_scale_reg,
+            scale_dep=scaled_scale_dep,
             cca=loss_cca,
             sdl=loss_sdl,
             proximal=loss_proximal,

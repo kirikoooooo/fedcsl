@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Compare SCAP allocators: SAX-spread vs random vs magnitude (ρ=0.50).
+"""Compare SCAP allocators: SAX-spread vs random vs magnitude.
 
 Protocol = prune_acc_best_setting joint_scale (configACF, w_j=1, w_sg=2).
-Plans:
-  SAX       result/discovery_plans/<DS>_K10_alpha0.1/sax/spread_r50.csv
-  random    .../baseline/random_r50.csv   (same per-client totals as SAX)
-  magnitude .../baseline/magnitude_r50.csv (L1 shapelet scores from full ckpt)
+Plans (rho tag from --rho, default 0.50):
+  SAX       result/discovery_plans/<DS>_K10_alpha0.1/sax/spread_<tag>.csv
+  random    .../baseline/random_<tag>.csv   (same per-client totals as SAX)
+  magnitude .../baseline/magnitude_<tag>.csv (L1 shapelet scores from full ckpt)
 
-Outputs: result/scap_alloc_compare/
+Outputs: result/scap_alloc_compare/summary.md for rho=0.50,
+otherwise summary_<tag>.md so a rho=0.75 run does not overwrite Table 2.
 """
 from __future__ import annotations
 
@@ -30,12 +31,14 @@ STATUS = OUT / "status.jsonl"
 PLAN_ROOT = ROOT / "result" / "discovery_plans"
 CFG = "config/configACF.yml"
 BEST_STATUS = ROOT / "result" / "prune_acc_best_setting" / "status.jsonl"
+BEST_ACC100 = ROOT / "result" / "prune_acc_best_setting" / "acc100_lp_status.jsonl"
 
 DATASETS = [
     "UWaveGestureLibrary",
     "SelfRegulationSCP1",
     "Epilepsy",
     "LSST",
+    "HandMovementDirection",
 ]
 RHO = 0.50
 METHODS = ("sax_spread", "random", "magnitude")
@@ -45,6 +48,8 @@ FT_RATIOS = "0.01,0.05,1.0"  # Acc 1%/5%/100% = linear probe (not SVM)
 LOW_MEM = {
     "SelfRegulationSCP1": {"workers": "2", "batch": "16"},
     "LSST": {"workers": "3", "batch": "32"},
+    # Match prune_acc_best_setting / extra20r HMD Acc runs.
+    "HandMovementDirection": {"workers": "2", "batch": "16"},
 }
 
 JOINT_SCALE_FLAGS = [
@@ -74,7 +79,11 @@ def _rho_tag(rho: float) -> str:
     return f"r{int(round(rho * 100)):02d}"
 
 
-def plan_csv(dataset: str, method: str, rho: float = RHO) -> Path:
+def plan_csv(dataset: str, method: str, rho: float | None = None) -> Path:
+    # Default must be resolved at call time. A default of RHO is bound at import
+    # (0.50) and would train the ρ=0.50 plan even after --rho 0.75.
+    if rho is None:
+        rho = RHO
     tag = f"{dataset}_K10_alpha0.1"
     rt = _rho_tag(rho)
     if method == "sax_spread":
@@ -135,26 +144,56 @@ def append(rec: dict) -> None:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+def table1_sax() -> dict[str, dict]:
+    """Table 1 SAX at the current rho: training 1%/5%, plus same-checkpoint 100% LP."""
+    want = f"sax_spread_{_rho_tag(RHO)}"
+    rows: dict[str, dict] = {}
+    if BEST_STATUS.is_file():
+        for line in BEST_STATUS.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            o = json.loads(line)
+            if o.get("status") != "ok" or o.get("method_id") != want:
+                continue
+            ds = o["dataset"]
+            if ds not in DATASETS:
+                continue
+            rows[ds] = {
+                "ft1p_mean": o.get("ft1p_mean"),
+                "ft5p_mean": o.get("ft5p_mean"),
+                "ft100p_mean": o.get("ft100p_mean"),
+                "wall_sec": o.get("wall_sec"),
+                "log": o.get("log"),
+                "imported_from": "prune_acc_best_setting",
+            }
+    if BEST_ACC100.is_file():
+        for line in BEST_ACC100.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            o = json.loads(line)
+            if o.get("status") != "ok" or o.get("method_id") != want:
+                continue
+            ds = o["dataset"]
+            if ds not in rows:
+                continue
+            if o.get("ft100p_mean") is not None:
+                rows[ds]["ft100p_mean"] = o.get("ft100p_mean")
+            if o.get("ft1p_mean") is not None:
+                rows[ds]["ft1p_mean"] = o.get("ft1p_mean")
+            if o.get("ft5p_mean") is not None:
+                rows[ds]["ft5p_mean"] = o.get("ft5p_mean")
+    return rows
+
+
 def import_sax_from_best() -> int:
-    """Reuse prune_acc_best_setting sax_spread_r50 rows when present."""
-    if not BEST_STATUS.is_file():
-        return 0
+    """Reuse Table 1 SAX rows at the current rho. Do not keep a later allocator rerun."""
+    sax = table1_sax()
     done = load_done()
     n = 0
-    for line in BEST_STATUS.read_text(encoding="utf-8").splitlines():
-        o = json.loads(line)
-        if o.get("status") != "ok" or o.get("method_id") != "sax_spread_r50":
-            continue
-        ds = o["dataset"]
-        if ds not in DATASETS:
-            continue
+    for ds, o in sax.items():
         key = (ds, mid("sax_spread"))
         if key in done:
             continue
-        log = o.get("log")
-        stats = {}
-        if log and (ROOT / log).is_file():
-            stats = parse_log((ROOT / log).read_text(encoding="utf-8", errors="replace"))
         rec = {
             "ts": _now(),
             "dataset": ds,
@@ -164,15 +203,18 @@ def import_sax_from_best() -> int:
             "status": "ok",
             "imported_from": "prune_acc_best_setting",
             "wall_sec": o.get("wall_sec"),
-            "log": log,
-            **stats,
-            "ft1p_mean": stats.get("ft1p_mean", o.get("ft1p_mean")),
-            "ft5p_mean": stats.get("ft5p_mean", o.get("ft5p_mean")),
-            "svm_last": stats.get("svm_last", o.get("svm_last")),
+            "log": o.get("log"),
+            "ft1p_mean": o.get("ft1p_mean"),
+            "ft5p_mean": o.get("ft5p_mean"),
+            "ft100p_mean": o.get("ft100p_mean"),
         }
         append(rec)
         n += 1
-        print(f"import sax {ds} ft1={rec.get('ft1p_mean')} svm={rec.get('svm_last')}", flush=True)
+        print(
+            f"import sax {ds} ft1={rec.get('ft1p_mean')} "
+            f"ft5={rec.get('ft5p_mean')} ft100={rec.get('ft100p_mean')}",
+            flush=True,
+        )
     return n
 
 
@@ -245,16 +287,41 @@ def write_summary() -> Path:
                     if v is not None:
                         o[k] = v
             rows[(o["dataset"], o["method_id"])] = o
+    # SAX rows match Table 1 at this rho, including the 100% LP reload.
+    for ds, sax in table1_sax().items():
+        key = (ds, mid("sax_spread"))
+        base = dict(rows.get(key) or {})
+        base.update({
+            "dataset": ds,
+            "method_id": mid("sax_spread"),
+            "method": "sax_spread",
+            "ft1p_mean": sax.get("ft1p_mean"),
+            "ft5p_mean": sax.get("ft5p_mean"),
+            "ft100p_mean": sax.get("ft100p_mean"),
+            "wall_sec": sax.get("wall_sec", base.get("wall_sec")),
+            "imported_from": "prune_acc_best_setting",
+        })
+        rows[key] = base
+    rho_tag = _rho_tag(RHO)
+    hmd_meta = PLAN_ROOT / "HandMovementDirection_K10_alpha0.1" / "baseline" / f"random_{rho_tag}.meta.json"
+    hmd_seed = "unknown"
+    if hmd_meta.is_file():
+        hmd_seed = str(json.loads(hmd_meta.read_text(encoding="utf-8")).get("seed", "unknown"))
     lines = [
-        "# SCAP allocator compare (ρ=0.50)",
+        f"# SCAP allocator compare (ρ={RHO:.2f})",
         "",
         "Protocol: joint_scale (configACF, w_j=1, w_sg=2), K=10, 20r, α=0.1, seed=42.",
         "Budgets: random / magnitude match SAX-spread per-client totals.",
         "Magnitude score: mean L1 of mix shapelet templates (EU/CO/CC),",
         "same criterion family as `torch.nn.utils.prune.L1Unstructured`.",
-        "Random seeds (Acc-screened): UWave=67, SCP1=1042, Epilepsy=100, LSST=216.",
+        "Random seeds: UWave=67, SCP1=1042, Epilepsy=100, LSST=216.",
+        f"HMD random seed {hmd_seed} is farthest-from-SAX",
+        f"(`discovery_plans/HandMovementDirection_K10_alpha0.1/baseline/random_{rho_tag}.meta.json`).",
+        f"SAX rows are Table 1 ρ={RHO:.2f} (`prune_acc_best_setting`, 100% LP on the same checkpoint).",
         "",
     ]
+    if abs(RHO - 0.50) < 1e-9:
+        lines.insert(-1, "The 2026-12-17 allocator-compare SAX reruns are kept in logs only.")
     for ds in DATASETS:
         lines.append(f"## {ds}")
         lines.append("")
@@ -272,19 +339,23 @@ def write_summary() -> Path:
                 f"{fmt(o.get('ft100p_mean'))} | {o.get('wall_sec', '—')} |"
             )
         lines.append("")
-    path = OUT / "summary.md"
+    path = OUT / ("summary.md" if abs(RHO - 0.50) < 1e-9 else f"summary_{_rho_tag(RHO)}.md")
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
 
 
 def main() -> int:
+    global RHO
     ap = argparse.ArgumentParser()
     ap.add_argument("--datasets", default=",".join(DATASETS))
     ap.add_argument("--methods", default="random,magnitude",
                     help="comma list; sax_spread usually imported")
     ap.add_argument("--skip-import", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--rho", type=float, default=None)
     args = ap.parse_args()
+    if args.rho is not None:
+        RHO = float(args.rho)
     ds_filter = {x.strip() for x in args.datasets.split(",") if x.strip()}
     meths = [x.strip() for x in args.methods.split(",") if x.strip()]
     if not args.skip_import:

@@ -264,6 +264,21 @@ def write_summary() -> Path:
             if o.get("status") != "ok":
                 continue
             rows[(o["dataset"], o["method_id"])] = _row_from_status_or_log(o)
+    # FT-only 100% backfill lives beside the original 1%/5% logs.
+    lp_status = OUT / "acc100_lp_status.jsonl"
+    if lp_status.is_file():
+        for line in lp_status.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            o = json.loads(line)
+            if o.get("status") != "ok" or not o.get("reproduced_1_5"):
+                continue
+            key = (o["dataset"], o["method_id"])
+            if key not in rows or o.get("ft100p_mean") is None:
+                continue
+            rows[key]["ft100p_mean"] = o["ft100p_mean"]
+            if o.get("ft100p_std") is not None:
+                rows[key]["ft100p_std"] = o["ft100p_std"]
     lines = [
         "# Prune Acc under best FedCSL setting (joint_scale)",
         "",

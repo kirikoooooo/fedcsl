@@ -27,15 +27,21 @@ FT_RE = re.compile(
     r"(?P<pct>[0-9.]+)%\s*\|\s*[^|]+\|\s*(?P<mean>[0-9.eE+-]+)\s*±\s*(?P<std>[0-9.eE+-]+)"
 )
 
-# Demo table rho rows. Epilepsy rho is measured here too, but the demo table
-# currently shows Epilepsy only as the unpruned comparison.
+# Demo table rho rows.
 JOBS = [
     ("UWaveGestureLibrary", "sax_spread_r25", 0.25),
     ("UWaveGestureLibrary", "sax_spread_r50", 0.50),
+    ("UWaveGestureLibrary", "sax_spread_r75", 0.75),
     ("UWaveGestureLibrary", "sax_spread_r875", 0.875),
+    ("SelfRegulationSCP1", "sax_spread_r25", 0.25),
     ("SelfRegulationSCP1", "sax_spread_r50", 0.50),
     ("SelfRegulationSCP1", "sax_spread_r75", 0.75),
     ("SelfRegulationSCP1", "sax_spread_r875", 0.875),
+    ("Epilepsy", "sax_spread_r25", 0.25),
+    ("Epilepsy", "sax_spread_r50", 0.50),
+    ("Epilepsy", "sax_spread_r75", 0.75),
+    ("Epilepsy", "sax_spread_r875", 0.875),
+    ("LSST", "sax_spread_r25", 0.25),
     ("LSST", "sax_spread_r50", 0.50),
     ("LSST", "sax_spread_r75", 0.75),
     ("LSST", "sax_spread_r875", 0.875),
@@ -44,6 +50,7 @@ JOBS = [
 MEM = {
     "SelfRegulationSCP1": {"workers": "1", "batch": "16"},
     "LSST": {"workers": "1", "batch": "32"},
+    "Epilepsy": {"workers": "3", "batch": "32"},
 }
 
 JOINT_SCALE = [

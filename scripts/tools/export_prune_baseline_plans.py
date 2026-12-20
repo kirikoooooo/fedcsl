@@ -210,14 +210,21 @@ def export_one(dataset: str, rho: float, seed: int) -> None:
         "Epilepsy": 100,
         "LSST": 216,
     }
+    # Python hash() is salted per process; keep the farthest-from-SAX pool stable.
+    DATASET_SEED_OFFSET = {
+        "HandMovementDirection": 5000,
+    }
     if dataset in FIXED_RANDOM_SEEDS:
         rnd, rnd_seed, rnd_l1 = make_random(
             scales, sax_plans, seed=FIXED_RANDOM_SEEDS[dataset], pick_farthest=False
         )
+        rnd_note = "fixed Acc-screened or preselected seed"
     else:
+        offset = DATASET_SEED_OFFSET.get(dataset, 0)
         rnd, rnd_seed, rnd_l1 = make_random(
-            scales, sax_plans, seed=seed + (abs(hash(dataset)) % 10000), pick_farthest=True
+            scales, sax_plans, seed=seed + offset, pick_farthest=True
         )
+        rnd_note = "farthest-from-SAX among seed pool"
     mag = make_magnitude(scales, sax_plans, dataset)
     p_rnd = outdir / f"random_{rho_tag}.csv"
     p_mag = outdir / f"magnitude_{rho_tag}.csv"
@@ -227,7 +234,7 @@ def export_one(dataset: str, rho: float, seed: int) -> None:
     import json
     meta.write_text(
         json.dumps(
-            {"seed": rnd_seed, "l1_to_sax": rnd_l1, "note": "farthest-from-SAX among seed pool"},
+            {"seed": rnd_seed, "l1_to_sax": rnd_l1, "note": rnd_note},
             indent=2,
         )
         + "\n",
@@ -249,7 +256,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument(
         "--datasets",
-        default="UWaveGestureLibrary,SelfRegulationSCP1,Epilepsy,LSST",
+        default="UWaveGestureLibrary,SelfRegulationSCP1,Epilepsy,LSST,HandMovementDirection",
     )
     ap.add_argument("--rho", type=float, default=0.50)
     ap.add_argument("--seed", type=int, default=42)

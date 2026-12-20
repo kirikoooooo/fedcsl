@@ -62,6 +62,8 @@ LOW_MEM = {
     "SelfRegulationSCP1": {"batch": 16},
     "UWaveGestureLibrary": {"batch": 32},
     "Epilepsy": {"batch": 32},
+    # Match extra20r / prune Acc HMD runs.
+    "HandMovementDirection": {"batch": 16},
 }
 _OFF_ALL = [
     "--disable-joint-cl", "--disable-joint-kd",

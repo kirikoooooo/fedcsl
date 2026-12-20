@@ -2,7 +2,7 @@
 """Run experiments A and B on the paper's four main datasets.
 
 Paper Exp1 datasets (same as ``run_scala_cross_scale_negatives.py``):
-  UWaveGestureLibrary, SelfRegulationSCP1, Epilepsy (K=10), LSST (K=50)
+  UWaveGestureLibrary, SelfRegulationSCP1, Epilepsy, LSST (K=10)
 
 Protocol matches the completed cross-scale-negative run:
   FedCSL full (configACF: wd=1e-4, momentum=0.9), JointCL+ScaleCL,
@@ -48,7 +48,7 @@ DATASET_SPECS = {
     "UWaveGestureLibrary": {"k": 10, "estimate_min": 3.0},
     "SelfRegulationSCP1": {"k": 10, "estimate_min": 6.0},
     "Epilepsy": {"k": 10, "estimate_min": 3.0},
-    "LSST": {"k": 50, "estimate_min": 20.0},
+    "LSST": {"k": 10, "estimate_min": 10.0},
 }
 DEFAULT_DATASETS = tuple(DATASET_SPECS)
 
@@ -520,7 +520,7 @@ def _write_summary(
         "# Paper four-dataset SCALA scale-idea experiments (A/B)",
         "",
         f"- Updated: {_now()}",
-        "- Datasets: UWaveGestureLibrary, SelfRegulationSCP1, Epilepsy (K=10), LSST (K=50).",
+        "- Datasets: UWaveGestureLibrary, SelfRegulationSCP1, Epilepsy, LSST (K=10).",
         "- Protocol: FedCSL full (`configACF`, wd=1e-4, momentum=0.9), JointCL+ScaleCL, ACF/KD off, 20r, α=0.1, seed=42; FT 1%/5%/100% linear probe (3 seeds, val_split=0.2).",
         "- Arms: `baseline` = same-scale SCALA; `cross_scale_negative` = other-scale negatives; `cross_scale_positive` = Experiment A cross-scale positive pairs; `scale_reg` = Experiment B global direction diversity regularizer (weight=0.1).",
         "- `baseline` and `cross_scale_negative` rows are reused from `result/scala_cross_scale_negatives/` (identical protocol).",

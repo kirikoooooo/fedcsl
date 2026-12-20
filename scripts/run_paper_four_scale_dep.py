@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate cross-scale dependency-matrix regularization on the paper datasets.
 
-Datasets: UWaveGestureLibrary, SelfRegulationSCP1, Epilepsy (K=10), LSST (K=50).
+Datasets: UWaveGestureLibrary, SelfRegulationSCP1, Epilepsy, LSST (K=10, unified).
 Protocol matches result/paper_four_scale_idea_ab:
   FedCSL full (configACF: wd=1e-4, momentum=0.9), JointCL+ScaleCL (same-scale),
   ACF/JointKD/ScaleKD off, 20 rounds, alpha=0.1, seed=42, batch=32,
@@ -50,7 +50,7 @@ DATASET_SPECS = {
     "UWaveGestureLibrary": {"k": 10, "estimate_min": 2.5},
     "SelfRegulationSCP1": {"k": 10, "estimate_min": 5.0},
     "Epilepsy": {"k": 10, "estimate_min": 2.5},
-    "LSST": {"k": 50, "estimate_min": 10.0},
+    "LSST": {"k": 10, "estimate_min": 7.0},
 }
 DEFAULT_DATASETS = tuple(DATASET_SPECS)
 
@@ -548,7 +548,7 @@ def _write_summary(
         "# Paper four-dataset cross-scale dependency-matrix experiments",
         "",
         f"- Updated: {_now()}",
-        "- Datasets: UWaveGestureLibrary, SelfRegulationSCP1, Epilepsy (K=10), LSST (K=50).",
+        "- Datasets: UWaveGestureLibrary, SelfRegulationSCP1, Epilepsy, LSST (K=10, unified).",
         "- Protocol: FedCSL full (`configACF`, wd=1e-4, momentum=0.9), JointCL+ScaleCL (same-scale), ACF/KD off, 20r, α=0.1, seed=42; FT 1%/5%/100% linear probe (3 seeds, val_split=0.2).",
         "- Per-sample dependency matrix: `G_i(r,s) = cos(z_i^r, z_i^s)`; off-diagonal upper triangle normalized to the unit sphere; weight=0.1.",
         "- New arms: `scale_dep_kernel` (spherical Gaussian-kernel uniformity), `scale_dep_moment` (isotropic spherical Gaussian moment matching), `scale_dep_cos2` (pairwise squared-cosine repulsion).",

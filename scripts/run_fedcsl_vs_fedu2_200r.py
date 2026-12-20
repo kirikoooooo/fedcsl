@@ -6,7 +6,7 @@ Protocol
   - Acc 1%/5%/100% = linear probe (--ft-ratios 0.01,0.05,1.0)
   - FedU2: configFedU2, wd=0, momentum=0, no Joint/Scale/ACF
   - FedCSL: configACF, wd=1e-4, momentum=0.9, JointCL+ScaleCL (KD/ACF off)
-  - K: LSST=50, others=10
+  - K: LSST=10 (uniform K=10 across datasets)
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ K_BY_DS = {
     "Epilepsy": 10,
     "UWaveGestureLibrary": 10,
     "SelfRegulationSCP1": 10,
-    "LSST": 50,
+    "LSST": 10,
 }
 LOW_MEM = {
     "SelfRegulationSCP1": {"workers": "2", "batch": "16"},
@@ -330,7 +330,7 @@ def write_summary() -> None:
         f"Updated: {_now()}",
         "Protocol: 200r, α=0.1, seed=42; Acc=linear probe 1%/5%/100%.",
         "FedU2: `configFedU2` wd=0 momentum=0；FedCSL: `configACF` JointCL+ScaleCL "
-        "(KD/ACF off), wd=1e-4 momentum=0.9。LSST K=50，其余 K=10。",
+        "(KD/ACF off), wd=1e-4 momentum=0.9。LSST 与其余数据集统一 K=10。",
         "",
         "| Dataset | Method | FT 1% | FT 5% | Acc100% (LP) | SVM | wall_s |",
         "|---|---|---:|---:|---:|---:|---:|",

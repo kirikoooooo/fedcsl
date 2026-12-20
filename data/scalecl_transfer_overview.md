@@ -12,7 +12,6 @@
 | Epilepsy | 18 | 完整 9/9 |
 | NATOPS | 9 | 完整 9/9 |
 | UWaveGestureLibrary | 18 | 完整 9/9 |
-| LSST | 10 | 完整 9/9 |
 | SelfRegulationSCP1 | 18 | 完整 9/9 |
 | HAR | 0 | 未跑 |
 | FaceDetection | 0 | 未跑 |
@@ -33,9 +32,6 @@
 | UWaveGestureLibrary | fedavg | 0.6250 | +0.0375 | +0.0344 |
 | UWaveGestureLibrary | fedprox | 0.6188 | +0.0281 | +0.0343 |
 | UWaveGestureLibrary | fedcsl | 0.6375 | +0.0198 | +0.0250 |
-| LSST | fedavg | 0.2294 | +0.0084 | +0.0096 |
-| LSST | fedprox | 0.2307 | +0.0057 | +0.0050 |
-| LSST | fedcsl | 0.2321 | +0.0040 | +0.0053 |
 | SelfRegulationSCP1 | fedavg | 0.5324 | +0.0319 | +0.0251 |
 | SelfRegulationSCP1 | fedprox | 0.5392 | +0.0228 | -0.0261 |
 | SelfRegulationSCP1 | fedcsl | 0.5631 | -0.0102 | +0.0126 |
@@ -56,9 +52,6 @@
 | UWaveGestureLibrary | fedavg | 0.8719 | +0.0093 | +0.0031 |
 | UWaveGestureLibrary | fedprox | 0.8719 | +0.0000 | +0.0031 |
 | UWaveGestureLibrary | fedcsl | 0.8719 | +0.0062 | +0.0093 |
-| LSST | fedavg | 0.5608 | +0.0053 | +0.0057 |
-| LSST | fedprox | 0.5576 | +0.0130 | +0.0174 |
-| LSST | fedcsl | 0.5600 | +0.0061 | +0.0045 |
 | SelfRegulationSCP1 | fedavg | 0.7884 | +0.0068 | +0.0171 |
 | SelfRegulationSCP1 | fedprox | 0.7952 | -0.0136 | +0.0000 |
 | SelfRegulationSCP1 | fedcsl | 0.7884 | +0.0068 | +0.0171 |

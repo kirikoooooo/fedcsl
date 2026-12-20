@@ -1,6 +1,5 @@
 # Merged loss / SSL Acc table
 
-Protocol: K=10, 20r, α=0.1, seed=42（LSST 上 FedAvg+SCALA 转移臂为 K=50，见 `data/scalecl_transfer_LSST.md`）。
 **Acc 1%/5%/100% = 线性探针**。FedAvg+SCALA 的 Acc100% 来自 `result/scalecl_transfer/acc100_lp_fedavg/`（FT-only 回填）；缺则 `—`。
 
 Sources:

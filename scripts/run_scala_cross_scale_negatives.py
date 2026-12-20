@@ -3,7 +3,7 @@
 
 Protocol
   - Main paper datasets: UWaveGestureLibrary, SelfRegulationSCP1, Epilepsy, LSST
-  - K=10 for UEA small sets; K=50 for LSST; 20 rounds, alpha=0.1, seed=42
+  - K=10 for all datasets (LSST unified to K=10); 20 rounds, alpha=0.1, seed=42
   - FedCSL full loss: configACF + fedcsl, wd=1e-4, momentum=0.9,
     JointCL+ScaleCL on, ACF/JointKD/ScaleKD off, w_j=1, w_sg=2.
   - Frozen-encoder linear probe at 1%/5%/100%, 3 seeds, val_split=0.2.
@@ -42,7 +42,7 @@ DATASET_SPECS = {
     "UWaveGestureLibrary": {"k": 10, "estimate_min": 3.0},
     "SelfRegulationSCP1": {"k": 10, "estimate_min": 6.0},
     "Epilepsy": {"k": 10, "estimate_min": 3.0},
-    "LSST": {"k": 50, "estimate_min": 20.0},
+    "LSST": {"k": 10, "estimate_min": 10.0},
 }
 DEFAULT_DATASETS = tuple(DATASET_SPECS)
 

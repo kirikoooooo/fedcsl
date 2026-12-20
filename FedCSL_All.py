@@ -296,6 +296,9 @@ def _append_text_to_log(log_path, text):
     if not log_path:
         return
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    # Windows MAX_PATH(260)：长描述文件名会超限，加 \\?\ 前缀走长路径 API
+    if os.name == "nt" and not str(log_path).startswith("\\\\?\\"):
+        log_path = "\\\\?\\" + os.path.abspath(str(log_path))
     with open(log_path, mode="a+", encoding="utf-8") as f:
         f.write(text)
 

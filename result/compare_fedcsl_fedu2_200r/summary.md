@@ -15,8 +15,6 @@ FedU2: `configFedU2` wd=0 momentum=0；FedCSL: `configACF` JointCL+ScaleCL (KD/A
 | SelfRegulationSCP1 | fedu2 | 0.5950 | 0.7873 | 0.8248 | 0.8123 | 2250.0 |
 | SelfRegulationSCP1 | fedcsl | 0.5119 | 0.7144 | 0.7611 | 0.7918 | 2045.0 |
 | | | | | | | |
-| LSST | fedu2 | 0.1955 | 0.2801 | 0.5400 | 0.5835 | 6178.2 |
-| LSST | fedcsl | — | — | — | — | — |
 | | | | | | | |
 
 Acc100% = linear probe only；SVM 另列，不得混用。

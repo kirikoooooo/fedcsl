@@ -50,7 +50,7 @@ DATASETS_SMALL_FIRST = (
 K_BY_DS = {
     "HAR": 50,
     "FaceDetection": 50,
-    "LSST": 50,
+    "LSST": 10,
     "SelfRegulationSCP1": 10,
     "RacketSports": 10,
     "Epilepsy": 10,

@@ -53,6 +53,7 @@
   }
   aside .nav-sub button .idx { width: 14px; font-size: 10px; }
   aside .nav-sub button.done { color: var(--ok); }
+  aside .nav-sub button.done::after { content: ' ✓'; }
   .exp-panel { display: none; }
   .exp-panel.on { display: block; }
   .exp-nav-row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
@@ -723,6 +724,18 @@
           </div>
         </div>
 
+        <div class="modal-backdrop" id="shapelet-modal" onclick="if(event.target===this)closeShapeletModal()">
+          <div class="modal" role="dialog" aria-modal="true" style="width:min(1080px,100%)">
+            <div class="modal-head">
+              <h3 id="shapelet-modal-title">Client · shapelet slots</h3>
+              <span class="muted" id="shapelet-modal-meta"></span>
+              <button type="button" class="modal-x" onclick="closeShapeletModal()" title="Close">×</button>
+            </div>
+            <div class="muted" style="margin-bottom:6px;">行 = 尺度（ℓ = shapelet 长度），列 = 槽位；灰色阴影 = 该客户端被裁剪掉的槽位</div>
+            <div id="shapelet-grid" style="overflow:auto; max-height:66vh;"></div>
+          </div>
+        </div>
+
         <div class="exp-panel" id="exp-pretrain">
           <div class="card">
             <h3>Pretrain</h3>
@@ -740,9 +753,13 @@
             <div class="prog" id="tr-prog" style="display:none;"><i id="tr-prog-fill"></i></div>
           <div class="grid2" id="tr-monitor" style="display:none;">
             <div>
-                <div class="muted" style="margin-bottom:4px;">testACC / avg_loss</div>
-                <canvas id="tr-acc-chart" width="520" height="110"></canvas>
-                <canvas id="tr-loss-chart" width="520" height="110" style="margin-top:8px;"></canvas>
+                <div class="muted" style="margin-bottom:4px;">Trained shapelets</div>
+                <div id="tr-shapelet-box" style="display:none;">
+                  <div id="tr-shapelet-scales" style="margin-bottom:8px;"></div>
+                  <div class="muted" style="margin-bottom:4px;">Per-client slot grid (click a client)</div>
+                  <div id="tr-shapelet-clients"></div>
+                </div>
+                <div class="muted" id="tr-shapelet-hint">Shapelets appear after pretrain finishes.</div>
             </div>
             <div>
                 <div class="muted" style="margin-bottom:4px;">Log tail</div>
@@ -760,6 +777,15 @@
           <div class="card" id="tr-demo4">
             <h3>Fine-tune probe</h3>
           <div class="toolbar">
+              <span class="muted">FT ratio</span>
+              <span id="tr-ft-ratio-chips">
+                <span class="chip sel" data-v="0.05">5%</span>
+                <span class="chip sel" data-v="0.1">10%</span>
+                <span class="chip sel" data-v="0.2">20%</span>
+                <span class="chip sel" data-v="0.5">50%</span>
+                <span class="chip sel" data-v="1.0">100%</span>
+                <span class="chip" data-v="0.01">1%</span>
+              </span>
               <span class="muted" id="tr-ckpt-info">Need a finished pretrain checkpoint.</span>
               <button class="btn primary" id="tr-ft-btn" onclick="doFinetune()">Run FT</button>
             <span class="muted" id="tr-ft-status"></span>
@@ -861,10 +887,9 @@ function showExpPanel(step) {
     if (panel) panel.classList.toggle('on', s === step);
   });
   document.querySelectorAll('#nav-exp-sub button').forEach(b => {
-    const s = b.dataset.exp;
-    b.classList.toggle('on', s === step);
-    b.classList.toggle('done', !!expDone[s] && s !== step);
+    b.classList.toggle('on', b.dataset.exp === step);
   });
+  refreshExpNav();
   $('page-title').textContent = 'Experiment · ' + EXP_TITLES[step];
   if (step === 'sax') {
     syncSaxFromExp();
@@ -1959,17 +1984,21 @@ async function doUpload() {
 
 /* experiment */
 let trPart = null, trRunId = null, trPollTimer = null, trCkpt = null;
-let trAcc = [], trLoss = [], trLastRound = undefined;
+let trLastRound = undefined;
 let trCalibJobId = null, trCalibStop = false, trCalibPollTimer = null;
+
+function refreshExpNav() {
+  document.querySelectorAll('#nav-exp-sub button').forEach(b => {
+    const s = b.dataset.exp;
+    b.classList.toggle('done', !!expDone[s] && s !== curExp);
+  });
+}
 
 function setStep(i) {
   /* 0 setup, 1 partition, 2 sax, 3 mast, 4 pretrain, 5 finetune */
   const map = EXP_STEPS;
   for (let j = 0; j < i && j < map.length; j++) expDone[map[j]] = true;
-  document.querySelectorAll('#nav-exp-sub button').forEach(b => {
-    const s = b.dataset.exp;
-    b.classList.toggle('done', !!expDone[s] && s !== curExp);
-  });
+  refreshExpNav();
   if (i >= 0 && i < map.length && curPage === 'exp') gotoExp(map[i]);
 }
 
@@ -2120,7 +2149,11 @@ async function doPretrain() {
   }
   if (trPollTimer) { $('tr-pretrain-status').textContent = 'Already running'; return; }
   const btn = $('tr-pretrain-btn'); btn.disabled = true;
-  trRunId = null; trCkpt = null; trAcc = []; trLoss = []; trLastRound = undefined;
+  trRunId = null; trCkpt = null; trLastRound = undefined;
+  trShapeGrid = null;
+  $('tr-shapelet-box').style.display = 'none';
+  $('tr-shapelet-hint').style.display = '';
+  $('tr-shapelet-hint').textContent = 'Shapelets appear after pretrain finishes.';
   $('tr-prog').style.display = ''; $('tr-monitor').style.display = '';
   $('tr-prog-fill').style.width = '0%'; $('tr-log').textContent = '';
   try {
@@ -2148,20 +2181,15 @@ function pollPretrain() {
   if (!trRunId) return;
   api(`/runs/${trRunId}/log?tail=4000`).then(log => {
     const lines = (log || '').split('\n');
-    const accRe = /testACC:([\d.]+)/, lossRe = /avg_loss:([\d.]+)/, roundRe = /\[round (\d+)\]/,
-          ckptRe = /Model saved to\s*(\S+)/;
+    const roundRe = /\[round (\d+)\]/, ckptRe = /Model saved to\s*(\S+)/;
     for (const l of lines) {
       const mr = l.match(roundRe); if (mr) trLastRound = parseInt(mr[1]);
-      const a = l.match(accRe); if (a) trAcc.push(parseFloat(a[1]));
-      const ls = l.match(lossRe); if (ls) trLoss.push(parseFloat(ls[1]));
       const c = l.match(ckptRe); if (c) trCkpt = c[1];
     }
     const total = parseInt($('tr-rounds').value) || 20;
     const done = trLastRound !== undefined ? Math.min(trLastRound + 1, total) : 0;
     $('tr-prog-fill').style.width = (done / total * 100).toFixed(0) + '%';
-    $('tr-pretrain-status').textContent = `round ${done}/${total} · ACC ${trAcc.length ? trAcc[trAcc.length-1].toFixed(4) : '—'}`;
-    drawSpark('tr-acc-chart', trAcc, 0, 1);
-    drawSpark('tr-loss-chart', trLoss, null, null);
+    $('tr-pretrain-status').textContent = `round ${done}/${total}`;
     $('tr-log').textContent = lines.slice(-16).join('\n');
     $('tr-log').scrollTop = $('tr-log').scrollHeight;
     api('/runs').then(runs => {
@@ -2179,13 +2207,152 @@ function finishPretrain() {
   if (trCkpt) {
     $('tr-ckpt-info').textContent = trCkpt;
     expDone.pretrain = true;
-    setStep(5);
+    refreshExpNav();  // 只打勾，不自动跳转；用户自己点 "Next: Fine-tune"
+    loadShapeletGrid();
   }
+}
+
+let trFtRunId = null;
+let trFtTimer = null;
+let trFtWanted = 0;
+const FT_LINE_RE = /([\d.]+)% \| (.+) \| ([\d.]+) ± ([\d.]+)/;
+
+function collectFtRatios() {
+  return [...document.querySelectorAll('#tr-ft-ratio-chips .chip.sel')]
+    .map(c => c.dataset.v);
+}
+
+document.querySelectorAll('#tr-ft-ratio-chips .chip').forEach(c =>
+  c.addEventListener('click', () => c.classList.toggle('sel')));
+
+function renderFtResult(rows) {
+  const keys = Object.keys(rows).sort((a, b) => a - b);
+  if (!keys.length) {
+    $('tr-ft-result').innerHTML = `<div class="muted">FT running… results appear as each ratio finishes.</div>`;
+    return;
+  }
+  $('tr-ft-result').innerHTML =
+    `<table class="res"><tr><th>Ratio</th><th>Per-seed test acc</th><th>mean ± std</th></tr>` +
+    keys.map(k =>
+      `<tr><td>${parseFloat(k)}%</td><td>${rows[k].seeds}</td><td><b>${rows[k].mean}</b> ± ${rows[k].std}</td></tr>`
+    ).join('') +
+    `</table>`;
+}
+
+/* Shapelet grid explorer（pretrain 页：各尺度 × 各槽位 shapelet 形状，按客户端弹窗） */
+let trShapeGrid = null;
+
+function shapeletClientSource() {
+  if (saxData && saxData.clients && saxData.clients.length)
+    return saxData.clients.map(c => ({ cid: c.cid, n: c.n }));
+  if (trPart && trPart.clients && trPart.clients.length)
+    return trPart.clients.map(c => ({ cid: c.cid, n: c.n }));
+  const k = parseInt($('tr-k').value) || 10;
+  return Array.from({length: k}, (_, i) => ({ cid: i, n: null }));
+}
+
+function clientMask(cid) {
+  /* 返回每尺度保留槽数数组；有 SAX plan 用 plan（按尺度长度对齐），
+     否则兜底：spilter 每尺度保留 topm，fedcsl 全保留。 */
+  if (!trShapeGrid || !trShapeGrid.scales.length) return [];
+  const N = trShapeGrid.scales[0].num_shapelets;
+  if (saxData && saxData.clients) {
+    const c = saxData.clients.find(x => x.cid === cid);
+    if (c) {
+      return trShapeGrid.scales.map((sc, si) => {
+        if (c.pruned_scales && c.pruned_scales.includes(sc.length)) return 0;
+        return (c.slots && si < c.slots.length) ? c.slots[si] : N;
+      });
+    }
+  }
+  const topm = parseInt($('tr-m').value) || 2;
+  return trShapeGrid.scales.map(() =>
+    $('tr-algo').value === 'spilter' ? topm : N);
+}
+
+async function loadShapeletGrid() {
+  if (!trCkpt) return;
+  try {
+    trShapeGrid = await api(`/inference/shapelet-grid?dataset=${encodeURIComponent($('tr-dataset').value)}&checkpoint=${encodeURIComponent(trCkpt)}`);
+  } catch (e) {
+    $('tr-shapelet-hint').textContent = 'Shapelet grid load failed: ' + e.message;
+    $('tr-shapelet-box').style.display = 'none';
+    return;
+  }
+  $('tr-shapelet-scales').innerHTML = trShapeGrid.scales.map(sc =>
+    `<span class="chip">ℓ=${sc.length} · ${sc.num_shapelets} slots</span>`).join('');
+  $('tr-shapelet-clients').innerHTML = shapeletClientSource().map(c =>
+    `<span class="chip" onclick="openShapeletModal(${c.cid})">client ${c.cid}${c.n != null ? ` · n=${c.n}` : ''}</span>`
+  ).join('');
+  $('tr-shapelet-hint').style.display = 'none';
+  $('tr-shapelet-box').style.display = '';
+}
+
+function openShapeletModal(cid) {
+  if (!trShapeGrid) return;
+  const kept = clientMask(cid);
+  const src = shapeletClientSource();
+  const meta = src.find(x => x.cid === cid);
+  $('shapelet-modal-title').textContent = `Client ${cid} · shapelet slots`;
+  const total = trShapeGrid.scales.reduce((a, sc) => a + sc.num_shapelets, 0);
+  const keptN = kept.reduce((a, m, i) =>
+    a + Math.max(0, Math.min(m, trShapeGrid.scales[i].num_shapelets)), 0);
+  $('shapelet-modal-meta').textContent =
+    (meta && meta.n != null ? `n=${meta.n} · ` : '') + `kept ${keptN}/${total} slots · gray = pruned`;
+  renderShapeletGrid(kept);
+  $('shapelet-modal').classList.add('show');
+}
+
+function closeShapeletModal() {
+  $('shapelet-modal').classList.remove('show');
+}
+
+function renderShapeletGrid(kept) {
+  const box = $('shapelet-grid');
+  const CELL_W = 44, CELL_H = 30, PAD = 4;
+  box.innerHTML = trShapeGrid.scales.map((sc, si) => {
+    const m = Math.max(0, Math.min(kept[si], sc.num_shapelets));
+    const w = PAD + sc.num_shapelets * (CELL_W + PAD);
+    return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+      <span style="width:112px;flex:none;font-family:var(--mono);font-size:12px;color:var(--muted);">ℓ=${sc.length} · m=${m}/${sc.num_shapelets}</span>
+      <canvas data-scale="${si}" width="${w}" height="${CELL_H + 2 * PAD}" style="flex:none;"></canvas>
+    </div>`;
+  }).join('');
+  trShapeGrid.scales.forEach((sc, si) => {
+    const cv = box.querySelector(`canvas[data-scale="${si}"]`);
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    const m = Math.max(0, Math.min(kept[si], sc.num_shapelets));
+    for (let i = 0; i < sc.num_shapelets; i++) {
+      const x = PAD + i * (CELL_W + PAD), y = PAD;
+      if (i >= m) {
+        ctx.fillStyle = '#d9dee3';  // 灰色阴影 = 被裁剪掉的槽位
+        ctx.fillRect(x, y, CELL_W, CELL_H);
+        continue;
+      }
+      ctx.strokeStyle = '#eaeef2'; ctx.strokeRect(x, y, CELL_W, CELL_H);
+      const wave = sc.waves[i];
+      if (!wave || !wave.length) continue;
+      let mn = Infinity, mx = -Infinity;
+      for (const v of wave) { if (v < mn) mn = v; if (v > mx) mx = v; }
+      const span = (mx - mn) || 1;
+      ctx.strokeStyle = '#0969da'; ctx.lineWidth = 1.5; ctx.beginPath();
+      for (let p = 0; p < wave.length; p++) {
+        const px = x + 3 + (CELL_W - 6) * p / (wave.length - 1);
+        const py = y + CELL_H - 4 - (wave[p] - mn) / span * (CELL_H - 8);
+        if (p === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+  });
 }
 
 async function doFinetune() {
   if (!trCkpt) { $('tr-ft-status').textContent = 'No checkpoint'; return; }
+  const ratios = collectFtRatios();
+  if (!ratios.length) { $('tr-ft-status').textContent = 'Pick at least one FT ratio'; return; }
   $('tr-ft-status').textContent = 'Launching FT…';
+  const btn = $('tr-ft-btn'); btn.disabled = true;
   try {
     const run = await api('/training/finetune', {
       method: 'POST', headers: {'content-type':'application/json'},
@@ -2194,13 +2361,47 @@ async function doFinetune() {
         k: parseInt($('tr-k').value) || 10,
         alpha: parseFloat($('tr-alpha').value),
         checkpoint: trCkpt,
+        ft_ratios: ratios.join(','),
       }),
     });
-    $('tr-ft-status').textContent = `FT run ${run.id} (poll logs in System / legacy)`;
-    $('tr-ft-result').innerHTML = `<div class="muted">Fine-tune launched. Follow log for FT ratios.</div>`;
+    trFtRunId = run.id;
+    trFtWanted = ratios.length;
+    $('tr-ft-status').textContent =
+      `FT run ${run.id} · ratios [${ratios.join(', ')}] · 0/${trFtWanted} done`;
+    $('tr-ft-result').innerHTML = `<div class="muted">FT running… results appear as each ratio finishes.</div>`;
+    trFtTimer = setInterval(pollFinetune, 2000); pollFinetune();
   } catch (e) {
     $('tr-ft-status').textContent = 'FT failed: ' + e.message;
+    btn.disabled = false;
   }
+}
+
+function pollFinetune() {
+  if (!trFtRunId) return;
+  api(`/runs/${trFtRunId}/log?tail=8000`).then(log => {
+    const rows = {};
+    for (const l of (log || '').split('\n')) {
+      const m = l.match(FT_LINE_RE);
+      if (m) rows[m[1]] = { seeds: m[2], mean: m[3], std: m[4] };
+    }
+    const n = Object.keys(rows).length;
+    if (n) {
+      renderFtResult(rows);
+      $('tr-ft-status').textContent = `FT run ${trFtRunId} · ${n}/${trFtWanted} ratios done`;
+    }
+    api('/runs').then(runs => {
+      const r = runs.find(x => x.id === trFtRunId);
+      if (r && r.status !== 'running') {
+        if (trFtTimer) { clearInterval(trFtTimer); trFtTimer = null; }
+        trFtRunId = null;
+        $('tr-ft-btn').disabled = false;
+        $('tr-ft-status').textContent = n
+          ? `FT finished · ${n}/${trFtWanted} ratios`
+          : 'FT finished (no FT lines parsed, see log)';
+        if (n) { expDone.finetune = true; setStep(6); }
+      }
+    }).catch(() => {});
+  }).catch(() => {});
 }
 
 /* SAX */
@@ -2353,6 +2554,9 @@ function renderSaxClientGrid() {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('shapelet-modal') && $('shapelet-modal').classList.contains('show')) {
+    closeShapeletModal();
+  }
   if (e.key === 'Escape' && $('sax-client-modal') && $('sax-client-modal').classList.contains('show')) {
     closeSaxClientModal();
   }
@@ -2410,26 +2614,6 @@ function drawHeatmap(canvasId, joint, lengths) {
   ctx.textAlign = 'center';
   ctx.fillText('m (slots)', left + (W - left - right) / 2, H - 8);
 }
-
-function drawSpark(canvasId, series, ymin, ymax) {
-  const cv = $(canvasId); const ctx = cv.getContext('2d');
-  const W = cv.width, H = cv.height;
-  ctx.clearRect(0,0,W,H);
-  ctx.fillStyle = '#fff'; ctx.fillRect(0,0,W,H);
-  if (!series.length) return;
-  let lo = ymin, hi = ymax;
-  if (lo == null || hi == null) {
-    lo = Math.min(...series); hi = Math.max(...series);
-    if (hi - lo < 1e-9) { lo -= 1; hi += 1; }
-  }
-  ctx.strokeStyle = '#0969da'; ctx.lineWidth = 1.5; ctx.beginPath();
-  series.forEach((v, i) => {
-    const x = 8 + i / Math.max(series.length - 1, 1) * (W - 16);
-    const y = H - 8 - (v - lo) / (hi - lo) * (H - 16);
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-  });
-    ctx.stroke();
-  }
 
 function drawChart(canvasId, sample) {
   const cv = $(canvasId); const ctx = cv.getContext('2d');

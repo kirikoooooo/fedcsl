@@ -42,6 +42,10 @@ RUNS_FILE = DASHBOARD_DIR / "runs.json"
 STATIC_DIR = DASHBOARD_DIR / "static"
 CHECKPOINT_DIR = PROJECT_ROOT / "checkpoint"
 
+# 进程内数据加载（SAX discover → dataset_utils）用相对路径 './Multivariate_ts'，
+# 必须把工作目录固定到项目根，否则从 dashboard/ 目录启动会找不到数据。
+os.chdir(str(PROJECT_ROOT))
+
 LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 # ---------------------------------------------------------------------------
@@ -1085,6 +1089,18 @@ def api_inference_shapelets(dataset: str, checkpoint: str, scale: int, limit: in
         raise HTTPException(500, f"shapelet load failed: {e}")
 
 
+@app.get("/api/inference/shapelet-grid")
+def api_inference_shapelet_grid(dataset: str, checkpoint: str, points: int = 48) -> Dict[str, Any]:
+    """全尺度 × 全槽位 shapelet 波形摘要（Pretrain 页网格弹窗数据源）。"""
+    inference = _import_inference()
+    try:
+        return inference.get_shapelet_grid(dataset, checkpoint, points=points)
+    except (KeyError, IndexError, FileNotFoundError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"shapelet grid load failed: {e}")
+
+
 # ---- 训练页（真实分区 + 预训练/微调启动） ------------------------------------
 class PartitionRequest(BaseModel):
     dataset: str = "HAR"
@@ -1107,6 +1123,7 @@ class FinetuneRequest(BaseModel):
     k: int = 10
     alpha: float = 0.1
     checkpoint: str = Field(..., description="预训练产物 checkpoint 相对路径")
+    ft_ratios: str = "0.05,0.1,0.2,0.5,1.0"  # 前端选取的微调比例，逗号分隔，0<r<=1
 
 
 def _import_training():
@@ -1393,18 +1410,30 @@ def api_training_pretrain(body: TrainLaunchRequest) -> Dict[str, Any]:
 
 @app.post("/api/training/finetune")
 def api_training_finetune(body: FinetuneRequest) -> Dict[str, Any]:
-    """对预训练 checkpoint 跑协议 A 微调（load-state + num-rounds 0）。"""
+    """对预训练 checkpoint 跑协议 A 微调（load-state + num-rounds 0）。
+
+    微调比例由前端选取（ft_ratios 逗号分隔）；结果写入运行日志，
+    前端轮询解析后展示各比例的分类准确率。
+    """
     import time as _time
     ds = body.dataset
     k = max(2, min(int(body.k), 100))
     alpha = float(body.alpha)
     ckpt = body.checkpoint.strip().replace("\\", "/")
+    raw = [v.strip() for v in (body.ft_ratios or "").split(",") if v.strip()]
+    try:
+        ratios = sorted({float(v) for v in raw})
+    except ValueError:
+        raise HTTPException(400, "ft_ratios must be comma-separated numbers")
+    if not ratios or not all(0.0 < r <= 1.0 for r in ratios):
+        raise HTTPException(400, "ft_ratios values must be in (0, 1]")
+    ft_ratios = ",".join(f"{r:g}" for r in ratios)
     args = [
         "-dataset", ds, "--config", "config/configACF.yml",
         "--num-client", str(k), "--dirichlet-alpha", str(alpha), "--seed", "42",
         "--server-gpu", "0", "--client-workers", "4",
         "--load-state", ckpt, "--num-rounds", "0",
-        "--ft-ratios", "0.05,0.1,0.2,0.5,1.0", "--ft-seeds", "3",
+        "--ft-ratios", ft_ratios, "--ft-seeds", "3",
         "--ft-val-split", "0.2", "--ft-min-samples", "50",
         "--description", f"demo_ft_{ds}_{int(_time.time()) % 100000}",
     ]

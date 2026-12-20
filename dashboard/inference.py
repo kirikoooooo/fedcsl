@@ -490,6 +490,80 @@ def get_shapelets(dataset: str, ckpt_rel: str, scale_idx: int, limit: int = 12):
         }
 
 
+def _mix_sub_blocks(model) -> List[tuple]:
+    """mix 距离模型的三个子块（eu/cosine/cross-correlation），按槽位拼接顺序返回。
+
+    每个尺度 40 槽被拆成 13 + 13 + 14 三份（blocks.py LearningShapeletsModelMixDistances），
+    只看 shapelets_euclidean 会漏掉 2/3 的槽位。
+    """
+    if hasattr(model, "shapelets_euclidean"):
+        return [
+            ("eu", model.shapelets_euclidean),
+            ("co", model.shapelets_cosine),
+            ("cc", model.shapelets_cross_correlation),
+        ]
+    if hasattr(model, "shapelets_blocks"):
+        return [("mix", model.shapelets_blocks)]
+    raise ValueError("unknown shapelet model layout")
+
+
+def get_shapelet_grid(dataset: str, ckpt_rel: str, points: int = 48) -> Dict[str, Any]:
+    """全尺度 × 全槽位的 shapelet 波形摘要（供前端网格弹窗可视化）。
+
+    读 encoder 的全部槽位（mix 模型 = eu + cosine + cross-correlation 三子块拼接，
+    共 40/尺度 × 8 = 320 槽），每个槽位取跨通道均值 ``W.mean(axis=0)``
+    （纯视觉摘要，非模型实际使用量），再用 np.interp 降采样到 ``points`` 个点。
+
+    返回：
+      * scales —— 每尺度 {scale, length, num_shapelets, waves: N×(points,),
+        sources: N×(子块名)}
+      * points —— 降采样点数
+    前端叠加每客户端裁剪掩码（SAX plan / topm）后渲染，灰格 = 被裁剪的槽位。
+    """
+    points = max(8, min(int(points), 128))
+    with _LOCK:
+        encoder = _get_encoder_cached(dataset, ckpt_rel)
+        model = encoder.model
+        subs = _mix_sub_blocks(model)
+        scales: List[Dict[str, Any]] = []
+        n_scales = len(subs[0][1].blocks)
+        for si in range(n_scales):
+            length = int(subs[0][1].blocks[si].shapelets_size)
+            waves: List[List[float]] = []
+            sources: List[str] = []
+            for name, sub in subs:
+                blk = sub.blocks[si]
+                raw = blk.shapelets
+                if isinstance(raw, torch.nn.Conv1d):
+                    # cross-correlation 块：Conv1d 权重 (N, C, L) -> (C, N, L)
+                    W = raw.weight.detach().numpy().transpose(1, 0, 2)
+                else:
+                    W = raw.detach().numpy()  # (C, N, L)
+                C, N, L = W.shape
+                mean_w = W.mean(axis=0)  # (N, L) 仅视觉摘要
+                xs = np.linspace(0, L - 1, points)
+                idx = np.arange(L, dtype=np.float64)
+                sub_waves = np.stack(
+                    [np.interp(xs, idx, mean_w[i]) for i in range(N)]
+                )
+                waves += [[round(float(v), 4) for v in w] for w in sub_waves]
+                sources += [name] * N
+            scales.append(
+                {
+                    "scale": int(si),
+                    "length": length,
+                    "num_shapelets": len(waves),
+                    "sources": sources,
+                    "waves": waves,
+                }
+            )
+        return {
+            "dataset": dataset,
+            "points": int(points),
+            "scales": scales,
+        }
+
+
 # ---------------------------------------------------------------------------
 # 对外推理接口
 # ---------------------------------------------------------------------------

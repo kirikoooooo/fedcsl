@@ -1,4 +1,6 @@
+import csv
 import os
+import re
 
 import numpy as np
 import torch
@@ -36,6 +38,177 @@ def mix_slot_widths(m, num_slots):
     """容量 m -> (eu, co, cc) 三分支活跃槽数；与 __init__ 的 40 -> 13/13/14 拆分同源。"""
     m = max(0, min(int(m), int(num_slots)))
     return m // 3, m // 3, m - 2 * (m // 3)
+
+
+def _capacity_ratio_from_filename(csv_path):
+    stem = os.path.splitext(os.path.basename(str(csv_path)))[0]
+    match = re.search(r"(?:^|_)r(\d+)$", stem)
+    if not match:
+        return None
+    digits = match.group(1)
+    return int(digits) / float(10 ** len(digits))
+
+
+def strict_capacity_plan_from_csv(csv_path, shapelets_size_and_len, min_slots=3):
+    """Build an exact-budget per-scale width plan from a capacity CSV.
+
+    The CSV stores one exact slot budget per client; the shared baseline encoder
+    cannot keep heterogeneous per-client widths, so we aggregate each scale's
+    mean allocation and round by largest remainder to the exact same total
+    budget. ``rXX`` in the filename fixes that budget to
+    ``ceil((1 - rho) * full_slots)`` and is validated against the CSV.
+    """
+    if not os.path.isfile(csv_path):
+        raise SystemExit(f"[capacity-plug] CSV not found: {csv_path}")
+    with open(csv_path, newline="", encoding="utf-8") as handle:
+        rows = list(csv.reader(handle))
+    if not rows:
+        raise SystemExit("[capacity-plug] empty CSV")
+    header = [str(item).strip() for item in rows[0]]
+    if not header or header[0].lower() != "client":
+        raise SystemExit(f"[capacity-plug] bad CSV header: {header}")
+
+    caps = OrderedDict((int(k), int(v)) for k, v in shapelets_size_and_len.items())
+    lengths = list(caps.keys())
+    col = {}
+    for index, name in enumerate(header[1:], 1):
+        if not name.lower().startswith("s"):
+            raise SystemExit(f"[capacity-plug] bad scale column: {name}")
+        try:
+            scale = int(name[1:])
+        except ValueError as exc:
+            raise SystemExit(f"[capacity-plug] bad scale column: {name}") from exc
+        if scale in col:
+            raise SystemExit(f"[capacity-plug] duplicate scale column: {name}")
+        col[scale] = index
+    if sorted(col) != sorted(lengths):
+        raise SystemExit(
+            f"[capacity-plug] CSV scales {sorted(col)} != model pool {sorted(lengths)}"
+        )
+
+    values = []
+    row_sums = []
+    for row in rows[1:]:
+        if not row or not str(row[0]).strip():
+            continue
+        per_scale = OrderedDict()
+        for scale in lengths:
+            try:
+                m = int(str(row[col[scale]]).strip())
+            except (IndexError, ValueError) as exc:
+                raise SystemExit(
+                    f"[capacity-plug] invalid value at client {row[0]} scale s{scale}"
+                ) from exc
+            if not 0 <= m <= caps[scale]:
+                raise SystemExit(
+                    f"[capacity-plug] scale s{scale}: m={m} outside [0,{caps[scale]}]"
+                )
+            per_scale[scale] = m
+        values.append(per_scale)
+        row_sums.append(sum(per_scale.values()))
+    if not values:
+        raise SystemExit("[capacity-plug] CSV has no client rows")
+    if len(set(row_sums)) != 1:
+        raise SystemExit(
+            f"[capacity-plug] inconsistent per-client slot totals: {sorted(set(row_sums))}"
+        )
+
+    target_slots = int(row_sums[0])
+    full_slots = int(sum(caps.values()))
+    ratio = _capacity_ratio_from_filename(csv_path)
+    if ratio is not None:
+        expected_slots = int(np.ceil((1.0 - float(ratio)) * full_slots))
+        if target_slots != expected_slots:
+            raise SystemExit(
+                f"[capacity-plug] CSV slot budget {target_slots} != "
+                f"ratio rho={ratio:g} target {expected_slots}/{full_slots}"
+            )
+    if target_slots <= 0:
+        raise SystemExit("[capacity-plug] all scales pruned to 0")
+
+    num_clients = float(len(values))
+    means = OrderedDict(
+        (scale, sum(row[scale] for row in values) / num_clients)
+        for scale in lengths
+    )
+    max_m = OrderedDict(
+        (scale, max(row[scale] for row in values))
+        for scale in lengths
+    )
+    kept = [scale for scale in lengths if max_m[scale] > 0]
+    if not kept:
+        raise SystemExit("[capacity-plug] all scales pruned to 0")
+
+    min_width = max(0, int(min_slots))
+    while kept and target_slots < min_width * len(kept):
+        kept.remove(min(kept, key=lambda scale: (means[scale], scale)))
+    if not kept:
+        raise SystemExit(
+            f"[capacity-plug] slot budget {target_slots} cannot satisfy min width {min_width}"
+        )
+
+    weights = OrderedDict((scale, max(0.0, float(means[scale]))) for scale in kept)
+    weight_sum = float(sum(weights.values()))
+    if weight_sum <= 0:
+        weights = OrderedDict((scale, 1.0) for scale in kept)
+        weight_sum = float(len(kept))
+    raw = OrderedDict(
+        (scale, target_slots * weights[scale] / weight_sum) for scale in kept
+    )
+    lows = OrderedDict(
+        (scale, min(min_width, int(caps[scale]))) for scale in kept
+    )
+    widths = OrderedDict(
+        (scale, min(max(int(np.floor(raw[scale])), lows[scale]), int(caps[scale])))
+        for scale in kept
+    )
+
+    excess = int(sum(widths.values()) - target_slots)
+    while excess > 0:
+        candidates = [scale for scale in kept if widths[scale] > lows[scale]]
+        if not candidates:
+            raise SystemExit(
+                f"[capacity-plug] cannot reduce slot plan to {target_slots}"
+            )
+        scale = max(
+            candidates,
+            key=lambda item: (widths[item] - raw[item], widths[item], item),
+        )
+        widths[scale] -= 1
+        excess -= 1
+
+    left = int(target_slots - sum(widths.values()))
+    fractions = OrderedDict(
+        (scale, raw[scale] - float(np.floor(raw[scale]))) for scale in kept
+    )
+    order = sorted(kept, key=lambda scale: (-fractions[scale], -weights[scale], scale))
+    max_iters = len(order) * (max(caps.values()) + 2)
+    index = 0
+    while left > 0 and index < max_iters:
+        scale = order[index % len(order)]
+        if widths[scale] < caps[scale]:
+            widths[scale] += 1
+            left -= 1
+        index += 1
+    if left != 0 or sum(widths.values()) != target_slots:
+        raise SystemExit(
+            f"[capacity-plug] failed to allocate exact {target_slots}/{full_slots} slots"
+        )
+
+    pruned = OrderedDict(
+        (scale, int(widths[scale])) for scale in kept if widths[scale] > 0
+    )
+    meta = {
+        "target_slots": int(target_slots),
+        "full_slots": int(full_slots),
+        "ratio": ratio,
+        "row_sums": sorted(set(int(value) for value in row_sums)),
+        "num_clients": len(values),
+        "per_scale_mean": {scale: round(float(means[scale]), 6) for scale in lengths},
+        "per_scale_max": dict(max_m),
+        "per_scale_width": dict(pruned),
+    }
+    return pruned, meta
 
 
 def _masked_layer_norm(x, active, eps=1e-5):
@@ -1018,37 +1191,36 @@ class LearningShapeletsModelMixDistances(nn.Module):
 
 
         n_samples = x.shape[0]
-        num_lengths = len(self.shapelets_size_and_len)
-
-        outs = []
+        dims = [int(value) for value in self.shapelets_size_and_len.values()]
+        eu_widths = [value // 3 for value in dims]
+        co_widths = [value // 3 for value in dims]
+        cc_widths = [value - 2 * (value // 3) for value in dims]
 
         x_out = self.shapelets_euclidean(x, masking)
         x_out = torch.squeeze(x_out, 1)
         #x_out = torch.nn.functional.normalize(x_out, dim=1)
         x_out = self.ln1(x_out)
-        x_out = x_out.reshape(n_samples, num_lengths, -1)
-        #print(x_out.shape)
-        outs.append(x_out)
+        eu_rows = torch.split(x_out, eu_widths, dim=1)
 
         x_out = self.shapelets_cosine(x, masking)
         x_out = torch.squeeze(x_out, 1)
         #x_out = torch.nn.functional.normalize(x_out, dim=1)
         x_out = self.ln2(x_out)
-        x_out = x_out.reshape(n_samples, num_lengths, -1)
-        #print(x_out.shape)
-        outs.append(x_out)
+        co_rows = torch.split(x_out, co_widths, dim=1)
 
         x_out = self.shapelets_cross_correlation(x, masking)
         x_out = torch.squeeze(x_out, 1)
         #x_out = torch.nn.functional.normalize(x_out, dim=1)
         x_out = self.ln3(x_out)
-        x_out = x_out.reshape(n_samples, num_lengths, -1)
-        #print(x_out.shape)
-        outs.append(x_out)
+        cc_rows = torch.split(x_out, cc_widths, dim=1)
 
-
-        out = torch.cat(outs, dim=2)
-        out = out.reshape(n_samples, -1)
+        out = torch.cat(
+            [
+                torch.cat((eu_rows[i], co_rows[i], cc_rows[i]), dim=1)
+                for i in range(len(dims))
+            ],
+            dim=1,
+        )
 
 
 

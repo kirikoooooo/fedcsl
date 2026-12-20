@@ -20,7 +20,27 @@ from .joint_kd import joint_distill_loss
 from .local_infonce import local_infonce_loss
 from .moon import moon_contrastive_loss
 from .primitives import direct_kl_loss, infonce_labels, infonce_logits
-from .scale_cl import scale_contrastive_loss
+from .scale_cl import (
+    cross_scale_contrastive_loss,
+    cross_scale_positive_contrastive_loss,
+    get_scale_cl_config,
+    scale_contrastive_loss,
+)
+from .scale_reg import get_scale_reg_config, global_direction_diversity_loss
+from .scale_dep import (
+    cross_scale_dependency_matrices,
+    cross_scale_dependency_uniformity_loss,
+    get_scale_dep_config,
+)
+from .scale_transfer import (
+    forward_shapelet_features,
+    get_scale_transfer_config,
+    is_scale_transfer_enabled,
+    scale_transfer_loss_from_features,
+    scale_transfer_loss_from_models,
+    scale_transfer_loss_from_slices,
+    shapelets_size_and_len_from_model,
+)
 from .scale_kd import scale_distill_loss
 
 __all__ = [
@@ -29,8 +49,23 @@ __all__ = [
     "joint_distill_loss",
     "moon_contrastive_loss",
     "scale_contrastive_loss",
+    "cross_scale_contrastive_loss",
+    "cross_scale_positive_contrastive_loss",
+    "get_scale_cl_config",
+    "get_scale_reg_config",
+    "global_direction_diversity_loss",
+    "get_scale_dep_config",
+    "cross_scale_dependency_matrices",
+    "cross_scale_dependency_uniformity_loss",
     "scale_distill_loss",
     "infonce_logits",
     "infonce_labels",
     "direct_kl_loss",
+    "get_scale_transfer_config",
+    "is_scale_transfer_enabled",
+    "forward_shapelet_features",
+    "scale_transfer_loss_from_features",
+    "scale_transfer_loss_from_models",
+    "scale_transfer_loss_from_slices",
+    "shapelets_size_and_len_from_model",
 ]

@@ -80,6 +80,7 @@ class FedProtoClient(FedAvgClient):
                     prototype_loss = F.mse_loss(features, target_prototypes)
                 ce_loss = self.criterion(logits, y)
                 loss = ce_loss + self.args.fedproto.lamda * prototype_loss
+                loss = self._append_scale_transfer(loss, x)
 
                 self.optimizer.zero_grad()
                 loss.backward()

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import time
 from collections import OrderedDict
 from typing import Any, Callable, Dict, List
@@ -23,10 +24,6 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-try:
-    import tsaug  # type: ignore
-except Exception:  # pragma: no cover
-    tsaug = None
 
 from .contrastive.joint_cl import joint_contrastive_loss
 from .contrastive.scale_cl import scale_contrastive_loss
@@ -35,6 +32,13 @@ from .fedu2_utils import eua_aggregate_state_dicts, fur_uot_loss
 from .patchtst_model import PatchTSTSSLModel
 from .ssl_model import OrchestraShapeletModel, ShapeletSSLModel
 from . import ssl_extra_losses as xloss
+from .ts_aug import make_labeled_view, make_two_views
+from .contrastive import (
+    forward_shapelet_features,
+    get_scale_transfer_config,
+    scale_transfer_loss_from_features,
+    shapelets_size_and_len_from_model,
+)
 
 
 def _build_data_indices(
@@ -145,151 +149,8 @@ def _build_args(
                 ((config.get("model") or {}).get("params") or {}).get("T", 0.1)
             ),
         }),
+        "scale_transfer": AttrDict(get_scale_transfer_config(config)),
     })
-
-
-def _make_aug(name: str, ts_l: int):
-    if tsaug is None:
-        return None
-    seed = int(np.random.randint(2**31 - 1, dtype=np.int64))
-    if name == "AddNoise":
-        return tsaug.AddNoise(seed=seed)
-    if name == "Crop":
-        return tsaug.Crop(max(2, int(0.9 * ts_l)), seed=seed)
-    if name == "Pool":
-        return tsaug.Pool(seed=seed)
-    if name == "Quantize":
-        return tsaug.Quantize(seed=seed)
-    if name == "TimeWarp":
-        return tsaug.TimeWarp(seed=seed)
-    raise ValueError(f"unknown augmentation: {name}")
-
-
-def _resize_1d(vec: np.ndarray, out_len: int) -> np.ndarray:
-    in_len = int(vec.shape[0])
-    if in_len == out_len:
-        return vec.copy()
-    x_old = np.linspace(0.0, 1.0, in_len)
-    x_new = np.linspace(0.0, 1.0, out_len)
-    return np.interp(x_new, x_old, vec)
-
-
-def _fallback_augment(name: str, arr: np.ndarray, ts_l: int) -> np.ndarray:
-    out = np.asarray(arr, dtype=np.float32).copy()
-    rng = np.random.default_rng(int(np.random.randint(2**31 - 1)))
-
-    if name == "AddNoise":
-        noise_scale = float(np.std(out) + 1e-6) * 0.03
-        return out + rng.normal(0.0, noise_scale, size=out.shape).astype(np.float32)
-
-    if name == "Crop":
-        crop_len = max(2, int(0.9 * ts_l))
-        for i in range(out.shape[0]):
-            start = int(rng.integers(0, max(1, ts_l - crop_len + 1)))
-            seg = out[i, start:start + crop_len, :]
-            for c in range(out.shape[2]):
-                out[i, :, c] = _resize_1d(seg[:, c], ts_l)
-        return out
-
-    if name == "Pool":
-        if ts_l < 2:
-            return out
-        left = out[:, 0::2, :]
-        right = out[:, 1::2, :]
-        pair_len = min(left.shape[1], right.shape[1])
-        pooled = 0.5 * (left[:, :pair_len, :] + right[:, :pair_len, :])
-        for i in range(out.shape[0]):
-            for c in range(out.shape[2]):
-                out[i, :, c] = _resize_1d(pooled[i, :, c], ts_l)
-        return out
-
-    if name == "Quantize":
-        levels = 16.0
-        x_min = out.min(axis=1, keepdims=True)
-        x_max = out.max(axis=1, keepdims=True)
-        denom = np.maximum(x_max - x_min, 1e-6)
-        norm = (out - x_min) / denom
-        quant = np.round(norm * (levels - 1.0)) / (levels - 1.0)
-        return quant * denom + x_min
-
-    if name == "TimeWarp":
-        scale = float(rng.uniform(0.8, 1.2))
-        warped_len = max(2, int(ts_l * scale))
-        for i in range(out.shape[0]):
-            for c in range(out.shape[2]):
-                warped = _resize_1d(out[i, :, c], warped_len)
-                out[i, :, c] = _resize_1d(warped, ts_l)
-        return out
-
-    raise ValueError(f"unknown fallback augmentation: {name}")
-
-
-def _ensure_ts_length(arr: np.ndarray, ts_l: int) -> np.ndarray:
-    """Ensure augmented batch keeps the original temporal length ``ts_l``.
-
-    tsaug 的某些增广（尤其是 Crop）会改变时间维长度；联邦训练与当前模型实现都要求
-    输入保持固定长度，因此这里统一把结果 resize 回原始长度。
-    输入/输出形状均约定为 ``(N, T, C)``。
-    """
-    out = np.asarray(arr, dtype=np.float32)
-    if out.ndim != 3:
-        raise ValueError(f"expected 3D array (N,T,C), got shape={out.shape}")
-    if out.shape[1] == ts_l:
-        return out
-
-    resized = np.empty((out.shape[0], ts_l, out.shape[2]), dtype=np.float32)
-    for i in range(out.shape[0]):
-        for c in range(out.shape[2]):
-            resized[i, :, c] = _resize_1d(out[i, :, c], ts_l)
-    return resized
-
-
-def make_two_views(x: torch.Tensor, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-    ops = ["AddNoise", "Crop", "Pool", "Quantize", "TimeWarp"]
-    ts_l = int(x.size(2))
-    arr = x.transpose(1, 2).detach().cpu().numpy()
-
-    aug1 = str(np.random.choice(ops))
-    aug2 = str(np.random.choice(ops))
-    while aug2 == aug1:
-        aug2 = str(np.random.choice(ops))
-
-    aug1_impl = _make_aug(aug1, ts_l)
-    aug2_impl = _make_aug(aug2, ts_l)
-    if aug1_impl is not None and aug2_impl is not None:
-        x_q = aug1_impl.augment(arr)
-        x_k = aug2_impl.augment(arr)
-    else:
-        x_q = _fallback_augment(aug1, arr, ts_l)
-        x_k = _fallback_augment(aug2, arr, ts_l)
-
-    x_q = _ensure_ts_length(x_q, ts_l)
-    x_k = _ensure_ts_length(x_k, ts_l)
-
-    x_q = torch.from_numpy(np.asarray(x_q)).float().transpose(1, 2).to(device)
-    x_k = torch.from_numpy(np.asarray(x_k)).float().transpose(1, 2).to(device)
-    return x_q, x_k
-
-
-def make_labeled_view(
-    x: torch.Tensor, device: torch.device
-) -> tuple[torch.Tensor, torch.Tensor]:
-    ops = ["AddNoise", "Crop", "Pool", "Quantize", "TimeWarp"]
-    ts_l = int(x.size(2))
-    arr = x.transpose(1, 2).detach().cpu().numpy()
-    labels = np.random.randint(0, len(ops), size=arr.shape[0])
-    out = np.asarray(arr, dtype=np.float32).copy()
-    for idx, op_idx in enumerate(labels):
-        op_name = ops[int(op_idx)]
-        aug_impl = _make_aug(op_name, ts_l)
-        if aug_impl is not None:
-            aug_out = np.asarray(aug_impl.augment(arr[idx:idx + 1]), dtype=np.float32)
-        else:
-            aug_out = _fallback_augment(op_name, arr[idx:idx + 1], ts_l)
-        out[idx:idx + 1] = _ensure_ts_length(aug_out, ts_l)
-    x_deg = torch.from_numpy(out).float().transpose(1, 2).to(device)
-    y_deg = torch.as_tensor(labels, dtype=torch.long, device=device)
-    return x_deg, y_deg
 
 
 def nt_xent_loss(z1: torch.Tensor, z2: torch.Tensor, temperature: float) -> torch.Tensor:
@@ -317,6 +178,7 @@ def negative_cosine_similarity(p: torch.Tensor, z: torch.Tensor) -> torch.Tensor
 class SSLClient(FedAvgClient):
     def __init__(self, **commons):
         super().__init__(**commons)
+        self.scale_transfer_teacher = None
         agg_names = set(getattr(self.model, "aggregated_param_names", self.regular_params_name))
         self.regular_params_name = [name for name in self.regular_params_name if name in agg_names]
         self.personal_params_name = [
@@ -398,6 +260,65 @@ class SSLClient(FedAvgClient):
     def _compute_loss(self, x: torch.Tensor) -> torch.Tensor:
         raise NotImplementedError
 
+    def _ssl_scale_transfer_active(self) -> bool:
+        return (
+            bool(self.scale_transfer_cfg.get("enabled", False))
+            and int(getattr(self, "current_round", 0)) > 0
+            and (
+                self.scale_transfer_teacher is not None
+                or getattr(self.model, "target_encoder", None) is not None
+            )
+        )
+
+    def _compute_ssl_scale_transfer_loss(
+        self, x_teacher: torch.Tensor, x_student: torch.Tensor
+    ) -> torch.Tensor | None:
+        if not self._ssl_scale_transfer_active():
+            return None
+        shapelets = shapelets_size_and_len_from_model(self.model)
+        if shapelets is None:
+            raise ValueError(
+                "scale_transfer requires a multi-scale shapelet encoder; "
+                f"got {type(self.model).__name__}"
+            )
+        with torch.no_grad():
+            if self.scale_transfer_teacher is not None:
+                teacher_features = forward_shapelet_features(
+                    self.scale_transfer_teacher, x_teacher
+                )
+            else:
+                teacher_features = self.model.target_encoder(
+                    x_teacher, optimize=None, masking=False
+                )
+        student_features = self.model.get_last_features(x_student, detach=False)
+        cfg = self.scale_transfer_cfg
+        temperature = cfg.get("temperature")
+        if temperature is None:
+            temperature = 0.1
+        return scale_transfer_loss_from_features(
+            teacher_features,
+            student_features,
+            loss_func=F.cross_entropy,
+            temperature=float(temperature),
+            weight=float(cfg.get("weight", 0.2)),
+            reduction=str(cfg.get("reduction", "mean")),
+            scale_weights=cfg.get("scale_weights"),
+            shapelets_size_and_len=shapelets,
+            normalize_full=bool(cfg.get("normalize_full", True)),
+            symmetric=bool(cfg.get("symmetric", False)),
+        )
+
+    def _append_ssl_scale_transfer(
+        self,
+        loss: torch.Tensor,
+        x_teacher: torch.Tensor,
+        x_student: torch.Tensor,
+    ) -> torch.Tensor:
+        transfer_loss = self._compute_ssl_scale_transfer_loss(x_teacher, x_student)
+        if transfer_loss is None:
+            return loss
+        return loss + transfer_loss
+
     def fit(self) -> None:
         self.model.train()
         self.dataset.train()
@@ -441,10 +362,11 @@ class BYOLClient(SSLClient):
         with torch.no_grad():
             t1 = self.model.target_project(x_q)
             t2 = self.model.target_project(x_k)
-        return 0.5 * (
+        loss = 0.5 * (
             (2.0 + 2.0 * negative_cosine_similarity(p1, t2)) +
             (2.0 + 2.0 * negative_cosine_similarity(p2, t1))
         )
+        return self._append_ssl_scale_transfer(loss, x_q, x_k)
 
 
 class PatchTSTClient(SSLClient):
@@ -809,7 +731,8 @@ class FedU2Client(SSLClient):
             tau_b=float(self.args.ssl.fur_tau_b),
             num_steps=int(self.args.ssl.fur_num_steps),
         )
-        return align_loss + float(self.args.ssl.fur_weight) * fur_loss
+        loss = align_loss + float(self.args.ssl.fur_weight) * fur_loss
+        return self._append_ssl_scale_transfer(loss, x_q, x_k)
 
 
 class OrchestraClient(SSLClient):
@@ -836,7 +759,10 @@ class OrchestraClient(SSLClient):
                 x = x.to(self.device, non_blocking=True).float()
                 x_q, x_k = make_two_views(x, self.device)
                 x_deg, y_deg = make_labeled_view(x, self.device)
+                transfer_loss = self._compute_ssl_scale_transfer_loss(x_q, x_k)
                 loss = self.model.orchestra_loss(x_q, x_k, x_deg, y_deg)
+                if transfer_loss is not None:
+                    loss = loss + transfer_loss
                 loss = loss + self._aux_scala_loss(x)
                 self.optimizer.zero_grad()
                 loss.backward()
@@ -921,6 +847,27 @@ def _infer_seq_len(X_fed) -> int:
     raise ValueError("ssl_runner: cannot infer sequence length from X_fed")
 
 
+def _save_ssl_round_checkpoint(
+    *,
+    server_model: nn.Module,
+    round_number: int,
+    round_dir: str,
+    desc_safe: str,
+) -> str:
+    os.makedirs(round_dir, exist_ok=True)
+    path = os.path.join(round_dir, f"{desc_safe}_round{int(round_number)}.pt")
+    encoder = getattr(server_model, "encoder", None)
+    source = encoder if encoder is not None else server_model
+    state_dict = {
+        key: value.detach().cpu().clone()
+        for key, value in source.state_dict().items()
+    }
+    tmp_path = path + ".tmp"
+    torch.save(state_dict, tmp_path)
+    os.replace(tmp_path, path)
+    return path
+
+
 def _mk_patchtst_model(
     *,
     ssl_cfg,
@@ -978,8 +925,14 @@ def run_ssl_baseline(
     round_eval_interval: int = 1,
     eval_last_n_rounds: int = 0,
     eval_skip_round0: bool = False,
+    save_rounds: set[int] | None = None,
+    round_checkpoint_dir: str | None = None,
+    description: str | None = None,
 ) -> None:
     algo = str(algo).lower()
+    save_rounds = {int(round_number) for round_number in (save_rounds or set())}
+    round_desc_safe = str(description or formatted_date or "ssl_run")
+    round_desc_safe = round_desc_safe.replace("/", "_").replace("\\", "_")
     # Canonical names for paper FedSSL methods (docs/fedssl_methods_sources.md).
     aliases = {
         "fedu2-byol": "fedu2",
@@ -1013,6 +966,13 @@ def run_ssl_baseline(
         raise ValueError(
             f"unsupported ssl algo: {algo}. "
             "Only paper FedSSL methods are allowed; see docs/fedssl_methods_sources.md"
+        )
+
+    transfer_cfg = get_scale_transfer_config(config)
+    if transfer_cfg["enabled"] and algo == "patchtst":
+        raise ValueError(
+            "scale_transfer requires a multi-scale shapelet encoder; "
+            "PatchTST/Transformer baselines are not supported"
         )
 
     device = torch.device("cuda") if (to_cuda and torch.cuda.is_available()) else torch.device("cpu")
@@ -1172,6 +1132,14 @@ def run_ssl_baseline(
 
     def _wrapped_train_one_round():
         round_idx = int(server.current_epoch)
+        transfer_cfg = get_scale_transfer_config(config)
+        if transfer_cfg["enabled"] and round_idx > 0:
+            teacher = _mk_model().to(device).eval()
+            teacher.load_state_dict(server.public_model_params, strict=False)
+            for param in teacher.parameters():
+                param.requires_grad_(False)
+            for client in clients:
+                client.scale_transfer_teacher = teacher
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         t0 = time.perf_counter()
@@ -1192,6 +1160,24 @@ def run_ssl_baseline(
     def _after_round(client_packages):
         original_after(client_packages)
         round_idx = int(server.current_epoch)
+        round_number = round_idx + 1
+        if round_number in save_rounds and round_checkpoint_dir:
+            try:
+                round_ckpt_path = _save_ssl_round_checkpoint(
+                    server_model=server_model,
+                    round_number=round_number,
+                    round_dir=round_checkpoint_dir,
+                    desc_safe=round_desc_safe,
+                )
+                print(
+                    f"[{algo.upper()}] round {round_number} saved checkpoint → {round_ckpt_path}",
+                    flush=True,
+                )
+            except Exception as exc:  # pragma: no cover
+                print(
+                    f"[{algo.upper()}] round {round_number} saved checkpoint failed: {exc}",
+                    flush=True,
+                )
         client_losses = []
         for pkg in client_packages.values():
             er = pkg.get("eval_results", {}) or {}

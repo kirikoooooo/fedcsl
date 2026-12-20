@@ -238,16 +238,11 @@ def LoadDataset_UEA(dataset, numClient,dirchlet_alpha=0.1,scoreX=None,scoreY=Non
         os.path.join(DATA_PATH, f"{dataset}/{dataset}_TEST.ts"), return_separate_X_and_y=False,
         replace_missing_vals_with='NaN'
     )
-    print(len(X))
-    print(X.info())
     X_test = X2.iloc[:, :-1]
     y_test = X2.iloc[:, -1].to_numpy()
     lengths = check_series_lengths(X_test)
-    print(lengths)
     X_test = reshape_dataframe_to_tensor(X_test)
     X_test = z_normalize(X_test)
-    #(40,7)
-    print(X.info())
     X_all = X.iloc[:, :-1]  # 特征转换为DataFrame
     y_all = X.iloc[:, -1].to_numpy()  # 标签转换为numpy数组
     X_all = reshape_dataframe_to_tensor(X_all)
@@ -258,10 +253,7 @@ def LoadDataset_UEA(dataset, numClient,dirchlet_alpha=0.1,scoreX=None,scoreY=Non
     score_fedX = []
     score_fedY = []
 
-    print(y_train)
-    #exit(0)
     client_idc = dirichlet_split_noniid(train_labels=y_train,alpha=dirchlet_alpha,n_clients=numClient)
-    print(client_idc[0])
     for i in range(numClient):
         tmpData = []
         tmpLabel = []
@@ -277,9 +269,4 @@ def LoadDataset_UEA(dataset, numClient,dirchlet_alpha=0.1,scoreX=None,scoreY=Non
         y_fed.append(tmpLabel)
         #score_fedX.append(tmpScoreX)
         #score_fedY.append(tmpScoreY)
-    print(y_fed[0])
-    print(y_fed[1])
-    print(y_fed[2])
-
-
     return X_all, y_all, X_test, y_test, X_fed, y_fed#, score_fedX#, score_fedY

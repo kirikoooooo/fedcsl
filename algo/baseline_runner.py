@@ -24,6 +24,8 @@ import torch.nn as nn
 
 from .baseline_model import ShapeletClassifier
 from .flbench_compat import AttrDict, SequentialTrainer, TensorBaseDataset
+from .flbench_compat.fedavg import FedAvgClient, FedAvgServer
+from .contrastive import get_scale_transfer_config
 from .scaffold import SCAFFOLDClient, SCAFFOLDServer
 from .fedproto import FedProtoClient, FedProtoServer
 
@@ -77,7 +79,7 @@ def _build_args(
             "seed": int(seed),
             "reset_optimizer_on_global_epoch": True,
             "buffers": "global",  # 与 FL-bench 同义：BN buffer 参与聚合
-            "join_ratio": 1.0,
+            "join_ratio": float(config.get("federated", {}).get("join_ratio", 1.0)),
             "verbose_gap": 1,
             "test": AttrDict({
                 "client": AttrDict({"train": False, "val": False, "test": False, "interval": 0, "finetune_epoch": 0}),
@@ -101,20 +103,28 @@ def _build_args(
         "fedproto": AttrDict({
             "lamda": float(config.get("fedproto", {}).get("lamda", 1.0)),
         }),
+        "scale_transfer": AttrDict(get_scale_transfer_config(config)),
     })
 
 
 # -----------------------------------------------------------------------------
 # Checkpoint：每 N round 覆盖保存 + 启动时 resume
 # -----------------------------------------------------------------------------
-_CKPT_DIR = "./checkpoint/resume"
+def _checkpoint_root() -> str:
+    return os.environ.get("FEDCSL_CHECKPOINT_ROOT", "./checkpoint")
+
+
+def _resume_dir() -> str:
+    override = os.environ.get("FEDCSL_RESUME_DIR", "").strip()
+    return override or os.path.join(_checkpoint_root(), "resume")
 
 
 def _ckpt_path(algo: str, dataset: str, formatted_date: str) -> str:
     # 同一算法+数据集+description 的多次实验共用一个 ckpt（覆盖式保存）
-    os.makedirs(_CKPT_DIR, exist_ok=True)
+    ckpt_dir = _resume_dir()
+    os.makedirs(ckpt_dir, exist_ok=True)
     safe_date = (formatted_date or "default").replace("/", "_").replace("\\", "_")
-    return os.path.join(_CKPT_DIR, f"baseline_{algo}_{dataset}_{safe_date}.pt")
+    return os.path.join(ckpt_dir, f"baseline_{algo}_{dataset}_{safe_date}.pt")
 
 
 def _save_baseline_checkpoint(
@@ -262,6 +272,8 @@ def run_baseline(
     eval_tstcc_fn: Callable,
     save_model_fn: Callable,
     round_eval_interval: int = 1,
+    eval_last_n_rounds: int = 0,
+    eval_skip_round0: bool = False,
 ) -> None:
     """主入口：准备一切并驱动 FL-bench 风格的训练。
 
@@ -271,8 +283,10 @@ def run_baseline(
     - ``save_model_fn(model, dataset, formatted_date)``：复用 FedCSL 的保存逻辑。
     """
     algo = algo.lower()
-    if algo not in ("scaffold", "fedproto"):
-        raise ValueError(f"run_baseline: 不支持的算法 {algo!r}（仅 scaffold / fedproto）")
+    if algo not in ("scaffold", "fedproto", "fedavg_sup"):
+        raise ValueError(
+            f"run_baseline: 不支持的算法 {algo!r}（仅 scaffold / fedproto / fedavg_sup）"
+        )
 
     device = torch.device("cuda") if (to_cuda and torch.cuda.is_available()) else torch.device("cpu")
     num_clients = len(X_fed)
@@ -309,8 +323,10 @@ def run_baseline(
     # 4. Server
     if algo == "scaffold":
         server = SCAFFOLDServer(args)
-    else:
+    elif algo == "fedproto":
         server = FedProtoServer(args)
+    else:
+        server = FedAvgServer(args)
     server.model = server_model
     server.client_num = num_clients
     server.train_clients = list(range(num_clients))
@@ -338,7 +354,12 @@ def run_baseline(
             return torch.optim.SGD(params, lr=common_lr, weight_decay=common_wd, momentum=common_mom)
         return _cls
 
-    ClientCls = SCAFFOLDClient if algo == "scaffold" else FedProtoClient
+    if algo == "scaffold":
+        ClientCls = SCAFFOLDClient
+    elif algo == "fedproto":
+        ClientCls = FedProtoClient
+    else:
+        ClientCls = FedAvgClient
     clients = []
     for cid in range(num_clients):
         client_model = _mk_model()
@@ -373,6 +394,15 @@ def run_baseline(
     # 包一层：在每轮训练开始/结束时打印耗时与异常，定位卡顿和错误。
     def _wrapped_train_one_round():
         round_idx = int(server.current_epoch)
+        transfer_cfg = get_scale_transfer_config(config)
+        if transfer_cfg["enabled"]:
+            teacher = _mk_model()
+            teacher.load_state_dict(server.public_model_params, strict=False)
+            teacher = teacher.to(device).eval()
+            for param in teacher.parameters():
+                param.requires_grad_(False)
+            for client in clients:
+                client.scale_transfer_teacher = teacher
         t0 = time.time()
         print(
             f"[{algo.upper()}] round {round_idx + 1}/{int(num_rounds)} start  "
@@ -413,11 +443,16 @@ def run_baseline(
         avg_loss = float(np.mean(client_losses)) if client_losses else float("nan")
 
         interval = max(1, int(round_eval_interval))
+        remaining = int(num_rounds) - (round_idx + 1)
+        in_last_window = int(eval_last_n_rounds) > 0 and remaining < int(eval_last_n_rounds)
         do_eval = (
             round_idx == 0
             or round_idx + 1 >= int(num_rounds)
+            or in_last_window
             or (round_idx + 1) % interval == 0
         )
+        if eval_skip_round0 and round_idx == 0 and round_idx + 1 < int(num_rounds):
+            do_eval = False
         if not do_eval:
             print(
                 f"[{algo.upper()}] round {round_idx + 1}/{int(num_rounds)} done  "

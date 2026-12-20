@@ -92,6 +92,7 @@ class SCAFFOLDClient(FedAvgClient):
                 x, y = x.to(self.device), y.to(self.device).long()
                 logits = self.model(x)
                 loss = self.criterion(logits, y)
+                loss = self._append_scale_transfer(loss, x)
                 self.optimizer.zero_grad()
                 loss.backward()
                 for param, c, c_i in zip(

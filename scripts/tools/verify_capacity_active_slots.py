@@ -26,7 +26,7 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-PY = str(Path(r"E:\code_tools\miniconda3\envs\CSL\python.exe"))
+PY = os.environ.get("PY_BIN", sys.executable)
 PLAN = ROOT / "result" / "discovery_plans" / "HAR_K10_alpha0.1" / "sax"
 OUT_DIR = ROOT / "task_logs" / "capacity_active_verify"
 DATA_MD = ROOT / "data" / "capacity_active_slot_verify.md"

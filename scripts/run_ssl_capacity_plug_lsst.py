@@ -17,12 +17,13 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PY = str(Path(r"E:\code_tools\miniconda3\envs\CSL\python.exe"))
+PY = os.environ.get("PY_BIN", sys.executable)
 OUT = ROOT / "result" / "ssl_capacity_plug_lsst"
 STATUS = OUT / "status.jsonl"
 LOG_DIR = OUT / "logs"

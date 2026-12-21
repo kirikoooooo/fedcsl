@@ -6,8 +6,11 @@ Backfills historical sources with explicit protocol tags in the markdown header.
 from __future__ import annotations
 
 import json
+import os
 import re
+import sys
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -150,6 +153,41 @@ SVM_CLASS_RE = re.compile(
 
 SSL_TEST_RE = re.compile(r"test_acc=([0-9.eE+-]+)")
 
+PRIORITY_DATASETS = [
+    "PenDigits",
+    "Heartbeat",
+    "HandMovementDirection",
+    "PEMS-SF",
+]
+ALL_FILL_DATASETS = [
+    "HAR",
+    "FaceDetection",
+    "LSST",
+    "Epilepsy",
+    "RacketSports",
+    "NATOPS",
+    "UWaveGestureLibrary",
+    "SelfRegulationSCP1",
+    *PRIORITY_DATASETS,
+]
+PRIORITY_TIMING_BASELINES = (
+    "fedavg",
+    "fedprox",
+    "fedbyol",
+    "fedu2",
+    "orchestra",
+    "fedcsl",
+)
+PRIORITY_SPREAD_METHODS = (
+    "sax_spread_r00",
+    "sax_spread_r25",
+    "sax_spread_r50",
+    "sax_spread_r75",
+    "sax_spread_r875",
+)
+PRIORITY_ACC_TOTAL = 11
+QUEUE_LOG_DIR = ROOT / "result" / "setting_table_fill" / "queue_logs"
+
 
 def _svm_last_from_text(text: str) -> float | None:
     accs = [float(m.group(2)) for m in SVM_CLASS_RE.finditer(text)]
@@ -251,6 +289,380 @@ def load_fill_results():
             if o.get("train_mean") is not None:
                 train[ds][name] = float(o["train_mean"])
     return svm, ft, ft5, train
+
+
+def _pid_alive(pid, needle=None):
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    if needle:
+        try:
+            cmd = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "ignore")
+        except OSError:
+            return False
+        if needle not in cmd:
+            return False
+    return True
+
+
+def _read_pid(path):
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _proc_argv(pid):
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return []
+    return [p.decode("utf-8", "ignore") for p in raw.split(b"\0") if p]
+
+
+def _proc_ppid(pid):
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text(encoding="utf-8").splitlines():
+            if line.startswith("PPid:"):
+                return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _find_queue_pid(dataset):
+    candidates = []
+    stored = _read_pid(QUEUE_LOG_DIR / f"queue_{dataset}.pid")
+    if stored:
+        candidates.append(stored)
+    try:
+        candidates.extend(
+            int(p.name) for p in Path("/proc").iterdir() if p.name.isdigit()
+        )
+    except OSError:
+        pass
+    for pid in dict.fromkeys(candidates):
+        argv = _proc_argv(pid)
+        if not any(a.endswith("scripts/run_setting_table_fill.py") for a in argv):
+            continue
+        try:
+            datasets = argv[argv.index("--datasets") + 1]
+        except (ValueError, IndexError):
+            continue
+        if dataset in {d.strip() for d in datasets.split(",")}:
+            return pid
+    return None
+
+
+def _current_job_desc(dataset, queue_pid):
+    try:
+        candidates = [
+            int(p.name) for p in Path("/proc").iterdir() if p.name.isdigit()
+        ]
+    except OSError:
+        return ""
+    for pid in candidates:
+        if _proc_ppid(pid) != queue_pid:
+            continue
+        argv = _proc_argv(pid)
+        if not any(a.endswith("FedCSL_All.py") for a in argv):
+            continue
+        if "-dataset" in argv:
+            try:
+                if argv[argv.index("-dataset") + 1] != dataset:
+                    continue
+            except IndexError:
+                continue
+        for flag in ("--description", "--algo"):
+            if flag in argv:
+                try:
+                    return argv[argv.index(flag) + 1]
+                except IndexError:
+                    pass
+        return "FedCSL_All.py"
+    return ""
+
+
+def _supervisor_alive():
+    return _pid_alive(
+        _read_pid(QUEUE_LOG_DIR / "priority_supervisor.pid"),
+        "priority_supervisor",
+    )
+
+
+def _read_json_file(path, default=None):
+    if not path.is_file():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default
+
+
+def build_first_experiment_aux_progress():
+    """Summarize UEA30 and HAR/SleepEDF completion for the first experiment."""
+    queue_pid = _read_pid(ROOT / "task_logs" / "full_experiment_queue.pid")
+    queue_alive = _pid_alive(queue_pid, "run_pending_experiments_queue")
+    rows = []
+
+    def add(name, done, total, detail):
+        done = int(done or 0)
+        total = int(total or 0)
+        if total and done >= total:
+            state = "已完成"
+        elif queue_alive:
+            state = "总控队列续跑中"
+        else:
+            state = "待续跑"
+        rows.append({
+            "name": name,
+            "done": done,
+            "total": total,
+            "state": state,
+            "detail": detail,
+        })
+
+    fa = _read_json_file(
+        ROOT / "task_logs/uea30_fedavg_alpha_all30/summary.json", {}
+    )
+    fa = fa if isinstance(fa, dict) else {}
+    add(
+        "UEA30 FedAvg α 扫描",
+        fa.get("completed_cells", 0),
+        fa.get("expected_cells", 0) or 180,
+        "30 数据集 × 6 α（1% 线性头）",
+    )
+
+    fa_ft = _read_json_file(
+        ROOT / "task_logs/uea30_fedavg_alpha_all30/ft_ratios/summary.json", {}
+    )
+    fa_ft = fa_ft if isinstance(fa_ft, dict) else {}
+    add(
+        "UEA30 FedAvg 下游比例",
+        fa_ft.get("completed_cells", 0),
+        fa_ft.get("expected_cells", 0) or 1080,
+        "30 数据集 × 6 α × 6 标注比例",
+    )
+
+    csl_ft = _read_json_file(ROOT / "task_logs/uea30_ft_ratios/summary.json", {})
+    csl_ft = csl_ft if isinstance(csl_ft, dict) else {}
+    add(
+        "UEA30 FedCSL 下游比例",
+        csl_ft.get("completed_cells", 0),
+        csl_ft.get("expected_cells", 0) or 180,
+        "30 数据集 × 6 α（每格含 6 个标注比例）",
+    )
+
+    ft1_dir = ROOT / "task_logs/uea30_ft1pct"
+    ft1_done = len(list(ft1_dir.glob("ft1pct_*_a*.done"))) if ft1_dir.is_dir() else 0
+    add("UEA30 FedCSL 1% 异质性", ft1_done, 60, "30 数据集 × α=0.1/10.0")
+
+    uea_het = _read_json_file(ROOT / "task_logs/uea30_heterogeneity/summary.json", [])
+    if isinstance(uea_het, list):
+        uea_het_done = sum(
+            1 for row in uea_het
+            if isinstance(row, dict)
+            and row.get("alpha_0.1") is not None
+            and row.get("alpha_10.0") is not None
+        )
+    else:
+        uea_het_done = 0
+    add("UEA30 Full-label 异质性", uea_het_done, 30, "30 数据集 × α=0.1/10.0")
+
+    tuned = _read_json_file(
+        ROOT / "task_logs/uea30_tuned_alpha_sweep/summary.json", {}
+    )
+    tuned_rows = tuned.get("datasets", []) if isinstance(tuned, dict) else []
+    tuned_done = sum(
+        1 for row in tuned_rows
+        if isinstance(row, dict) and row.get("status") == "complete"
+    )
+    add("UEA30 tuned α 扫描", tuned_done, len(tuned_rows) or 10, "top-10 数据集 × 6 α")
+
+    hs_recent = _read_json_file(ROOT / "task_logs/har_sleepedf_recent/summary.json", {})
+    recent_done = 0
+    if isinstance(hs_recent, dict):
+        for row in hs_recent.get("datasets", []):
+            if not isinstance(row, dict) or row.get("dataset") not in {"HAR", "SleepEDF"}:
+                continue
+            for method in ("fedavg", "fedcsl"):
+                vals = row.get(method, {})
+                if isinstance(vals, dict):
+                    recent_done += sum(1 for v in vals.values() if v is not None)
+
+    hs_base = _read_json_file(
+        ROOT / "task_logs/har_sleepedf_baselines/summary.json", {}
+    )
+    base_done = 0
+    if isinstance(hs_base, dict):
+        for row in hs_base.get("datasets", []):
+            if not isinstance(row, dict) or row.get("dataset") not in {"HAR", "SleepEDF"}:
+                continue
+            points = row.get("points", {})
+            if not isinstance(points, dict):
+                continue
+            for method in ("fedprox", "fedbyol", "fedu2", "orchestra"):
+                vals = points.get(method, {})
+                if isinstance(vals, dict):
+                    base_done += sum(1 for v in vals.values() if v is not None)
+    add(
+        "HAR / SleepEDF 1% α 矩阵",
+        recent_done + base_done,
+        72,
+        "2 数据集 × 6 方法 × 6 α",
+    )
+
+    sleep_het = _read_json_file(
+        ROOT / "task_logs/sleepedf_heterogeneity/summary.json", []
+    )
+    if isinstance(sleep_het, list):
+        sleep_het_done = sum(
+            1 for row in sleep_het
+            if isinstance(row, dict) and row.get("test_mean") is not None
+        )
+    else:
+        sleep_het_done = 0
+    add("SleepEDF 异质性诊断", sleep_het_done, 12, "K=10/50 × α=0.1/10.0 × 3 方法")
+
+    return rows, queue_alive
+
+
+def _last_queue_event(dataset):
+    path = QUEUE_LOG_DIR / f"queue_{dataset}.log"
+    if not path.is_file():
+        return ""
+    for raw in reversed(path.read_text(encoding="utf-8", errors="replace").splitlines()):
+        line = raw.strip()
+        if line.startswith(("RUN ", "DONE ", "ALL DONE")):
+            return line
+    return ""
+
+
+def load_fill_status_sets():
+    """Return observed ok keys and latest status for setting-fill datasets."""
+    path = ROOT / "result" / "setting_table_fill" / "status.jsonl"
+    ok_keys = set()
+    latest = {}
+    if not path.is_file():
+        return ok_keys, latest
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        o = json.loads(line)
+        ds = o.get("dataset")
+        kind = o.get("kind")
+        if ds not in ALL_FILL_DATASETS or kind not in {"timing", "acc"}:
+            continue
+        key = (ds, kind, o.get("method_id"))
+        latest[key] = o
+        if o.get("status") in {"ok", "skip"}:
+            ok_keys.add(key)
+    return ok_keys, latest
+
+
+def planned_fill_keys(dataset, have_ft):
+    """Keys the setting-fill runner is expected to produce for one dataset."""
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import run_setting_table_fill as fill_runner
+
+    keys = {
+        (dataset, "acc", job["method_id"])
+        for job in fill_runner.needed_acc_jobs(dataset, have_ft)
+    }
+    keys.update(
+        (dataset, "timing", job["method_id"])
+        for job in fill_runner.needed_timing_jobs(dataset)
+    )
+    return keys
+
+
+def load_existing_tables(path):
+    """Parse previously written dataset tables so missing local logs do not erase cells."""
+    if not path.is_file():
+        return {}
+    by = defaultdict(dict)
+    current = None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.startswith("## "):
+            current = line[3:].strip()
+            continue
+        if current is None or not line.startswith("|"):
+            continue
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 6 or parts[1] not in ORDER:
+            continue
+        vals = []
+        for cell in parts[2:6]:
+            if cell in {"---", "-", ""}:
+                vals.append(None)
+            else:
+                try:
+                    vals.append(float(cell))
+                except ValueError:
+                    vals.append(None)
+        by[current][parts[1]] = {
+            "acc_svm": vals[0],
+            "acc_1pct": vals[1],
+            "acc_5pct": vals[2],
+            "train_s": vals[3],
+        }
+    return by
+
+
+def build_priority_progress(stable_t):
+    ok_keys, latest = load_fill_status_sets()
+    supervisor_alive = _supervisor_alive()
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import run_setting_table_fill as fill_runner
+    have_ft = fill_runner._discover_have_ft()
+    rows = []
+    for ds in ALL_FILL_DATASETS:
+        planned = planned_fill_keys(ds, have_ft)
+        total = len(planned)
+        ok = len(planned & ok_keys)
+        fail = sum(
+            1
+            for key in planned
+            if key not in ok_keys
+            and (latest.get(key) or {}).get("status") == "fail"
+        )
+
+        qpid = _find_queue_pid(ds)
+        active = qpid is not None
+        event = _last_queue_event(ds)
+        if ok >= total and fail == 0:
+            state = "已完成"
+        elif active:
+            desc = _current_job_desc(ds, qpid)
+            state = "运行中：" + desc if desc else "排队中"
+        elif fail > 0:
+            state = "主队列结束，待重跑"
+        elif event.startswith("RUN "):
+            state = "已暂停/中断：" + event[4:]
+        elif supervisor_alive:
+            state = "运行中/排队中"
+        else:
+            state = "待运行"
+
+        rows.append(
+            {
+                "dataset": ds,
+                "ok": ok,
+                "fail": fail,
+                "total": total,
+                "rate": None if total == 0 else ok / total,
+                "state": state,
+            }
+        )
+    return rows
 
 
 def load_prune_timing():
@@ -463,6 +875,7 @@ def main():
         "NATOPS",
         "UWaveGestureLibrary",
         "SelfRegulationSCP1",
+        *PRIORITY_DATASETS,
     ]
     tables = {
         ds: build_dataset(
@@ -471,12 +884,71 @@ def main():
         )
         for ds in datasets
     }
+    existing_tables = load_existing_tables(OUT)
+    for ds, rows in tables.items():
+        previous = existing_tables.get(ds, {})
+        for r in rows:
+            old = previous.get(r["method"], {})
+            for key in ("acc_svm", "acc_1pct", "acc_5pct", "train_s"):
+                if r[key] is None and old.get(key) is not None:
+                    r[key] = old[key]
+        base_train = next(
+            (r["train_s"] for r in rows if r["method"] == "FedAvg"), None
+        )
+        for r in rows:
+            r["x_fedavg"] = (
+                None
+                if r["train_s"] is None or base_train in (None, 0)
+                else r["train_s"] / base_train
+            )
+    progress_rows = build_priority_progress(stable_t)
+    aux_rows, aux_queue_alive = build_first_experiment_aux_progress()
+    updated_at = datetime.now(timezone(timedelta(hours=8))).strftime(
+        "%Y-%m-%d %H:%M:%S +08:00"
+    )
 
     lines = []
     lines.append("# Setting 总表：Dirichlet α=0.1（多源回填版）")
     lines.append("")
     lines.append("> 审计说明见 `data/setting_table_data_audit.md`。")
     lines.append("> **不是所有列同一 run**：SVM / 1% FT / 计时来源不同，已在设定表标明。")
+    lines.append(f"> 最近更新：{updated_at}；`---` 表示尚未完成或暂无数据。")
+    lines.append("")
+    lines.append("## 当前 Setting 回填进度（快照）")
+    lines.append("")
+    lines.append(
+        "> 按 `result/setting_table_fill/status.jsonl` 的 `(dataset, kind, method_id)` 去重统计；"
+        "失败项只有重跑成功后才计入完成。"
+    )
+    lines.append("")
+    lines.append("| Dataset | 已完成 | 失败待重跑 | 计划总数 | 完成率 | 当前状态 |")
+    lines.append("|---|---:|---:|---:|---:|---|")
+    for p in progress_rows:
+        rate = "---" if p["rate"] is None else f"{100.0 * p['rate']:.1f}%"
+        lines.append(
+            f"| {p['dataset']} | {p['ok']} | {p['fail']} | {p['total']} | "
+            f"{rate} | {p['state']} |"
+        )
+    lines.append("")
+    lines.append("## 第一实验其他部分进度（UEA30 / HAR / SleepEDF）")
+    lines.append("")
+    queue_note = (
+        "当前总控队列运行中。"
+        if aux_queue_alive
+        else "总控队列当前未检测到运行，下列缺口需续跑。"
+    )
+    lines.append(
+        "> 总控队列在 Setting 表补齐后自动继续以下实验，不会在 Setting 表处停止。"
+        + queue_note
+    )
+    lines.append("")
+    lines.append("| 实验块 | 已完成 | 计划总数 | 状态 | 说明 |")
+    lines.append("|---|---:|---:|---|---|")
+    for row in aux_rows:
+        lines.append(
+            f"| {row['name']} | {row['done']} | {row['total']} | "
+            f"{row['state']} | {row['detail']} |"
+        )
     lines.append("")
     lines.append("## 设定与来源")
     lines.append("")
@@ -507,11 +979,27 @@ def main():
     lines.append("")
     lines.append("### 仍然真缺 / 进行中")
     lines.append("")
+    legacy_incomplete = [
+        ds
+        for ds, rows in tables.items()
+        if ds not in PRIORITY_DATASETS
+        and any(
+            r[k] is None
+            for r in rows
+            for k in ("acc_svm", "acc_1pct", "acc_5pct", "train_s")
+        )
+    ]
+    if legacy_incomplete:
+        lines.append(
+            "- 旧数据集仍有缺格：" + "、".join(legacy_incomplete) + "；见各表 `---`。"
+        )
+    else:
+        lines.append("- 旧 8 个数据集当前无 `---` 缺格。")
     lines.append(
-        "- **FedBYOL / FedU2 / Orchestra** 的 fill Acc 多格 fail（SSL 下游未写出 1%/SVM），待修后重跑。"
+        "- 全部 12 个 Setting 数据集的完成/失败/运行状态见顶部快照；失败项由总控队列续跑。"
     )
     lines.append(
-        "- HAR / FaceDetection / SelfRegulationSCP1 的剩余 Acc 与计时仍在 `setting_table_fill` 队列中。"
+        "- UEA30 / HAR / SleepEDF 的完成情况见上方快照；缺口由总控队列在 Setting 表之后继续执行。"
     )
     lines.append(
         "- 总表 **Epilepsy** ≠ `fine_tuning_Epilepsy.md` 的 **Epilepsy-TSTCC**，故未混填。"
@@ -519,6 +1007,12 @@ def main():
     lines.append(
         "- joint / mass：暂不展示（落地路径为 spread）。"
     )
+    for p in progress_rows:
+        if p["ok"] < p["total"] or p["fail"]:
+            lines.append(
+                f"- **{p['dataset']}**：已完成 {p['ok']}/{p['total']}，"
+                f"失败待重跑 {p['fail']}；{p['state']}。"
+            )
     lines.append("")
 
     lines.append("## 覆盖一览")
@@ -531,10 +1025,21 @@ def main():
         def has(pred):
             return any(pred(r) for r in rows)
 
+        base1_flags = [
+            r["acc_1pct"] is not None
+            for r in rows
+            if r["method"] in {"FedAvg", "FedBYOL", "FedU2"}
+        ]
+        base1_cell = (
+            "Y"
+            if base1_flags and all(base1_flags)
+            else ("partial" if any(base1_flags) else "N")
+        )
+
         lines.append(
             f"| {ds} | "
             f"{'Y' if has(lambda r: r['method']=='FedAvg' and r['acc_svm'] is not None) else 'N'} | "
-            f"{'Y' if has(lambda r: r['method'] in {'FedAvg','FedBYOL','FedU2'} and r['acc_1pct'] is not None) else 'partial/N'} | "
+            f"{base1_cell} | "
             f"{'Y' if has(lambda r: r['method']=='FedCSL spread ρ=0.50' and r['acc_1pct'] is not None) else 'N'} | "
             f"{'Y' if has(lambda r: r['method']=='FedAvg' and r['train_s'] is not None) else 'N'} | "
             f"{'Y' if has(lambda r: r['method']=='FedCSL spread ρ=0.875' and r['train_s'] is not None) else 'N'} |"
@@ -570,6 +1075,19 @@ def main():
         "SelfRegulationSCP1": (
             "1%：discover；SVM：discover last-round；Train：队列中。"
         ),
+        "PenDigits": (
+            "K=10，20r last-round SVM + 1%/5% FT；Train：stable 基线 + fill spread ρ。"
+        ),
+        "Heartbeat": (
+            "K=10，20r last-round SVM + 1%/5% FT；Train：stable 缺省，由 fill timing 回填。"
+        ),
+        "HandMovementDirection": (
+            "K=10，20r last-round SVM + 1%/5% FT；Train：stable 基线 + fill spread ρ。"
+        ),
+        "PEMS-SF": (
+            "K=10，20r last-round SVM + 1%/5% FT；Train：stable 缺省，由 fill timing 回填；"
+            "1% 的 FedAvg 参考早期 UEA30 sweep。"
+        ),
     }
 
     for ds, rows in tables.items():
@@ -582,7 +1100,16 @@ def main():
 
     OUT.write_text("\n".join(lines) + "\n", encoding="utf-8")
     OUT_JSON.write_text(
-        json.dumps({"tables": tables}, ensure_ascii=False, indent=2),
+        json.dumps(
+            {
+                "updated_at": updated_at,
+                "progress": progress_rows,
+                "aux_progress": aux_rows,
+                "tables": tables,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
         encoding="utf-8",
     )
     print(f"wrote {OUT}")

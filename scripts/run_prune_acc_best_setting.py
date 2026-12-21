@@ -9,7 +9,7 @@ Best setting (= scalecl_transfer FedCSL joint_scale):
   --enable-scale-cl --loss-scale-global-weight 2.0
   --disable-joint-kd --disable-scale-kd --disable-acf
   --loss-scale-local-weight 0
-  K=10, 20r, α=0.1, seed=42, e=1; Acc 1%/5%/100% = linear probe (not SVM)
+  K=10, 20r, α=0.1, seed=42, e=1, SVM last-round + FT 1%/5%
 """
 from __future__ import annotations
 
@@ -45,6 +45,9 @@ K = 10
 FT_RATIOS = "0.01,0.05,1.0"  # Acc 1%/5%/100% = linear probe (not SVM)
 
 LOW_MEM = {
+    "FingerMovements": {"workers": "2", "batch": "32"},
+    "ArticularyWordRecognition": {"workers": "2", "batch": "32"},
+    "SelfRegulationSCP2": {"workers": "1", "batch": "32"},
     "SelfRegulationSCP1": {"workers": "2", "batch": "16"},
     "LSST": {"workers": "3", "batch": "32"},
     # Match extra20r HMD Acc runs (batch 16, workers 2).
@@ -232,9 +235,9 @@ def build_cmd(dataset: str, method_id: str, rho: float | None) -> tuple[list[str
     return cmd, log_path
 
 
-def jobs() -> list[dict]:
+def jobs(datasets: list[str] | None = None) -> list[dict]:
     out = []
-    for ds in DATASETS:
+    for ds in (datasets or DATASETS):
         out.append({"dataset": ds, "method_id": "fedcsl_full", "rho": None})
         for rho in RHOS:
             out.append({"dataset": ds, "method_id": _spread_id(rho), "rho": rho})
@@ -256,7 +259,7 @@ def _row_from_status_or_log(o: dict) -> dict:
     return o
 
 
-def write_summary() -> Path:
+def write_summary(datasets: list[str] | None = None) -> Path:
     rows: dict[tuple[str, str], dict] = {}
     if STATUS.is_file():
         for line in STATUS.read_text(encoding="utf-8").splitlines():
@@ -268,18 +271,17 @@ def write_summary() -> Path:
         "# Prune Acc under best FedCSL setting (joint_scale)",
         "",
         "Protocol: configACF + JointCL+ScaleCL (w_j=1, w_sg=2), KD/ACF off, "
-        "K=10, 20r, α=0.1, seed=42; Acc 1%/5%/100% = linear probe × 3 seeds.",
-        "Acc100% is FT ratio 1.0 linear probe — not last-round SVM.",
+        "K=10, 20r, α=0.1, seed=42, SVM last-round, FT 1%/5%/100% × 3 seeds.",
         "Output only — paper tables NOT updated.",
         "",
         "Compare vs old setting_master (tuned yaml + ACF/KD, tiny scale weights).",
         "",
     ]
-    for ds in DATASETS:
+    for ds in (datasets or DATASETS):
         lines.append(f"## {ds}")
         lines.append("")
-        lines.append("| Method | FT 1% | FT 5% | Acc100% | wall_s |")
-        lines.append("|---|---:|---:|---:|---:|")
+        lines.append("| Method | FT 1% | FT 5% | FT 100% | SVM | wall_s |")
+        lines.append("|---|---:|---:|---:|---:|---:|")
         for mid in ["fedcsl_full"] + [_spread_id(r) for r in RHOS]:
             o = rows.get((ds, mid))
             if o is None:
@@ -288,13 +290,14 @@ def write_summary() -> Path:
             ft1 = o.get("ft1p_mean")
             ft5 = o.get("ft5p_mean")
             ft100 = o.get("ft100p_mean")
+            svm = o.get("svm_last")
             wall = o.get("wall_sec")
 
             def fmt(x):
                 return "—" if x is None else f"{x:.4f}"
 
             lines.append(
-                f"| {mid} | {fmt(ft1)} | {fmt(ft5)} | {fmt(ft100)} | "
+                f"| {mid} | {fmt(ft1)} | {fmt(ft5)} | {fmt(ft100)} | {fmt(svm)} | "
                 f"{'—' if wall is None else wall} |"
             )
         lines.append("")
@@ -304,16 +307,26 @@ def write_summary() -> Path:
 
 
 def main() -> int:
+    global OUT, LOG_DIR, STATUS
     ap = argparse.ArgumentParser()
     ap.add_argument("--datasets", default=",".join(DATASETS))
+    ap.add_argument("--out-dir", default=str(OUT),
+                    help="Output dir for status/logs/summary (default: result/prune_acc_best_setting)")
     ap.add_argument("--skip-full", action="store_true",
                     help="Only run sax_spread ρ sweep (reuse existing full elsewhere)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
+    OUT = Path(args.out_dir)
+    if not OUT.is_absolute():
+        OUT = ROOT / OUT
+    LOG_DIR = OUT / "logs"
+    STATUS = OUT / "status.jsonl"
     ds_filter = {x.strip() for x in args.datasets.split(",") if x.strip()}
+    selected = [d for d in DATASETS if d in ds_filter]
+    selected += sorted(ds_filter - set(selected))
     done = load_done()
     todo = []
-    for j in jobs():
+    for j in jobs(selected):
         if j["dataset"] not in ds_filter:
             continue
         if args.skip_full and j["method_id"] == "fedcsl_full":
@@ -363,7 +376,7 @@ def main() -> int:
             f"wall={rec['wall_sec']}s",
             flush=True,
         )
-    summary = write_summary()
+    summary = write_summary(selected)
     print(f"summary -> {summary}", flush=True)
     return 0
 

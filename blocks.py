@@ -23,6 +23,153 @@ _EUCLID_CDIST_MODE = (
 _CAPACITY_SLOT_COMPUTE = os.environ.get("FEDCSL_CAPACITY_SLOT_COMPUTE", "active").strip().lower()
 
 
+# ---------------------------------------------------------------------------
+# Scalar Shapelet mask support (zero_fill / skipmask)
+# ---------------------------------------------------------------------------
+_SCALAR_MASK_MODES = ("zero_fill", "skipmask")
+
+
+def normalize_scalar_mask_mode(mode):
+    value = str(mode or "zero_fill").strip().lower()
+    if value not in _SCALAR_MASK_MODES:
+        raise ValueError(
+            f"unsupported scalar mask mode {mode!r}; expected one of {_SCALAR_MASK_MODES}"
+        )
+    return value
+
+
+def _scalar_mask_slot_chunks(total_windows, kept_coords, max_elements=4_000_000):
+    """Pick a window chunk size keeping one gathered slot below ``max_elements``."""
+    kept = max(1, int(kept_coords))
+    per_window = max(1, int(total_windows) * kept)
+    if per_window <= max_elements:
+        return max(1, int(total_windows))
+    return max(1, int(max_elements // kept))
+
+
+def _gather_windows_flat(x_win, idx_flat, window_start, window_count):
+    """Gather only kept ``(channel, time)`` coordinates from folded windows.
+
+    ``x_win`` has shape ``[B, C, W, L]``.  ``idx_flat`` contains flattened
+    ``c * L + t`` coordinates.  Returns ``[B, K * Wc]`` for the selected
+    window chunk without materialising the full ``[B, W, C * L]`` tensor.
+    """
+    batch, channels, windows, length = x_win.shape
+    x_flat = x_win.reshape(batch, channels * windows * length)
+    dev = x_win.device
+    idx = idx_flat.to(device=dev, dtype=torch.long)
+    channel = torch.div(idx, length, rounding_mode="floor")
+    offset = idx - channel * length
+    w_idx = torch.arange(
+        int(window_start), int(window_start + window_count), device=dev, dtype=torch.long
+    )
+    flat_idx = (channel[:, None] * int(windows) + w_idx[None, :]) * int(length) + offset[:, None]
+    flat_idx = flat_idx.reshape(1, -1).expand(int(batch), -1)
+    return torch.gather(x_flat, 1, flat_idx)  # [B, K * Wc]
+
+
+class _ScalarMaskBlockMixin:
+    """Per-block scalar mask metadata shared by the three distance blocks."""
+
+    def _init_scalar_mask_state(self):
+        self._scalar_mask = None
+        self._scalar_mask_mode = "zero_fill"
+        self._scalar_mask_all_true = True
+        self._scalar_mask_slots = None
+
+    def set_scalar_mask(self, mask, mask_mode="zero_fill", *, slot_axis=1):
+        mode = normalize_scalar_mask_mode(mask_mode)
+        slot_axis = int(getattr(self, "_scalar_mask_slot_axis", slot_axis))
+        expected_shape = self._scalar_mask_shape()
+        if mask is None:
+            self._scalar_mask = None
+            self._scalar_mask_mode = mode
+            self._scalar_mask_all_true = True
+            self._scalar_mask_slots = None
+            return
+        tensor = torch.as_tensor(mask, dtype=torch.bool).detach().cpu().clone()
+        if tuple(tensor.shape) != tuple(expected_shape):
+            raise ValueError(
+                f"scalar mask shape {tuple(tensor.shape)} != block shape {tuple(expected_shape)}"
+            )
+        all_true = bool(torch.all(tensor).item())
+        self._scalar_mask = tensor
+        self._scalar_mask_mode = mode
+        self._scalar_mask_all_true = all_true
+        self._scalar_mask_slots = None
+        if mode == "skipmask" and not all_true:
+            slots = []
+            num_slots = int(tensor.shape[slot_axis])
+            for slot_index in range(num_slots):
+                if slot_axis == 1:
+                    flat = tensor[:, slot_index, :].reshape(-1)
+                else:
+                    flat = tensor[slot_index].reshape(-1)
+                kept = int(flat.sum().item())
+                if kept == 0:
+                    slots.append(("empty", None))
+                elif kept == int(flat.numel()):
+                    slots.append(("full", None))
+                else:
+                    indices = torch.nonzero(flat, as_tuple=False).reshape(-1).to(torch.int32)
+                    slots.append(("partial", indices))
+            self._scalar_mask_slots = slots
+
+    def _scalar_mask_shape(self):
+        raise NotImplementedError
+
+    def _skipmask_slots(self, active_slots):
+        if self._scalar_mask is None or self._scalar_mask_mode != "skipmask":
+            return None
+        if self._scalar_mask_all_true:
+            return None
+        if self._scalar_mask_slots is None:
+            return None
+        return self._scalar_mask_slots[: int(active_slots)]
+
+
+def iter_scalar_mask_blocks(model):
+    """Yield ``(module_name, block)`` for shapelet distance blocks with mask support."""
+    for name, module in model.named_modules():
+        if isinstance(
+            module,
+            (MinEuclideanDistBlock, MaxCosineSimilarityBlock, MaxCrossCorrelationBlock),
+        ):
+            yield str(name), module
+
+
+def copy_scalar_mask_metadata(src_model, dst_model):
+    """Copy scalar-mask metadata from one model tree to another by module name."""
+    src_blocks = list(iter_scalar_mask_blocks(src_model))
+    dst_blocks = dict(iter_scalar_mask_blocks(dst_model))
+    copied = 0
+    for src_name, src_block in src_blocks:
+        dst_block = dst_blocks.get(src_name)
+        if dst_block is None:
+            suffix = src_name
+            if suffix.startswith("encoder."):
+                suffix = suffix[len("encoder."):]
+            elif suffix.startswith("target_encoder."):
+                suffix = suffix[len("target_encoder."):]
+            candidates = [
+                name
+                for name in dst_blocks
+                if name == suffix
+                or name.endswith("." + suffix)
+                or name.startswith("encoder." + suffix)
+                or name.startswith("target_encoder." + suffix)
+            ]
+            if len(candidates) == 1:
+                dst_block = dst_blocks[candidates[0]]
+        if dst_block is None:
+            continue
+        mask = getattr(src_block, "_scalar_mask", None)
+        mode = getattr(src_block, "_scalar_mask_mode", "zero_fill")
+        dst_block.set_scalar_mask(mask, mode)
+        copied += 1
+    return copied
+
+
 def _resolve_device(to_cuda=True, device=None):
     if device is not None:
         return torch.device(device)
@@ -38,6 +185,14 @@ def mix_slot_widths(m, num_slots):
     """容量 m -> (eu, co, cc) 三分支活跃槽数；与 __init__ 的 40 -> 13/13/14 拆分同源。"""
     m = max(0, min(int(m), int(num_slots)))
     return m // 3, m // 3, m - 2 * (m // 3)
+
+
+def default_mix_branch_counts(shapelets_size_and_len):
+    """返回与完整 mix encoder 一致的 (eu, co, cc) 分支槽数。"""
+    return OrderedDict(
+        (int(length), tuple(int(v) for v in mix_slot_widths(total, total)))
+        for length, total in shapelets_size_and_len.items()
+    )
 
 
 def _capacity_ratio_from_filename(csv_path):
@@ -274,7 +429,7 @@ class _BwRangeOut(torch.autograd.Function):
         return grad_output, None
 
 
-class MinEuclideanDistBlock(nn.Module):
+class MinEuclideanDistBlock(_ScalarMaskBlockMixin, nn.Module):
 
     def __init__(self, shapelets_size, num_shapelets, in_channels=1, to_cuda=True, device=None):
         super(MinEuclideanDistBlock, self).__init__()
@@ -301,6 +456,11 @@ class MinEuclideanDistBlock(nn.Module):
         self.shapelets = nn.Parameter(shapelets.contiguous())
         # otherwise gradients will not be backpropagated
         self.shapelets.retain_grad()
+        self._init_scalar_mask_state()
+        self._scalar_mask_slot_axis = 1
+
+    def _scalar_mask_shape(self):
+        return tuple(self.shapelets.shape)
 
     @property
     def peak_mem_measured(self) -> bool:
@@ -345,6 +505,18 @@ class MinEuclideanDistBlock(nn.Module):
             # [B,1,num_shapelets] 全零，与掩码路径非活跃槽一致
             return x.new_zeros(x.shape[0], 1, self.num_shapelets)
 
+        skip_slots = self._skipmask_slots(k)
+        if skip_slots is not None:
+            x_win = x.unfold(2, self.shapelets_size, 1).contiguous()
+            out = self._forward_skipmask(x_win, skip_slots, k)
+            if self.to_cuda and not self._peak_mem_measured:
+                torch.cuda.synchronize(self.device)
+                self._peak_mem_delta_bytes = max(
+                    int(torch.cuda.max_memory_allocated(self.device) - pre_mem), 0
+                )
+                self._peak_mem_measured = True
+            return out
+
         # unfold time series to emulate sliding window
         x = x.unfold(2, self.shapelets_size, 1).contiguous()
 
@@ -377,11 +549,55 @@ class MinEuclideanDistBlock(nn.Module):
 
         return x
 
+    def _forward_skipmask(self, x_win, slots, k):
+        """Euclidean distance over only retained scalar coordinates per slot."""
+        batch, channels, windows, length = x_win.shape
+        dev = x_win.device
+        out = x_win.new_zeros(batch, 1, self.num_shapelets)
+        full_slots = [idx for idx, (kind, _coords) in enumerate(slots) if kind == "full"]
+        if full_slots:
+            full_idx = torch.tensor(full_slots, device=dev, dtype=torch.long)
+            sf = self.shapelets.index_select(1, full_idx)
+            dist = torch.cdist(x_win, sf, p=2, compute_mode=_EUCLID_CDIST_MODE)
+            dist = torch.sum(dist, dim=1, keepdim=True).transpose(2, 3)
+            vals, _ = torch.min(dist, 3)
+            out[:, :, full_idx] = vals
+
+        for slot_idx, (kind, flat_idx) in enumerate(slots):
+            if kind != "partial":
+                continue
+            kept = int(flat_idx.numel())
+            channel = torch.div(flat_idx, int(length), rounding_mode="floor")
+            channel_dev = channel.to(device=dev, dtype=torch.long)
+            s_flat = self.shapelets[:, slot_idx, :].contiguous().reshape(-1)
+            s_sel = s_flat.index_select(
+                0, flat_idx.to(device=s_flat.device, dtype=torch.long)
+            )
+            chunk = int(_scalar_mask_slot_chunks(windows, kept))
+            best = None
+            for start in range(0, int(windows), chunk):
+                count = min(chunk, int(windows) - start)
+                xs = _gather_windows_flat(x_win, flat_idx, start, count)
+                xs = xs.reshape(batch, kept, count).transpose(1, 2)
+                diff2 = (xs - s_sel.view(1, 1, kept)).pow(2)
+                per_channel = x_win.new_zeros(batch, count, channels)
+                per_channel.scatter_add_(
+                    2,
+                    channel_dev.view(1, 1, kept).expand(batch, count, kept),
+                    diff2,
+                )
+                dist = torch.sqrt(per_channel.clamp_min(0.0)).sum(dim=2)
+                chunk_min = dist.min(dim=1).values
+                best = chunk_min if best is None else torch.minimum(best, chunk_min)
+            if best is not None:
+                out[:, 0, slot_idx] = best
+        return out
+
 
 
 
 # 每个block 负责一个 scale的40个shapelets
-class MaxCosineSimilarityBlock(nn.Module):
+class MaxCosineSimilarityBlock(_ScalarMaskBlockMixin, nn.Module):
 
     def __init__(self, shapelets_size, num_shapelets, in_channels=1, to_cuda=True, device=None):
         super(MaxCosineSimilarityBlock, self).__init__()
@@ -411,12 +627,17 @@ class MaxCosineSimilarityBlock(nn.Module):
         self.shapelets = nn.Parameter(shapelets.contiguous())
         # otherwise gradients will not be backpropagated
         self.shapelets.retain_grad()
+        self._init_scalar_mask_state()
+        self._scalar_mask_slot_axis = 1
 
 
         # mmoe 专属，增加mlp
         self.prodictor = nn.Sequential(nn.Linear(self.num_shapelets, self.num_shapelets),
                                         nn.ReLU(),
                                         nn.Linear(self.num_shapelets, self.num_shapelets))
+
+    def _scalar_mask_shape(self):
+        return tuple(self.shapelets.shape)
 
     @property
     def peak_mem_measured(self) -> bool:
@@ -456,6 +677,18 @@ class MaxCosineSimilarityBlock(nn.Module):
         k = max(0, min(k, self.num_shapelets))
         if k == 0:
             return x.new_zeros(x.shape[0], 1, self.num_shapelets)
+
+        skip_slots = self._skipmask_slots(k)
+        if skip_slots is not None:
+            x_win = x.unfold(2, self.shapelets_size, 1).contiguous()
+            out = self._forward_skipmask(x_win, skip_slots, k)
+            if self.to_cuda and not self._peak_mem_measured:
+                torch.cuda.synchronize(self.device)
+                self._peak_mem_delta_bytes = max(
+                    int(torch.cuda.max_memory_allocated(self.device) - pre_mem), 0
+                )
+                self._peak_mem_measured = True
+            return out
 
         x = x.unfold(2, self.shapelets_size, 1).contiguous()
 
@@ -491,10 +724,74 @@ class MaxCosineSimilarityBlock(nn.Module):
 
         return x
 
+    def _forward_skipmask(self, x_win, slots, k):
+        """Cosine similarity over only retained scalar coordinates per slot."""
+        batch, channels, windows, length = x_win.shape
+        dev = x_win.device
+        out = x_win.new_zeros(batch, 1, self.num_shapelets)
+        full_slots = [idx for idx, (kind, _coords) in enumerate(slots) if kind == "full"]
+        if full_slots:
+            full_idx = torch.tensor(full_slots, device=dev, dtype=torch.long)
+            x_norm = x_win / x_win.norm(p=2, dim=3, keepdim=True).clamp(min=1e-8)
+            sf = self.shapelets.index_select(1, full_idx)
+            s_norm = sf / sf.norm(p=2, dim=2, keepdim=True).clamp(min=1e-8)
+            vals = torch.matmul(x_norm, s_norm.transpose(1, 2))
+            vals = torch.sum(vals, dim=1, keepdim=True).transpose(2, 3) / float(channels)
+            vals = self.relu(vals)
+            vals, _ = torch.max(vals, 3)
+            out[:, :, full_idx] = vals
+
+        for slot_idx, (kind, flat_idx) in enumerate(slots):
+            if kind != "partial":
+                continue
+            kept = int(flat_idx.numel())
+            channel = torch.div(flat_idx, int(length), rounding_mode="floor")
+            channel_dev = channel.to(device=dev, dtype=torch.long)
+            channel_expand = channel_dev.view(1, 1, kept)
+            s_flat = self.shapelets[:, slot_idx, :].contiguous().reshape(-1)
+            s_sel = s_flat.index_select(
+                0, flat_idx.to(device=s_flat.device, dtype=torch.long)
+            )
+            s_sq = x_win.new_zeros(channels)
+            s_sq.scatter_add_(0, channel_dev, s_sel.pow(2))
+            s_den = torch.sqrt(s_sq.clamp_min(0.0)).clamp_min(1e-8).index_select(0, channel_dev)
+            s_unit = s_sel / s_den
+            chunk = int(_scalar_mask_slot_chunks(windows, kept))
+            best = None
+            for start in range(0, int(windows), chunk):
+                count = min(chunk, int(windows) - start)
+                xs = _gather_windows_flat(x_win, flat_idx, start, count)
+                xs = xs.reshape(batch, kept, count).transpose(1, 2)
+                x_sq = x_win.new_zeros(batch, count, channels)
+                x_sq.scatter_add_(
+                    2,
+                    channel_expand.expand(batch, count, kept),
+                    xs.pow(2),
+                )
+                x_den = torch.sqrt(x_sq.clamp_min(0.0)).clamp_min(1e-8)
+                x_den = torch.gather(
+                    x_den,
+                    2,
+                    channel_expand.expand(batch, count, kept),
+                )
+                products = (xs / x_den) * s_unit.view(1, 1, kept)
+                per_channel = x_win.new_zeros(batch, count, channels)
+                per_channel.scatter_add_(
+                    2,
+                    channel_expand.expand(batch, count, kept),
+                    products,
+                )
+                dots = self.relu(per_channel.sum(dim=2) / float(channels))
+                chunk_max = dots.max(dim=1).values
+                best = chunk_max if best is None else torch.maximum(best, chunk_max)
+            if best is not None:
+                out[:, 0, slot_idx] = best
+        return out
 
 
 
-class MaxCrossCorrelationBlock(nn.Module):
+
+class MaxCrossCorrelationBlock(_ScalarMaskBlockMixin, nn.Module):
 
     def __init__(self, shapelets_size, num_shapelets, in_channels=1, to_cuda=True, device=None):
         super(MaxCrossCorrelationBlock, self).__init__()
@@ -515,6 +812,11 @@ class MaxCrossCorrelationBlock(nn.Module):
 
         if self.to_cuda:
             self.to(self.device)
+        self._init_scalar_mask_state()
+        self._scalar_mask_slot_axis = 0
+
+    def _scalar_mask_shape(self):
+        return tuple(self.shapelets.weight.shape)
 
     @property
     def peak_mem_measured(self) -> bool:
@@ -554,6 +856,18 @@ class MaxCrossCorrelationBlock(nn.Module):
         k = max(0, min(k, self.num_shapelets))
         if k == 0:
             return x.new_zeros(x.shape[0], 1, self.num_shapelets)
+
+        skip_slots = self._skipmask_slots(k)
+        if skip_slots is not None:
+            x_win = x.unfold(2, self.shapelets_size, 1).contiguous()
+            out = self._forward_skipmask(x, x_win, skip_slots, k, masking=masking)
+            if self.to_cuda and not self._peak_mem_measured:
+                torch.cuda.synchronize(self.device)
+                self._peak_mem_delta_bytes = max(
+                    int(torch.cuda.max_memory_allocated(self.device) - pre_mem), 0
+                )
+                self._peak_mem_measured = True
+            return out
 
         if k == self.num_shapelets:
             x = self.shapelets(x)
@@ -592,6 +906,67 @@ class MaxCrossCorrelationBlock(nn.Module):
             self._peak_mem_measured = True
 
         return x
+
+    def _forward_skipmask(self, x, x_win, slots, k, masking=False):
+        """Cross-correlation over only retained kernel coordinates per filter."""
+        batch, channels, windows, length = x_win.shape
+        dev = x_win.device
+        out = x_win.new_zeros(batch, 1, self.num_shapelets)
+        bin_mask = (
+            generate_binomial_mask((batch, 1, int(k), int(windows)), device=dev)
+            if masking
+            else None
+        )
+        full_slots = [idx for idx, (kind, _coords) in enumerate(slots) if kind == "full"]
+        if full_slots:
+            full_idx = torch.tensor(full_slots, device=dev, dtype=torch.long)
+            weight = self.shapelets.weight.index_select(0, full_idx)
+            bias = (
+                None
+                if self.shapelets.bias is None
+                else self.shapelets.bias.index_select(0, full_idx)
+            )
+            vals = F.conv1d(
+                x,
+                weight,
+                bias,
+                stride=self.shapelets.stride,
+                padding=self.shapelets.padding,
+                dilation=self.shapelets.dilation,
+                groups=self.shapelets.groups,
+            )
+            if bin_mask is not None:
+                vals = vals * bin_mask[:, 0, full_idx.to(dev), :]
+            vals, _ = torch.max(vals, 2, keepdim=True)
+            out[:, :, full_idx] = vals.transpose(2, 1)
+
+        weight_flat = self.shapelets.weight.reshape(self.num_shapelets, -1)
+        for slot_idx, (kind, flat_idx) in enumerate(slots):
+            if kind != "partial":
+                continue
+            kept = int(flat_idx.numel())
+            w_sel = weight_flat[slot_idx].index_select(
+                0, flat_idx.to(device=weight_flat.device, dtype=torch.long)
+            )
+            bias = (
+                x_win.new_zeros(())
+                if self.shapelets.bias is None
+                else self.shapelets.bias[slot_idx]
+            )
+            chunk = int(_scalar_mask_slot_chunks(windows, kept))
+            best = None
+            for start in range(0, int(windows), chunk):
+                count = min(chunk, int(windows) - start)
+                xs = _gather_windows_flat(x_win, flat_idx, start, count)
+                xs = xs.reshape(batch, kept, count)
+                vals = (xs * w_sel.view(1, kept, 1)).sum(dim=1) + bias
+                if bin_mask is not None:
+                    vals = vals * bin_mask[:, 0, slot_idx, start : start + count]
+                chunk_max = vals.max(dim=1).values
+                best = chunk_max if best is None else torch.maximum(best, chunk_max)
+            if best is not None:
+                out[:, 0, slot_idx] = best
+        return out
 
 
 
@@ -651,7 +1026,7 @@ class ShapeletsDistBlocks(nn.Module):
         parts = []
         for block in self.blocks:
             if self.checkpoint and self.dist_measure != 'cross-correlation':
-                parts.append(checkpoint(block, x, masking))
+                parts.append(checkpoint(block, x, masking, use_reentrant=False))
             else:
                 parts.append(self._wrap_block_call(block, x, masking))
         return torch.cat(parts, dim=2) #[8,1,320]
@@ -667,7 +1042,7 @@ class ShapeletsDistBlocks(nn.Module):
         for idx in block_indices:
             block = self.blocks[idx]
             if self.checkpoint and self.dist_measure != 'cross-correlation':
-                parts.append(checkpoint(block, x, masking))
+                parts.append(checkpoint(block, x, masking, use_reentrant=False))
             else:
                 parts.append(self._wrap_block_call(block, x, masking))
         return torch.cat(parts, dim=2)
@@ -686,8 +1061,7 @@ class ShapeletsDistBlocks(nn.Module):
             for idx in block_indices:
                 block = self.blocks[idx]
                 if self.checkpoint and self.dist_measure != 'cross-correlation':
-                    # checkpoint 位置参数：(x, masking, n_active)
-                    parts.append(checkpoint(block, x, masking, n_active))
+                    parts.append(checkpoint(block, x, masking, n_active, use_reentrant=False))
                 else:
                     parts.append(self._wrap_block_call(block, x, masking, n_active=n_active))
         return torch.cat(parts, dim=2)
@@ -933,28 +1307,63 @@ class LearningShapeletsModel(nn.Module):
 class LearningShapeletsModelMixDistances(nn.Module):
 
     def __init__(self, shapelets_size_and_len, in_channels=1, num_classes=2, dist_measure='mix',
-                 to_cuda=True, checkpoint=False, device=None):
+                 to_cuda=True, checkpoint=False, device=None, mix_branch_counts=None):
         super(LearningShapeletsModelMixDistances, self).__init__()
 
         self.checkpoint = checkpoint
         self.device = _resolve_device(to_cuda, device)
         self.to_cuda = self.device.type == "cuda"
-        self.shapelets_size_and_len = shapelets_size_and_len
-        self.num_shapelets = sum(shapelets_size_and_len.values())
+        self.shapelets_size_and_len = OrderedDict(
+            sorted((int(k), int(v)) for k, v in shapelets_size_and_len.items())
+        )
+        self.num_shapelets = sum(self.shapelets_size_and_len.values())
+
+        if mix_branch_counts is None:
+            normalized_counts = default_mix_branch_counts(self.shapelets_size_and_len)
+        else:
+            normalized_counts = OrderedDict(
+                (int(k), tuple(int(v) for v in vals))
+                for k, vals in mix_branch_counts.items()
+            )
+            if sorted(normalized_counts) != sorted(self.shapelets_size_and_len):
+                raise ValueError(
+                    f"mix_branch_counts scales {sorted(normalized_counts)} != "
+                    f"shapelets_size_and_len scales {sorted(self.shapelets_size_and_len)}"
+                )
+            for length, total in self.shapelets_size_and_len.items():
+                counts = normalized_counts[length]
+                if len(counts) != 3 or min(counts) < 0 or sum(counts) != int(total):
+                    raise ValueError(
+                        f"scale {length}: mix_branch_counts={counts} must be 3 non-negative "
+                        f"counts summing to {total}"
+                    )
+        self.mix_branch_counts = OrderedDict(
+            (length, normalized_counts[length]) for length in self.shapelets_size_and_len
+        )
+        self._mix_branch_widths = [self.mix_branch_counts[length] for length in self.shapelets_size_and_len]
+        eu_widths = OrderedDict(
+            (length, int(counts[0])) for length, counts in self.mix_branch_counts.items()
+        )
+        co_widths = OrderedDict(
+            (length, int(counts[1])) for length, counts in self.mix_branch_counts.items()
+        )
+        cc_widths = OrderedDict(
+            (length, int(counts[2])) for length, counts in self.mix_branch_counts.items()
+        )
 
         self.shapelets_euclidean = ShapeletsDistBlocks(in_channels=in_channels,
-                                                    shapelets_size_and_len={item[0]: item[1] // 3 for item in shapelets_size_and_len.items()},
+                                                    shapelets_size_and_len=eu_widths,
                                                     dist_measure='euclidean', to_cuda=self.to_cuda,
                                                     checkpoint=checkpoint, device=self.device)
 
 
         self.shapelets_cosine = ShapeletsDistBlocks(in_channels=in_channels,
-                                                    shapelets_size_and_len={item[0]: item[1] // 3 for item in shapelets_size_and_len.items()},
+                                                    shapelets_size_and_len=co_widths,
                                                     dist_measure='cosine', to_cuda=self.to_cuda,
                                                     checkpoint=checkpoint, device=self.device)
 
         self.shapelets_cross_correlation = ShapeletsDistBlocks(in_channels=in_channels,
-                                                    shapelets_size_and_len={item[0]: item[1] - 2 * (item[1] // 3) for item in shapelets_size_and_len.items()},
+                                                    shapelets_size_and_len=cc_widths,
                                                     dist_measure='cross-correlation', to_cuda=self.to_cuda,
                                                     checkpoint=checkpoint, device=self.device)
 
@@ -967,10 +1376,11 @@ class LearningShapeletsModelMixDistances(nn.Module):
                                               #nn.Linear(self.num_shapelets, 128)
                                         )
 
-        _n12 = sum(num // 3 for num in self.shapelets_size_and_len.values())
-        _n3 = sum(num - 2 * (num // 3) for num in self.shapelets_size_and_len.values())
-        self.ln1 = nn.LayerNorm(_n12)
-        self.ln2 = nn.LayerNorm(_n12)
+        _neu = sum(int(counts[0]) for counts in self.mix_branch_counts.values())
+        _nco = sum(int(counts[1]) for counts in self.mix_branch_counts.values())
+        _n3 = sum(int(counts[2]) for counts in self.mix_branch_counts.values())
+        self.ln1 = nn.LayerNorm(_neu)
+        self.ln2 = nn.LayerNorm(_nco)
         self.ln3 = nn.LayerNorm(_n3)
 
         self.projection2 = nn.Sequential(nn.Linear(self.num_shapelets, 256),
@@ -1080,18 +1490,16 @@ class LearningShapeletsModelMixDistances(nn.Module):
             "per_branch": per_branch,
         }
 
-    @staticmethod
-    def _split_mix_branch_flat(flat, selected_scales_int, branch, shapelets_size_and_len):
+    def _split_mix_branch_flat(self, flat, selected_scales_int, branch, shapelets_size_and_len=None):
         """将某分支上「所选尺度按顺序拼接」的向量切回各尺度行片段。"""
-        dims = list(shapelets_size_and_len.values())
         parts = []
         offset = 0
         for si in selected_scales_int:
-            num = dims[int(si)]
+            counts = self._mix_branch_widths[int(si)]
             if branch in ("eu", "co"):
-                w = num // 3
+                w = int(counts[0 if branch == "eu" else 1])
             elif branch == "cc":
-                w = num - 2 * (num // 3)
+                w = int(counts[2])
             else:
                 raise ValueError(branch)
             parts.append(flat[:, offset : offset + w])
@@ -1109,11 +1517,9 @@ class LearningShapeletsModelMixDistances(nn.Module):
         （来自容量计划的 m，经 mix_slot_widths 拆分）。返回三分支各一维 bool 掩码，
         顺序与 forward_subset 输出的拼接顺序一致。
         """
-        dims = list(self.shapelets_size_and_len.values())  # 与 _split_mix_branch_flat 同源：按尺度位置索引
         parts = {"eu": [], "co": [], "cc": []}
         for si in scales_int:
-            num = int(dims[int(si)])
-            caps = (num // 3, num // 3, num - 2 * (num // 3))
+            caps = self._mix_branch_widths[int(si)]
             tri = slot_masks.get(int(si), (0, 0, 0))
             widths = tuple(max(0, min(int(v), cap)) for v, cap in zip(tri, caps))
             for key, cap, w in zip(("eu", "co", "cc"), caps, widths):
@@ -1143,11 +1549,9 @@ class LearningShapeletsModelMixDistances(nn.Module):
             and os.environ.get("FEDCSL_CAPACITY_SLOT_COMPUTE", "active").strip().lower() in {"active", "1", "true", "yes", "on"}
         )
         if use_active:
-            dims = list(self.shapelets_size_and_len.values())
             eu_widths, co_widths, cc_widths = [], [], []
             for si in scales_int:
-                num = int(dims[int(si)])
-                caps = (num // 3, num // 3, num - 2 * (num // 3))
+                caps = self._mix_branch_widths[int(si)]
                 tri = slot_masks.get(int(si), (0, 0, 0))
                 widths = tuple(max(0, min(int(v), cap)) for v, cap in zip(tri, caps))
                 eu_widths.append(widths[0])
@@ -1192,9 +1596,9 @@ class LearningShapeletsModelMixDistances(nn.Module):
 
         n_samples = x.shape[0]
         dims = [int(value) for value in self.shapelets_size_and_len.values()]
-        eu_widths = [value // 3 for value in dims]
-        co_widths = [value // 3 for value in dims]
-        cc_widths = [value - 2 * (value // 3) for value in dims]
+        eu_widths = [int(counts[0]) for counts in self._mix_branch_widths]
+        co_widths = [int(counts[1]) for counts in self._mix_branch_widths]
+        cc_widths = [int(counts[2]) for counts in self._mix_branch_widths]
 
         x_out = self.shapelets_euclidean(x, masking)
         x_out = torch.squeeze(x_out, 1)

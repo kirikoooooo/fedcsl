@@ -58,11 +58,12 @@ FILL_FAST_FIRST = [
     "Heartbeat",             # 366ch — complete matrix missing, slow
 ]
 
-# Screen: FedAvg + FedCSL full + SAX rho prune (SCAP).
-# ACF-STFT dual-branch retired 2026-12-17 → archive/.../acf_stft/
+# Screen (2026-12-08): FedAvg + FedCSL full + ACF-STFT baseline + SAX rho prune.
+# No topk / Length-IG / MP (those stay in status.jsonl from earlier runs).
 PHASE_A_METHODS = [
     {"method_id": "fedavg", "kind": "fedavg"},
     {"method_id": "fedcsl_full", "kind": "fedcsl"},
+    {"method_id": "acfstft_topm4", "kind": "spilter_topm", "top_m": 4},
     {"method_id": "sax_spread_r50", "kind": "capacity", "discovery": "sax", "decode": "spread_r50"},
     {"method_id": "sax_joint_r50", "kind": "capacity", "discovery": "sax", "decode": "joint_r50"},
     {"method_id": "sax_mass75_r50", "kind": "capacity", "discovery": "sax", "decode": "mass75_r50"},
@@ -73,7 +74,9 @@ PHASE_B_METHODS = PHASE_A_METHODS
 # High-channel / long-series sets OOMed with 3 workers on 8GB laptop GPU.
 LOW_MEM_DATASETS = {
     "DuckDuckGeese": {"client_workers": 1, "batch_size": 4},
+    "Heartbeat": {"client_workers": 1, "batch_size": 16},
     "PenDigits": {"client_workers": 1, "batch_size": 16},
+    "PEMS-SF": {"client_workers": 1, "batch_size": 16},
     "FaceDetection": {"client_workers": 2, "batch_size": 16},
     "HAR": {"client_workers": 3, "batch_size": 32},
 }
@@ -82,15 +85,6 @@ LOW_MEM_DATASETS = {
 # PenDigits SAX discovery export ran >19h CPU with no CSV; defer whole matrix.
 SKIP_JOBS = {
     ("DuckDuckGeese", "fedcsl_full"): "cuda_oom_full_mix_8gb",
-    ("PenDigits", "fedcsl_full"): "sax_export_too_slow",
-    ("PenDigits", "acfstft_topm4"): "sax_export_too_slow",
-    ("PenDigits", "lengthig_topm4"): "sax_export_too_slow",
-    ("PenDigits", "sax_topk2"): "sax_export_too_slow",
-    ("PenDigits", "sax_topk4"): "sax_export_too_slow",
-    ("PenDigits", "sax_spread_r50"): "sax_export_too_slow",
-    ("PenDigits", "sax_joint_r50"): "sax_export_too_slow",
-    ("PenDigits", "sax_mass75_r50"): "sax_export_too_slow",
-    ("PenDigits", "mp_topk4"): "sax_export_too_slow",
 }
 
 # UEA30 FedAvg heterogeneity 1% FT sweep (Updated: 2026-12-06).
@@ -115,7 +109,10 @@ def _desc(dataset: str, method_id: str, alpha: float) -> str:
 
 
 def _tuned_path(dataset: str) -> Path:
-    return ROOT / "config" / "uea30_fedcsl_tuned" / f"{dataset}.yml"
+    path = ROOT / "config" / "uea30_fedcsl_tuned" / f"{dataset}.yml"
+    if path.is_file():
+        return path
+    return ROOT / "config" / "configUEA30Hetero.yml"
 
 
 def _write_run_config(dataset: str, method_id: str, algo: str) -> Path:
@@ -268,7 +265,7 @@ def _write_table(rows):
         "# Discover + prune screen（20r + 1%）",
         "",
         "主指标是冻结编码器后 1% 线性头（3 seeds）。α=0.1。协议见 `docs/discover_prune_rank_20r1p.md`。",
-        "方法矩阵：**fedavg / fedcsl_full / sax_spread_r50 / sax_joint_r50 / sax_mass75_r50**（ACF-STFT 已归档；不做 topk / Length-IG / MP）。",
+        "方法矩阵：**fedavg / fedcsl_full / acfstft_topm4 / sax_spread_r50 / sax_joint_r50 / sax_mass75_r50**（保留 ACF-STFT 对照；不做 topk / Length-IG / MP）。",
         "优先论文主集 HAR→LSST→FaceDetection；早期 top 臂结果仍在 `status.jsonl`。",
         "UEA 行的 `fedavg` 若未重跑，暂用 UEA30 FedAvg 1% 扫描 α=0.1；主集需实跑。",
         "",

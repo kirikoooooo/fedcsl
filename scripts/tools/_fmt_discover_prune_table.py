@@ -27,7 +27,7 @@ TABLE_ORDER = ORDER + EXTRA
 METHODS = [
     "fedavg",
     "fedcsl_full",
-    # "acfstft_topm4",  # retired 2026-12-17 → archive/.../acf_stft/
+    "acfstft_topm4",
     "sax_spread_r50",
     "sax_joint_r50",
     "sax_mass75_r50",
@@ -96,7 +96,7 @@ lines = [
     "# Discover + prune screen（20r + 1%）",
     "",
     "主指标是冻结编码器后 1% 线性头（3 seeds）。α=0.1。协议见 `docs/discover_prune_rank_20r1p.md`。",
-    "方法矩阵：**fedavg / fedcsl_full / sax_spread_r50 / sax_joint_r50 / sax_mass75_r50**（ACF-STFT 已归档；不做 topk / Length-IG / MP）。",
+    "方法矩阵：**fedavg / fedcsl_full / acfstft_topm4 / sax_spread_r50 / sax_joint_r50 / sax_mass75_r50**（保留 ACF-STFT 对照；不做 topk / Length-IG / MP）。",
     "优先论文主集 HAR→LSST→FaceDetection；早期 top 臂结果仍在 `status.jsonl`。",
     "UEA 行的 `fedavg` 若未重跑，暂用 UEA30 FedAvg 1% 扫描 α=0.1；主集需实跑。",
     "",

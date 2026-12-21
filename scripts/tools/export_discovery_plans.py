@@ -31,6 +31,10 @@ sys.path.insert(0, os.path.join(_REPO_ROOT, "scripts", "tools"))
 
 import discover_capacity as dc  # noqa: E402
 from benchmark_discovery_methods import METHODS, extract_windows_labels  # noqa: E402
+from sax_window_extract import (  # noqa: E402
+    extract_windows_labels_opt,
+    preset_for_dataset,
+)
 
 
 DECODES = (
@@ -82,20 +86,55 @@ def _plan_stats(plans, scale_pool):
 
 
 def export_one(dataset, num_clients, alpha, seed, methods, windows_per_scale,
-               min_cluster_size, eps_percentile, max_cap, out_root):
+               min_cluster_size, eps_percentile, max_cap, out_root,
+               window_mode="auto",
+               sleepedf_train_fraction=0.1,
+               sleepedf_test_fraction=0.2,
+               sleepedf_subset_seed=42):
     np.random.seed(seed + 1)
-    X_all, y_all, X_test, y_test, X_fed, y_fed = dc.load_dataset(dataset, num_clients, alpha)
+    X_all, y_all, X_test, y_test, X_fed, y_fed = dc.load_dataset(
+        dataset,
+        num_clients,
+        alpha,
+        sleepedf_train_fraction=sleepedf_train_fraction,
+        sleepedf_test_fraction=sleepedf_test_fraction,
+        sleepedf_subset_seed=sleepedf_subset_seed,
+    )
     K = len(X_fed)
     T = int(np.asarray(X_all).shape[-1])
     scale_pool = dc.build_scale_pool(T)
     print(f"[export] {dataset} K={K} alpha={alpha} T={T} scales={scale_pool}", flush=True)
 
     rng = np.random.default_rng(seed)
+    sample = np.asarray(X_all[0])
+    channels = 1 if sample.ndim == 1 else int(sample.shape[0])
+    n_train = int(sum(len(x) for x in X_fed))
+    use_opt = window_mode == "fast" or (
+        window_mode == "auto" and (channels >= 200 or n_train * channels >= 200000)
+    )
+    fast_cfg = None
+    if use_opt:
+        fast_cfg = preset_for_dataset(dataset, channels, n_train, T)
+        fast_cfg["cap"] = min(int(fast_cfg.get("cap", windows_per_scale)), int(windows_per_scale))
+        print(
+            f"[export] fast windows channels={channels} n_train={n_train} "
+            f"preset={fast_cfg}",
+            flush=True,
+        )
     windows_by = {}
     t0 = time.perf_counter()
     for k in range(K):
         for s in scale_pool:
-            W, L = extract_windows_labels(X_fed[k], y_fed[k], s, windows_per_scale, rng)
+            if fast_cfg is None:
+                W, L = extract_windows_labels(X_fed[k], y_fed[k], s, windows_per_scale, rng)
+            else:
+                W, L = extract_windows_labels_opt(
+                    X_fed[k], y_fed[k], s, fast_cfg["cap"], rng,
+                    overlap=fast_cfg["overlap"],
+                    example_rate=fast_cfg["example_rate"],
+                    max_examples=fast_cfg["max_examples"],
+                    max_channels=fast_cfg["max_channels"],
+                )
             if W.shape[0] >= min_cluster_size:
                 windows_by[(k, s)] = (W, L)
     print(f"[export] windows {time.perf_counter() - t0:.1f}s  pairs={len(windows_by)}", flush=True)
@@ -175,6 +214,10 @@ def main():
     ap.add_argument("--eps-percentile", type=float, default=10.0)
     ap.add_argument("--max-capacity", type=int, default=40)
     ap.add_argument("--outdir", default=None)
+    ap.add_argument("--window-mode", choices=["auto", "fast", "naive"], default="auto")
+    ap.add_argument("--sleepedf-train-fraction", type=float, default=0.1)
+    ap.add_argument("--sleepedf-test-fraction", type=float, default=0.2)
+    ap.add_argument("--sleepedf-subset-seed", type=int, default=42)
     args = ap.parse_args()
     out_root = args.outdir or os.path.join(_REPO_ROOT, "result", "discovery_plans")
     methods = [m.strip() for m in args.methods.split(",") if m.strip()]
@@ -184,7 +227,10 @@ def main():
         all_rows.extend(export_one(
             args.dataset, args.num_clients, alpha, args.seed, methods,
             args.windows_per_scale, args.min_cluster_size, args.eps_percentile,
-            args.max_capacity, out_root,
+            args.max_capacity, out_root, args.window_mode,
+            args.sleepedf_train_fraction,
+            args.sleepedf_test_fraction,
+            args.sleepedf_subset_seed,
         ))
     # 同 alpha 下完全相同的容量表
     by_alpha = {}

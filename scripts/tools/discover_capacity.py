@@ -50,10 +50,15 @@ import dataset_utils  # noqa: E402
 # 尺度池：与 FedCSL_All.py:2628 完全一致（8 个尺度，长度 0.1T ~ 0.8T）
 # ----------------------------------------------------------------------------
 def build_scale_pool(T):
-    return [
+    lengths = [
         int(i)
         for i in np.linspace(min(128, max(3, int(0.1 * T))), int(0.8 * T), 8, dtype=int)
     ]
+    return sorted(set(lengths))
+
+
+def _unique_scales(scale_pool):
+    return list(OrderedDict.fromkeys(scale_pool))
 
 
 # ----------------------------------------------------------------------------
@@ -228,34 +233,37 @@ def decode_capacity(per_scale, scale_pool, mode="map", tau=0.8):
 #   尺度内取前 m_s 个槽（连续前缀，兼容训练侧分支掩码）。
 # ----------------------------------------------------------------------------
 def decode_budget_capacity(per_scale, scale_pool, max_cap, ratio):
-    R = len(scale_pool)
+    scales = _unique_scales(scale_pool)
+    R = len(scales)
     total_slots = R * max_cap
     B = int(np.ceil((1.0 - float(ratio)) * total_slots))
     if B >= total_slots:
-        return OrderedDict((s, max_cap) for s in scale_pool), set()
+        return OrderedDict((s, max_cap) for s in scales), set()
     if B <= 0:
-        return OrderedDict((s, 0) for s in scale_pool), set(scale_pool)
-    p = {s: float(per_scale[s]["p_s"]) for s in scale_pool}
+        return OrderedDict((s, 0) for s in scales), set(scales)
+    p = {s: float(per_scale[s]["p_s"]) for s in scales}
     p_sum = sum(p.values())
     if p_sum <= 0:  # 无分布信息 → 均匀分配
         base, extra = divmod(B, R)
-        return OrderedDict(
-            (s, base + (1 if i < extra else 0)) for i, s in enumerate(scale_pool)
-        ), set()
-    q = {s: B * p[s] / p_sum for s in scale_pool}
-    m = {s: min(int(np.floor(q[s])), max_cap) for s in scale_pool}
-    rem = {s: q[s] - m[s] for s in scale_pool}
+        plan = OrderedDict(
+            (s, min(int(max_cap), base + (1 if i < extra else 0)))
+            for i, s in enumerate(scales)
+        )
+        return plan, {s for s in scales if plan[s] == 0}
+    q = {s: B * p[s] / p_sum for s in scales}
+    m = {s: min(int(np.floor(q[s])), int(max_cap)) for s in scales}
+    rem = {s: q[s] - m[s] for s in scales}
     left = B - sum(m.values())
-    order = sorted(scale_pool, key=lambda s: (-rem[s], -p[s], s))
+    order = sorted(scales, key=lambda s: (-rem[s], -p[s], s))
     i = 0
-    while left > 0:
+    while left > 0 and i < R * (int(max_cap) + 2):
         s = order[i % R]
         if m[s] < max_cap:
             m[s] += 1
             left -= 1
         i += 1
-    pruned = {s for s in scale_pool if m[s] == 0}
-    return OrderedDict((s, m[s]) for s in scale_pool), pruned
+    pruned = {s for s in scales if m[s] == 0}
+    return OrderedDict((s, m[s]) for s in scales), pruned
 
 
 def allocate_by_weight(weights, scale_pool, max_cap, budget):
@@ -264,27 +272,28 @@ def allocate_by_weight(weights, scale_pool, max_cap, budget):
     权重全 0 时退化为均匀分配。被上限截断后分不完的预算直接丢弃，
     避免在已满的尺度上死循环。返回 (plan, pruned_scales)。
     """
-    R = len(scale_pool)
-    B = int(budget)
+    scales = _unique_scales(scale_pool)
+    R = len(scales)
     cap_total = R * int(max_cap)
+    B = max(0, min(int(budget), cap_total))
     if B >= cap_total:
-        return OrderedDict((s, int(max_cap)) for s in scale_pool), set()
+        return OrderedDict((s, int(max_cap)) for s in scales), set()
     if B <= 0:
-        return OrderedDict((s, 0) for s in scale_pool), set(scale_pool)
-    w = {s: max(0.0, float(weights.get(s, 0.0))) for s in scale_pool}
+        return OrderedDict((s, 0) for s in scales), set(scales)
+    w = {s: max(0.0, float(weights.get(s, 0.0))) for s in scales}
     w_sum = sum(w.values())
     if w_sum <= 0:
         base, extra = divmod(B, R)
         plan = OrderedDict(
             (s, min(int(max_cap), base + (1 if i < extra else 0)))
-            for i, s in enumerate(scale_pool)
+            for i, s in enumerate(scales)
         )
-        return plan, {s for s in scale_pool if plan[s] == 0}
-    q = {s: B * w[s] / w_sum for s in scale_pool}
-    m = {s: min(int(np.floor(q[s])), int(max_cap)) for s in scale_pool}
-    rem = {s: q[s] - m[s] for s in scale_pool}
+        return plan, {s for s in scales if plan[s] == 0}
+    q = {s: B * w[s] / w_sum for s in scales}
+    m = {s: min(int(np.floor(q[s])), int(max_cap)) for s in scales}
+    rem = {s: q[s] - m[s] for s in scales}
     left = B - sum(m.values())
-    order = sorted(scale_pool, key=lambda s: (-rem[s], -w[s], s))
+    order = sorted(scales, key=lambda s: (-rem[s], -w[s], s))
     i = 0
     while left > 0 and i < R * (int(max_cap) + 2):
         s = order[i % R]
@@ -292,8 +301,8 @@ def allocate_by_weight(weights, scale_pool, max_cap, budget):
             m[s] += 1
             left -= 1
         i += 1
-    plan = OrderedDict((s, int(m[s])) for s in scale_pool)
-    return plan, {s for s in scale_pool if plan[s] == 0}
+    plan = OrderedDict((s, int(m[s])) for s in scales)
+    return plan, {s for s in scales if plan[s] == 0}
 
 
 def decode_topk(per_scale, scale_pool, max_cap, k):
@@ -302,9 +311,10 @@ def decode_topk(per_scale, scale_pool, max_cap, k):
     与 ACF-STFT local_top_m 同容量（k=2 → 80 槽，k=4 → 160 槽），
     只把打分从 period_score 换成 discovery 的 p(s)。
     """
-    k = max(1, min(int(k), len(scale_pool)))
+    scales = _unique_scales(scale_pool)
+    k = max(1, min(int(k), len(scales)))
     ranked = sorted(
-        scale_pool,
+        scales,
         key=lambda s: (
             -float(per_scale[s]["p_s"]),
             -int(per_scale[s]["h_hat"]),
@@ -313,8 +323,8 @@ def decode_topk(per_scale, scale_pool, max_cap, k):
         ),
     )
     chosen = set(ranked[:k])
-    plan = OrderedDict((s, int(max_cap) if s in chosen else 0) for s in scale_pool)
-    return plan, set(scale_pool) - chosen
+    plan = OrderedDict((s, int(max_cap) if s in chosen else 0) for s in scales)
+    return plan, set(scales) - chosen
 
 
 def decode_joint_budget(per_scale, scale_pool, max_cap, rho, tau=0.8):
@@ -324,7 +334,7 @@ def decode_joint_budget(per_scale, scale_pool, max_cap, rho, tau=0.8):
     tau 的显著性）和尺度间的边缘 p(s) 同时起作用。rho 语义与 spread 相同。
     """
     raw = decode_capacity(per_scale, scale_pool, mode="cumthr", tau=tau)
-    total = len(scale_pool) * int(max_cap)
+    total = len(_unique_scales(scale_pool)) * int(max_cap)
     B = int(np.ceil((1.0 - float(rho)) * total))
     weights = {s: float(per_scale[s]["p_s"]) * float(raw[s]) for s in scale_pool}
     return allocate_by_weight(weights, scale_pool, max_cap, B)
@@ -335,7 +345,7 @@ def decode_mass_prune(per_scale, scale_pool, max_cap, rho, keep_mass=0.75):
 
     客户端分布越尖，保留的尺度越少（向 top-k 收缩）；越平，保留得越多。
     """
-    total = len(scale_pool) * int(max_cap)
+    total = len(_unique_scales(scale_pool)) * int(max_cap)
     B = int(np.ceil((1.0 - float(rho)) * total))
     ranked = sorted(
         scale_pool,
@@ -456,7 +466,14 @@ def plot_summary(plans_cum, scale_pool, dataset, out_path):
 # ----------------------------------------------------------------------------
 # 数据加载（只读复用 dataset_utils）
 # ----------------------------------------------------------------------------
-def load_dataset(dataset, K, alpha):
+def load_dataset(
+    dataset,
+    K,
+    alpha,
+    sleepedf_train_fraction=0.1,
+    sleepedf_test_fraction=0.2,
+    sleepedf_subset_seed=42,
+):
     # Keep loaders aligned with FedCSL_All.py:
     #   Epilepsy-TSTCC -> LoadDataset_Epilepsy (T≈178)
     #   Epilepsy       -> LoadDataset_UEA     (T≈206)
@@ -464,6 +481,14 @@ def load_dataset(dataset, K, alpha):
         return dataset_utils.LoadDataset_HAR(K, dirchlet_alpha=alpha)
     if dataset == "Epilepsy-TSTCC":
         return dataset_utils.LoadDataset_Epilepsy(K, dirchlet_alpha=alpha)
+    if dataset == "SleepEDF":
+        return dataset_utils.LoadDataset_SleepEDF(
+            K,
+            dirchlet_alpha=alpha,
+            train_fraction=float(sleepedf_train_fraction),
+            test_fraction=float(sleepedf_test_fraction),
+            subset_seed=int(sleepedf_subset_seed),
+        )
     return dataset_utils.LoadDataset_UEA(dataset, K, dirchlet_alpha=alpha)
 
 

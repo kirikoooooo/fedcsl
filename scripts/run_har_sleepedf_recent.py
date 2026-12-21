@@ -603,7 +603,7 @@ def write_summary() -> None:
 
     for dataset, spec in DATASETS.items():
         header = "| Method | " + " | ".join(fmt_alpha(a) for a in ALL_ALPHAS) + " |"
-        divider = "|---|---|" + "|".join("---:" for _ in ALL_ALPHAS) + "|"
+        divider = "|:---|" + "|".join("---:" for _ in ALL_ALPHAS) + "|"
         average_points = {a: cell_mean(dataset, "fedavg", a) for a in ALL_ALPHAS}
         csl_points = {a: cell_mean(dataset, "fedcsl", a) for a in ALL_ALPHAS}
         lines += [

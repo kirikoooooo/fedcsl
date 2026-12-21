@@ -11,9 +11,9 @@ model:
     beta: 0.4
     gamma: 0.5
     loss_base_weight: 1.0
-    loss_joint_weight: 0.0
-    loss_scale_local_weight: 0.0
-    loss_scale_global_weight: 0.0
+    loss_joint_weight: 0.5
+    loss_scale_local_weight: 0.04
+    loss_scale_global_weight: 0.02
 dataset: UWaveGestureLibrary
 algo: fedavg
 federated:
@@ -26,16 +26,16 @@ federated:
   checkpoint_every: 0
   auto_resume: false
 ablation:
-  UseJointKD: false
-  UseJointCL: false
-  UseScaleKD: false
-  UseScaleCL: false
+  UseJointKD: true
+  UseJointCL: true
+  UseScaleKD: true
+  UseScaleCL: true
   UseProdictor: false
   UseMTLHomo: false
-  UseACF: false
+  UseACF: true
   UseDistribution: false
 logPath: ./result/
-description: UEA30_fedcsl_tuned_UWaveGestureLibrary_fedavg_ablation_closed
+description: UEA30_fedcsl_tuned_UWaveGestureLibrary
 evaluation:
   protocol: svm
   svm_c_grid:

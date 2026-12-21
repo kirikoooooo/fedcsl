@@ -27,6 +27,17 @@ from algo.client_selection import make_selector, available_methods
 from algo.contrastive import get_scale_transfer_config, is_scale_transfer_enabled
 from algo.covariate_shift import apply_covariate_shift_from_env
 from algo.scale_allocation import knapsack_lagrangian_assign
+from algo.shapelet_knapsack import (
+    extract_encoder_state,
+    load_plan as load_shapelet_knapsack_plan,
+    unwrap_state_dict,
+    validate_plan_layout,
+)
+from algo.shapelet_scalar_mask import (
+    apply_scalar_masks_to_model,
+    apply_scalar_masks_to_state_dict,
+    load_scalar_mask,
+)
 from blocks import mix_slot_widths, strict_capacity_plan_from_csv
 from dataset_utils import *   # noqa: F401,F403  (LoadDataset_* 全家桶)
 from fedavg import fedavg
@@ -254,6 +265,12 @@ parser.add_argument('--round-checkpoint-dir', type=str, default=None,
                     help='Directory for --save-rounds checkpoints (default: under result/<dataset>)')
 parser.add_argument('--load-state', type=str, default=None,
                     help='Load a bare state_dict before training/eval; use with --num-rounds 0 for fine-tune-only runs')
+parser.add_argument('--shapelet-knapsack-plan', type=str, default=None,
+                    help='JSON plan from scripts/tools/prune_shapelet_checkpoint.py. Rebuilds the shared '
+                         'encoder with exact per-scale/per-branch retained Shapelet counts before loading state.')
+parser.add_argument('--shapelet-scalar-mask', type=str, default=None,
+                    help='Scalar-parameter mask (.pt) from algo.shapelet_scalar_mask. Zeroes and gradient-masks '
+                         'individual Shapelet template entries without changing tensor shapes or slot counts.')
 parser.add_argument('--capacity-csv', type=str, default=None,
                     help='Per-client capacity CSV (client,s<L>,...; from scripts/tools/discover_capacity.py). '
                          'For spilter/fedcsl: capacity_csv allocation + slot masks. '
@@ -267,6 +284,12 @@ parser.add_argument('--capacity-eval', type=str, default='union', choices=['unio
                          'full = literal full 8-scale transform')
 
 args = parser.parse_args()
+
+scalar_mask = None
+if args.shapelet_scalar_mask:
+    if not os.path.isfile(args.shapelet_scalar_mask):
+        raise SystemExit(f"[shapelet-scalar-mask] 文件不存在: {args.shapelet_scalar_mask}")
+    scalar_mask = load_scalar_mask(args.shapelet_scalar_mask)
 
 if not 0.0 < float(args.sleepedf_train_fraction) <= 1.0:
     raise SystemExit("--sleepedf-train-fraction must be in (0, 1]")
@@ -747,13 +770,16 @@ def _state_dict_to_cpu(state_dict, clone=True):
     return out
 
 
-def _load_state_to_model(model, state_dict):
+def _load_state_to_model(model, state_dict, strict=False):
+    if hasattr(model, "shapelets_euclidean"):
+        state_dict = unwrap_state_dict(state_dict)
+        state_dict, _ = extract_encoder_state(state_dict)
     model_device = next(model.parameters()).device
     device_state = {
         key: value.to(model_device) if hasattr(value, "to") else value
         for key, value in state_dict.items()
     }
-    model.load_state_dict(device_state, strict=False)
+    model.load_state_dict(device_state, strict=bool(strict))
 
 
 def _client_scale_score_batch(X_client, model, beta, batch_size=64, device=None):
@@ -2432,6 +2458,7 @@ def _train_client_worker(
     client_scale_scores,
     capacity_slot_masks=None,
     sync_global_each_round=False,
+    scalar_mask=None,
 ):
     if device.type == "cuda":
         torch.cuda.set_device(device)
@@ -2474,6 +2501,8 @@ def _train_client_worker(
         else:
             teacher = LearningShapeletsCL(**{**shared_kwargs, "device": device})
         _load_state_to_model(teacher.model, server_state_cpu)
+        if scalar_mask is not None:
+            apply_scalar_masks_to_model(teacher.model, scalar_mask)
         teacher.model.eval()
         for p in teacher.model.parameters():
             p.requires_grad_(False)
@@ -2496,6 +2525,8 @@ def _train_client_worker(
         else:
             for group in c.optimizer.param_groups:
                 group["params"] = list(c.model.parameters())
+        if scalar_mask is not None:
+            apply_scalar_masks_to_model(c.model, scalar_mask)
 
         c.Q = len(y_fed[idx]) / total_samples if total_samples > 0 else 0.0
         c.Global_Model = teacher.model if round_idx != 0 and teacher is not None else None
@@ -2505,6 +2536,8 @@ def _train_client_worker(
             if previous_state is not None:
                 previous_model = LearningShapeletsCL(**{**shared_kwargs, "device": device})
                 _load_state_to_model(previous_model.model, previous_state)
+                if scalar_mask is not None:
+                    apply_scalar_masks_to_model(previous_model.model, scalar_mask)
                 previous_model.model.eval()
                 for p in previous_model.model.parameters():
                     p.requires_grad_(False)
@@ -2649,7 +2682,12 @@ def _train_client_worker(
 
         result["loss"] = loss_all
         result["loss_breakdown"] = loss_breakdown
-        result["state"] = _state_dict_to_cpu(c.model.state_dict())
+        if scalar_mask is not None:
+            apply_scalar_masks_to_model(c.model, scalar_mask)
+        client_state = _state_dict_to_cpu(c.model.state_dict())
+        if scalar_mask is not None:
+            client_state = apply_scalar_masks_to_state_dict(client_state, scalar_mask)
+        result["state"] = client_state
         result["memory_summary"] = memory_summary
         result["actual_peak_mem_mb"] = actual_peak_mem_mb
         if use_scale_split_comm and result["scale_indices"]:
@@ -3509,7 +3547,42 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
     shapelets_size_and_len = {
         int(length): shapelets_per_scale for length in np.unique(shapelet_lengths)
     }
+    mix_branch_counts = None
     print("shapelet initialized!")
+
+    if args.shapelet_knapsack_plan:
+        if args.capacity_csv:
+            raise SystemExit(
+                "[shapelet-knapsack] --shapelet-knapsack-plan is incompatible with --capacity-csv"
+            )
+        knapsack_plan = load_shapelet_knapsack_plan(args.shapelet_knapsack_plan)
+        validate_plan_layout(knapsack_plan)
+        original_sizes = knapsack_plan.get("original_shapelets_size_and_len") or {}
+        if original_sizes:
+            expected_full = {int(k): int(v) for k, v in original_sizes.items()}
+            if expected_full != {int(k): int(v) for k, v in shapelets_size_and_len.items()}:
+                raise SystemExit(
+                    f"[shapelet-knapsack] plan original scales {sorted(expected_full.items())} != "
+                    f"dataset scales {sorted((int(k), int(v)) for k, v in shapelets_size_and_len.items())}"
+                )
+        plan_channels = knapsack_plan.get("in_channels")
+        if plan_channels is not None and int(plan_channels) != int(n_channels):
+            raise SystemExit(
+                f"[shapelet-knapsack] plan in_channels={plan_channels} != dataset channels={n_channels}"
+            )
+        shapelets_size_and_len = knapsack_plan["shapelets_size_and_len"]
+        mix_branch_counts = knapsack_plan["mix_branch_counts"]
+        _knapsack_msg = (
+            f"[shapelet-knapsack] plan={args.shapelet_knapsack_plan} "
+            f"target_rate={knapsack_plan.get('target_prune_rate')} "
+            f"actual_rate={knapsack_plan.get('actual_prune_rate')} "
+            f"budget_error={knapsack_plan.get('abs_budget_error')} "
+            f"slots={knapsack_plan.get('retained_slots')}/{knapsack_plan.get('original_slots')} "
+            f"scales={list(shapelets_size_and_len.keys())} "
+            f"branch_counts={list(mix_branch_counts.values())}"
+        )
+        print(_knapsack_msg, flush=True)
+        _append_text_to_log(logTxt, _knapsack_msg)
 
     # Pluggable capacity prune for shared-encoder SSL / FT of pruned SSL ckpt.
     if args.capacity_csv and (_is_ssl_baseline_algo(algo) or bool(args.capacity_arch_plug)):
@@ -3591,6 +3664,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
             wd=wd,
             dist_measure=dist_measure,
             to_cuda=to_cuda,
+            checkpoint=bool(checkpoint),
             logTxt=logTxt,
             formatted_date=formatted_date,
             eval_train_test_fn=eval_train_test_fn,
@@ -3602,6 +3676,11 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
             save_rounds=save_rounds,
             round_checkpoint_dir=round_checkpoint_dir,
             description=desc_safe,
+            mix_branch_counts=mix_branch_counts,
+            load_state=args.load_state,
+            shapelet_scalar_mask=args.shapelet_scalar_mask,
+            save_final_checkpoint=bool(args.save_final_checkpoint),
+            final_checkpoint_path=args.final_checkpoint_path,
         )
         return
 
@@ -3627,6 +3706,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         config=config,
         beta=beta,
         device=server_device,
+        mix_branch_counts=mix_branch_counts,
     )
 
     w_locals = []
@@ -3660,9 +3740,22 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
             loaded_state = torch.load(load_path, map_location="cpu")
         if isinstance(loaded_state, dict) and "server_state" in loaded_state:
             loaded_state = loaded_state["server_state"]
-        _load_state_to_model(server.model, loaded_state)
+        _load_state_to_model(
+            server.model,
+            loaded_state,
+            strict=bool(args.shapelet_knapsack_plan),
+        )
         loaded_state_path = load_path
         print(f"[fedcsl] loaded model state ← {load_path}", flush=True)
+    if scalar_mask is not None:
+        apply_scalar_masks_to_model(server.model, scalar_mask)
+        for c in clientList:
+            apply_scalar_masks_to_model(c.model, scalar_mask)
+        print(
+            f"[shapelet-scalar-mask] applied to server + {len(clientList)} clients "
+            f"from {args.shapelet_scalar_mask}",
+            flush=True,
+        )
     if int(numRound) <= 0 and loaded_state_path is None:
         raise SystemExit("[fedcsl] --num-rounds 0 需要配合 --load-state 使用")
 
@@ -3702,6 +3795,17 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                         _load_state_to_model(c.model, sd)
                     except Exception:
                         pass
+    if scalar_mask is not None:
+        apply_scalar_masks_to_model(server.model, scalar_mask)
+        for c in clientList:
+            apply_scalar_masks_to_model(c.model, scalar_mask)
+        if isinstance(best_state_dict, dict):
+            best_state_dict = apply_scalar_masks_to_state_dict(best_state_dict, scalar_mask)
+        w_locals = [
+            apply_scalar_masks_to_state_dict(sd, scalar_mask)
+            if isinstance(sd, dict) else sd
+            for sd in w_locals
+        ]
 
     # ----- 客户端选择器：策略工厂见 algo/client_selection/ ----------------------
     selector = None
@@ -3735,6 +3839,12 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
     use_scale_split_comm = _uses_scale_split_algo(algo)
     if not w_locals:
         w_locals = [_state_dict_to_cpu(c.model.state_dict()) for c in clientList]
+        if scalar_mask is not None:
+            w_locals = [
+                apply_scalar_masks_to_state_dict(sd, scalar_mask)
+                if isinstance(sd, dict) else sd
+                for sd in w_locals
+            ]
 
     # ── Phase 2: loss tracking for scale weighting ──
     client_cum_loss = np.zeros(numClient, dtype=np.float64)
@@ -4252,6 +4362,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                     train_client_scale_scores,
                     cached_capacity_slot_masks,
                     bool(args.sync_global_each_round),
+                    scalar_mask,
                 ))
             for future in as_completed(futures):
                 for result in future.result():
@@ -4432,12 +4543,17 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         else:
             w_global = fedavg(w_locals, y_fed, scores)
             _load_state_to_model(server.model, w_global)
+        if scalar_mask is not None:
+            apply_scalar_masks_to_model(server.model, scalar_mask)
         agg_stage_sec = time.perf_counter() - agg_stage_t0
 
         if round_checkpoint_dir is not None and (round + 1) in save_rounds:
             try:
+                round_state = _state_dict_to_cpu(server.model.state_dict())
+                if scalar_mask is not None:
+                    round_state = apply_scalar_masks_to_state_dict(round_state, scalar_mask)
                 round_ckpt_path = _save_round_checkpoint(
-                    _state_dict_to_cpu(server.model.state_dict()),
+                    round_state,
                     round_checkpoint_dir,
                     desc_safe,
                     round + 1,
@@ -4483,6 +4599,8 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 best_round = round
                 # 只 clone 到 CPU，避免 deepcopy 整个 GPU 模型（显著更快、更省显存）
                 best_state_dict = _state_dict_to_cpu(server.model.state_dict())
+                if scalar_mask is not None:
+                    best_state_dict = apply_scalar_masks_to_state_dict(best_state_dict, scalar_mask)
 
             print(f"Classification: train={train_acc:.4f} test={test_acc:.4f} round={round}")
         else:
@@ -4560,10 +4678,15 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 _save_resume_ckpt(
                     resume_path, round, server, clientList,
                     w_locals, best_acc, best_round, best_state_dict,
+                    scalar_mask=scalar_mask,
                 )
             except Exception as e:  # pragma: no cover
                 print(f"[fedcsl] 保存 checkpoint 失败: {e}")
 
+    if scalar_mask is not None:
+        apply_scalar_masks_to_model(server.model, scalar_mask)
+        if isinstance(best_state_dict, dict):
+            best_state_dict = apply_scalar_masks_to_state_dict(best_state_dict, scalar_mask)
     print(f"best round is {best_round}, acc is {best_acc:.6f}")
     if best_state_dict is not None:
         save_model(best_state_dict, dataset, formatted_date)
@@ -4574,7 +4697,13 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
     if args.save_final_checkpoint and ft_ratios is None:
         try:
             save_final_model(
-                _state_dict_to_cpu(server.model.state_dict()),
+                (
+                    apply_scalar_masks_to_state_dict(
+                        _state_dict_to_cpu(server.model.state_dict()), scalar_mask
+                    )
+                    if scalar_mask is not None
+                    else _state_dict_to_cpu(server.model.state_dict())
+                ),
                 dataset, formatted_date,
                 explicit_path=args.final_checkpoint_path,
             )
@@ -4590,7 +4719,13 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         # 保存最后一轮全局模型（协议 A 的 checkpoint 口径；best 模型另行保存，供 B 组对照）
         try:
             save_final_model(
-                _state_dict_to_cpu(server.model.state_dict()),
+                (
+                    apply_scalar_masks_to_state_dict(
+                        _state_dict_to_cpu(server.model.state_dict()), scalar_mask
+                    )
+                    if scalar_mask is not None
+                    else _state_dict_to_cpu(server.model.state_dict())
+                ),
                 dataset, formatted_date,
                 explicit_path=args.final_checkpoint_path,
             )
@@ -4737,18 +4872,26 @@ def _resume_ckpt_path(dataset, formatted_date):
 
 
 def _save_resume_ckpt(path, round_idx, server, clientList,
-                       w_locals, best_acc, best_round, best_state_dict):
+                       w_locals, best_acc, best_round, best_state_dict,
+                       scalar_mask=None):
+    server_state = _state_dict_to_cpu(server.model.state_dict())
+    clients_state = [_state_dict_to_cpu(c.model.state_dict()) for c in clientList]
+    w_locals_cpu = [_state_dict_to_cpu(sd) for sd in w_locals]
+    if scalar_mask is not None:
+        server_state = apply_scalar_masks_to_state_dict(server_state, scalar_mask)
+        clients_state = [
+            apply_scalar_masks_to_state_dict(sd, scalar_mask) for sd in clients_state
+        ]
+        w_locals_cpu = [
+            apply_scalar_masks_to_state_dict(sd, scalar_mask) for sd in w_locals_cpu
+        ]
+        if isinstance(best_state_dict, dict):
+            best_state_dict = apply_scalar_masks_to_state_dict(best_state_dict, scalar_mask)
     payload = {
         "round_idx": int(round_idx),
-        "server_state": _state_dict_to_cpu(server.model.state_dict()),
-        "clients_state": [
-            _state_dict_to_cpu(c.model.state_dict())
-            for c in clientList
-        ],
-        "w_locals": [
-            _state_dict_to_cpu(sd)
-            for sd in w_locals
-        ],
+        "server_state": server_state,
+        "clients_state": clients_state,
+        "w_locals": w_locals_cpu,
         "best_acc": float(best_acc),
         "best_round": int(best_round),
         "best_state_dict": best_state_dict,

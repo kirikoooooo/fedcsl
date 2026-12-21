@@ -218,17 +218,18 @@ def eua_aggregate_state_dicts(
     *,
     server_lr: float = 0.1,
     sharpen_ratio: float = 0.1,
+    update_threshold: float = 1e-8,
 ) -> "OrderedDict[str, torch.Tensor]":
-    client_weights = torch.as_tensor(list(client_weights), dtype=torch.float32)
-    client_weights = sharpen_weights(client_weights, float(sharpen_ratio))
-    avg_state = weighted_average_state_dicts(client_states, client_weights)
-
-    if len(client_states) <= 1 or float(server_lr) <= 0:
-        return avg_state
+    raw_weights = torch.as_tensor(list(client_weights), dtype=torch.float32)
+    if not client_states:
+        return OrderedDict((k, v.detach().cpu().clone()) for k, v in global_state.items())
 
     names = list(global_state.keys())
+    threshold = max(float(update_threshold), 0.0)
+    valid_states = []
+    valid_weights = []
     vecs = []
-    for state in client_states:
+    for state, weight in zip(client_states, raw_weights):
         diff = torch.cat(
             [
                 (global_state[name].float() - state[name].float()).reshape(-1)
@@ -236,8 +237,22 @@ def eua_aggregate_state_dicts(
             ],
             dim=0,
         )
-        norm = diff.norm().clamp(min=1e-12)
+        norm = float(diff.norm().item())
+        if not np.isfinite(norm) or norm <= 0.0 or norm < threshold:
+            continue
+        valid_states.append(state)
+        valid_weights.append(float(weight))
         vecs.append((2.0 * diff / norm).cpu().numpy())
+
+    if not valid_states:
+        return OrderedDict((k, v.detach().cpu().clone()) for k, v in global_state.items())
+
+    client_weights = torch.as_tensor(valid_weights, dtype=torch.float32)
+    client_weights = sharpen_weights(client_weights, float(sharpen_ratio))
+    avg_state = weighted_average_state_dicts(valid_states, client_weights)
+
+    if len(valid_states) <= 1 or float(server_lr) <= 0:
+        return avg_state
 
     try:
         alpha, _ = MinNormSolver.find_min_norm_element(

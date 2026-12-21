@@ -1,0 +1,66 @@
+model:
+  name: ''
+  params:
+    dist_measure: mix
+    lr: 0.01
+    batch_size: 8
+    wd: 0
+    momentum: 0
+    ls: 1
+    l: 0.0
+    beta: 0.4
+    gamma: 1.0
+    csl_official: true
+    loss_base_weight: 1.0
+    loss_joint_weight: 0.0
+    loss_scale_local_weight: 10.0
+    loss_scale_global_weight: 0.0
+    proto_weight: 0.0
+    proto_temperature: 0.1
+    proto_num: 8
+    proto_conf_mult: 1.0
+    relation_weight: 0.0
+dataset: UWaveGestureLibrary
+algo: fedcsl
+federated:
+  numClient: 10
+  numRound: 20
+  numEpoch: 1
+  dirichlet_alpha: 0.1
+  use_client_selection: false
+  client_selection_ratio: 0.6
+  checkpoint_every: 0
+  auto_resume: false
+ablation:
+  UseJointKD: false
+  UseJointCL: false
+  UseScaleKD: false
+  UseScaleCL: false
+  UseProdictor: false
+  UseMTLHomo: false
+  UseACF: false
+  UseDistribution: false
+logPath: ./result/
+description: csl_verify_official_local_loss
+evaluation:
+  protocol: svm
+  svm_c_grid:
+  - 0.0001
+  - 0.001
+  - 0.01
+  - 0.1
+  - 1.0
+  - 10.0
+  - 100.0
+  - 1000.0
+  - 10000.0
+  linear_probe:
+    lr: 0.001
+    wd: 0.0001
+    batch_size: 256
+    max_epoch: 30
+    eval_interval: 1
+    seed: 42
+  clientwise:
+    enabled: true
+    ft_ratio: 0.01

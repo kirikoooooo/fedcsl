@@ -1,0 +1,15 @@
+===== paper four-dataset A/B: datasets=['UWaveGestureLibrary', 'SelfRegulationSCP1', 'Epilepsy', 'LSST'] arms=['cross_scale_positive', 'scale_reg'] rounds=20 seed=42
+===== output root: result/paper_four_scale_idea_ab; estimate≈44 min (serial)
+SKIP ok UWaveGestureLibrary/cross_scale_positive
+SKIP ok UWaveGestureLibrary/scale_reg
+SKIP ok SelfRegulationSCP1/cross_scale_positive
+SKIP ok SelfRegulationSCP1/scale_reg
+SKIP ok Epilepsy/cross_scale_positive
+SKIP ok Epilepsy/scale_reg
+RUN LSST/cross_scale_positive K=10 rounds=20 scale_cl={'cross_scale_mode': 'positive', 'include_same_sample': True} scale_reg={'global_direction_diversity': False, 'weight': 0.1}
+===== E:/code_tools/miniconda3/envs/CSL/python.exe -u C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\FedCSL_All.py -dataset LSST --config C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\result\paper_four_scale_idea_ab\configs\cfg_p4ab_cross_scale_positive_LSST_k10_r20_s42.yml --algo fedcsl --num-client 10 --num-rounds 20 --num-epoch 1 --dirichlet-alpha 0.1 --seed 42 --batch-size 32 --server-gpu 0 --client-gpus 0 --client-workers 1 --eval-protocol svm --eval-every-n-rounds 10000 --eval-last-n-rounds 1 --eval-skip-round0 --ft-ratios 0.01,0.05,1.0 --ft-seeds 3 --ft-val-split 0.2 --ft-min-samples 50 --description p4ab_cross_scale_positive_LSST_k10_r20_s42 --scale-memory-cache --disable-joint-kd --disable-scale-kd --disable-acf --enable-joint-cl --enable-scale-cl --loss-joint-weight 1.0 --loss-scale-local-weight 0 --loss-scale-global-weight 2.0 --enable-cross-scale-positives
+DONE LSST/cross_scale_positive status=ok ft1=0.2506 ft5=0.3705 ft100=0.5383 wall=337.2s
+RUN LSST/scale_reg K=10 rounds=20 scale_cl={'cross_scale_mode': 'none', 'include_same_sample': True} scale_reg={'global_direction_diversity': True, 'weight': 0.1}
+===== E:/code_tools/miniconda3/envs/CSL/python.exe -u C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\FedCSL_All.py -dataset LSST --config C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\result\paper_four_scale_idea_ab\configs\cfg_p4ab_scale_reg_LSST_k10_r20_s42.yml --algo fedcsl --num-client 10 --num-rounds 20 --num-epoch 1 --dirichlet-alpha 0.1 --seed 42 --batch-size 32 --server-gpu 0 --client-gpus 0 --client-workers 1 --eval-protocol svm --eval-every-n-rounds 10000 --eval-last-n-rounds 1 --eval-skip-round0 --ft-ratios 0.01,0.05,1.0 --ft-seeds 3 --ft-val-split 0.2 --ft-min-samples 50 --description p4ab_scale_reg_LSST_k10_r20_s42 --scale-memory-cache --disable-joint-kd --disable-scale-kd --disable-acf --enable-joint-cl --enable-scale-cl --loss-joint-weight 1.0 --loss-scale-local-weight 0 --loss-scale-global-weight 2.0 --enable-scale-reg --loss-scale-reg-weight 0.1
+DONE LSST/scale_reg status=ok ft1=0.2618 ft5=0.3763 ft100=0.5497 wall=280.7s
+===== summary: result/paper_four_scale_idea_ab/summary.md complete=True missing=[]

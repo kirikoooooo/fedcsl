@@ -1,0 +1,15 @@
+===== SCALA cross-scale negatives: datasets=['UWaveGestureLibrary', 'SelfRegulationSCP1', 'Epilepsy', 'LSST'] arms=['baseline', 'cross_scale'] rounds=20 seed=42
+===== output root: result/scala_cross_scale_negatives; estimate≈44 min (serial)
+SKIP ok UWaveGestureLibrary/baseline
+SKIP ok UWaveGestureLibrary/cross_scale
+SKIP ok SelfRegulationSCP1/baseline
+SKIP ok SelfRegulationSCP1/cross_scale
+SKIP ok Epilepsy/baseline
+SKIP ok Epilepsy/cross_scale
+RUN LSST/baseline K=10 rounds=20 scale_cl={'cross_scale_negatives': False, 'include_same_sample': True}
+===== E:/code_tools/miniconda3/envs/CSL/python.exe -u C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\FedCSL_All.py -dataset LSST --config C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\result\scala_cross_scale_negatives\configs\cfg_scn_baseline_LSST_k10_r20_s42.yml --algo fedcsl --num-client 10 --num-rounds 20 --num-epoch 1 --dirichlet-alpha 0.1 --seed 42 --batch-size 32 --server-gpu 0 --client-gpus 0 --client-workers 1 --eval-protocol svm --eval-every-n-rounds 10000 --eval-last-n-rounds 1 --eval-skip-round0 --ft-ratios 0.01,0.05,1.0 --ft-seeds 3 --ft-val-split 0.2 --ft-min-samples 50 --description scn_baseline_LSST_k10_r20_s42 --scale-memory-cache --disable-joint-kd --disable-scale-kd --disable-acf --enable-joint-cl --enable-scale-cl --loss-joint-weight 1.0 --loss-scale-local-weight 0 --loss-scale-global-weight 2.0
+DONE LSST/baseline status=ok ft1=0.2616 ft5=0.3774 ft100=0.5488 wall=426.3s
+RUN LSST/cross_scale K=10 rounds=20 scale_cl={'cross_scale_negatives': True, 'include_same_sample': True}
+===== E:/code_tools/miniconda3/envs/CSL/python.exe -u C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\FedCSL_All.py -dataset LSST --config C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\result\scala_cross_scale_negatives\configs\cfg_scn_cross_scale_LSST_k10_r20_s42.yml --algo fedcsl --num-client 10 --num-rounds 20 --num-epoch 1 --dirichlet-alpha 0.1 --seed 42 --batch-size 32 --server-gpu 0 --client-gpus 0 --client-workers 1 --eval-protocol svm --eval-every-n-rounds 10000 --eval-last-n-rounds 1 --eval-skip-round0 --ft-ratios 0.01,0.05,1.0 --ft-seeds 3 --ft-val-split 0.2 --ft-min-samples 50 --description scn_cross_scale_LSST_k10_r20_s42 --scale-memory-cache --disable-joint-kd --disable-scale-kd --disable-acf --enable-joint-cl --enable-scale-cl --loss-joint-weight 1.0 --loss-scale-local-weight 0 --loss-scale-global-weight 2.0
+DONE LSST/cross_scale status=ok ft1=0.2629 ft5=0.3774 ft100=0.5465 wall=369.5s
+===== summary: result/scala_cross_scale_negatives/summary.md

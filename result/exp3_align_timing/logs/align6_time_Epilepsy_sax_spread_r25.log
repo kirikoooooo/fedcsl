@@ -1,0 +1,258 @@
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+[ablation] effective overrides: {'algo': 'spilter'}
+downstream evaluation: svm(C_grid=[0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0]); every 10000 round(s)
+137
+<class 'pandas.core.frame.DataFrame'>
+RangeIndex: 137 entries, 0 to 136
+Data columns (total 4 columns):
+ #   Column      Non-Null Count  Dtype 
+---  ------      --------------  ----- 
+ 0   dim_0       137 non-null    object
+ 1   dim_1       137 non-null    object
+ 2   dim_2       137 non-null    object
+ 3   class_vals  137 non-null    object
+dtypes: object(4)
+memory usage: 4.4+ KB
+None
+{206}
+<class 'pandas.core.frame.DataFrame'>
+RangeIndex: 137 entries, 0 to 136
+Data columns (total 4 columns):
+ #   Column      Non-Null Count  Dtype 
+---  ------      --------------  ----- 
+ 0   dim_0       137 non-null    object
+ 1   dim_1       137 non-null    object
+ 2   dim_2       137 non-null    object
+ 3   class_vals  137 non-null    object
+dtypes: object(4)
+memory usage: 4.4+ KB
+None
+[0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1
+ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 2 2 2
+ 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 3 3 3
+ 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3]
+[0 1 2 3 4 5 6 7 8]
+[0, 0, 0, 0, 0, 0, 0, 0, 0]
+[0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3]
+[2, 2, 2, 2, 2, 2, 2, 2]
+shapelet initialized!
+All 10 clients initialized.
+Server device: cuda:0
+Client worker groups: [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]]
+Client worker devices: ['cuda:0']
+客户端选择未启用，所有客户端参与聚合
+[scale-memory] backward 估算: global_bwd=48.9MB / max_fwd=14.5MB → ratio=3.383
+
+==========================================================================================
+[scale-memory] 表1: Forward Peak (MB) — block 前向计算峰值 delta
+   Scale    Length      Eu(MB)      Co(MB)      CC(MB)     Sum(MB)
+       0        20        2.56       11.58        0.33       14.46
+       1        40        3.51        4.95        0.29        8.76
+       2        61        4.25        6.58        0.25       11.08
+       3        81        4.72        8.36        0.22       13.30
+       4       102        4.91        8.53        0.19       13.63
+       5       122        4.78        8.40        0.44       13.63
+       6       143        4.34        6.73        0.37       11.43
+       7       164        3.57        5.43        0.30        9.30
+------------------------------------------------------------------------------------------
+     SUM                 32.64       60.56        2.39       95.59
+       %                 34.2%       63.4%        2.5%
+==========================================================================================
+
+==========================================================================================
+[scale-memory] 表2: Backward Peak 估算 (MB) — ratio=3.383 (global_bwd/max_fwd)
+   Scale    Length      Eu(MB)      Co(MB)      CC(MB)     Sum(MB)
+       0        20        8.67       39.17        1.10       48.94
+       1        40       11.88       16.76        0.98       29.63
+       2        61       14.37       22.25        0.86       37.49
+       3        81       15.98       28.27        0.75       45.00
+       4       102       16.61       28.87        0.63       46.10
+       5       122       16.19       28.42        1.50       46.10
+       6       143       14.68       22.76        1.25       38.69
+       7       164       12.07       18.38        1.01       31.47
+------------------------------------------------------------------------------------------
+     SUM                110.45      204.89        8.08      323.41
+       %                 34.2%       63.4%        2.5%
+==========================================================================================
+
+==========================================================================================
+[scale-memory] 表3: Retained Activation (MB) — 实测(numel) vs MAST公式估算
+  B=32  C=3  L=206  (实测=unfold/Conv1d输出numel, MAST=手写公式)
+   Scale    Length      Eu(MB)      Co(MB)      CC(MB)     Sum(MB)    MAST(MB)
+       0        20        1.37        1.37        0.32        3.06        3.37
+       1        40        2.45        2.45        0.29        5.18        5.46
+       2        61        3.26        3.26        0.25        6.77        7.03
+       3        81        3.74        3.74        0.22        7.69        7.92
+       4       102        3.92        3.92        0.18        8.02        8.23
+       5       122        3.80        3.80        0.15        7.74        7.92
+       6       143        3.35        3.35        0.11        6.81        6.96
+       7       164        2.58        2.58        0.07        5.24        5.36
+------------------------------------------------------------------------------------------
+     SUM                 24.47       24.47        1.58       50.51       52.23
+                                                   LayerNorm(in=104)        0.01
+                                                   LayerNorm(in=104)        0.01
+                                                   LayerNorm(in=112)        0.01
+                                                  linear 参数 (0.00MB)        0.00
+     sub                                                q/k×2 共享激活保留        0.08
+==========================================================================================
+
+==========================================================================================
+[scale-memory] 表4: Per-Scale 边际显存 (ret×2=q/k; param×2=参数+momentum)
+   Scale    Length     Fwd(MB)     Bwd(MB)   Ret×2(MB)    Peak(MB)  Param×2(MB)    Marg(MB)
+  base=0.1MB (含LN×3激活保留×2=0.1MB) (knapsack base_cost)
+       0        20       14.46       48.94        6.12       48.94        0.02       55.08
+       1        40        8.76       29.63       10.36       29.63        0.04       40.03
+       2        61       11.08       37.49       13.54       37.49        0.06       51.09
+       3        81       13.30       45.00       15.38       45.00        0.08       60.46
+       4       102       13.63       46.10       16.05       46.10        0.10       62.24
+       5       122       13.63       46.10       15.48       46.10        0.11       61.70
+       6       143       11.43       38.69       13.62       38.69        0.13       52.45
+       7       164        9.30       31.47       10.48       31.47        0.15       42.10
+------------------------------------------------------------------------------------------
+     SUM                 95.59      323.41      101.03      323.41        0.69      425.14
+==========================================================================================
+[scale-memory] 已持久化: data\scale_memory\Epilepsy_scale_memory.json
+[capacity] loaded C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\result\discovery_plans\Epilepsy_K10_alpha0.1\sax\spread_r25.csv in 0.001s; eval=union; planned scale coverage: [10, 10, 10, 10, 10, 10, 10, 10]
+[round 0] planned scale coverage: [10, 10, 10, 10, 10, 10, 10, 10]
+[round 0] per-client scales: c0: → [0, 1, 2, 3, 4, 5, 6, 7] | c1: → [0, 1, 2, 3, 4, 5, 6, 7] | c2: → [0, 1, 2, 3, 4, 5, 6, 7] | c3: → [0, 1, 2, 3, 4, 5, 6, 7] | c4: → [0, 1, 2, 3, 4, 5, 6, 7] | c5: → [0, 1, 2, 3, 4, 5, 6, 7] | c6: → [0, 1, 2, 3, 4, 5, 6, 7] | c7: → [0, 1, 2, 3, 4, 5, 6, 7] | c8: → [0, 1, 2, 3, 4, 5, 6, 7] | c9: → [0, 1, 2, 3, 4, 5, 6, 7]
+警告：数据量(9)小于batch_size(32)，使用drop_last=False
+警告：数据量(8)小于batch_size(32)，使用drop_last=False
+警告：数据量(4)小于batch_size(32)，使用drop_last=False
+警告：数据量(20)小于batch_size(32)，使用drop_last=False
+警告：数据量(21)小于batch_size(32)，使用drop_last=False
+警告：数据量(13)小于batch_size(32)，使用drop_last=False
+警告：数据量(5)小于batch_size(32)，使用drop_last=False
+警告：数据量(1)小于batch_size(32)，使用drop_last=False
+警告：数据量(24)小于batch_size(32)，使用drop_last=False
+[client-time] round=0 c0:0.17s  c1:0.14s  c2:0.12s  c3:0.12s  c4:0.13s  c5:0.15s  c6:0.12s  c7:0.12s  c8:0.12s  c9:0.13s
+[round 0] GPU 显存峰值(实测): c0:69MB  c1:162MB  c2:66MB  c3:52MB  c4:117MB  c5:121MB  c6:91MB  c7:58MB  c8:43MB  c9:137MB  | 最大=162MB  | 训练耗时=1.5s
+
+[spilter-memory-budget] per-client 显存累加（基于服务端采集数据）:
+  c0: scales=[0, 1, 2, 3, 4, 5, 6, 7] | 累加=425.2MB | 预算=无
+  c1: scales=[0, 1, 2, 3, 4, 5, 6, 7] | 累加=425.2MB | 预算=无
+  c2: scales=[0, 1, 2, 3, 4, 5, 6, 7] | 累加=425.2MB | 预算=无
+  c3: scales=[0, 1, 2, 3, 4, 5, 6, 7] | 累加=425.2MB | 预算=无
+  c4: scales=[0, 1, 2, 3, 4, 5, 6, 7] | 累加=425.2MB | 预算=无
+  c5: scales=[0, 1, 2, 3, 4, 5, 6, 7] | 累加=425.2MB | 预算=无
+  c6: scales=[0, 1, 2, 3, 4, 5, 6, 7] | 累加=425.2MB | 预算=无
+  c7: scales=[0, 1, 2, 3, 4, 5, 6, 7] | 累加=425.2MB | 预算=无
+  c8: scales=[0, 1, 2, 3, 4, 5, 6, 7] | 累加=425.2MB | 预算=无
+  c9: scales=[0, 1, 2, 3, 4, 5, 6, 7] | 累加=425.2MB | 预算=无
+
+[round 0] downstream eval skipped (every 10000 rounds)
+[round 0] timing train=1.474s distribution=0.000s agg=0.038s eval=0.000s total=1.521s
+[round 1] planned scale coverage: [10, 10, 10, 10, 10, 10, 10, 10] | budget=unconstrained scales/client=[?..?]
+[round 1] per-client scales: c0: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c1: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c2: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c3: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c4: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c5: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c6: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c7: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c8: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c9: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB
+警告：数据量(9)小于batch_size(32)，使用drop_last=False
+警告：数据量(8)小于batch_size(32)，使用drop_last=False
+警告：数据量(4)小于batch_size(32)，使用drop_last=False
+警告：数据量(20)小于batch_size(32)，使用drop_last=False
+警告：数据量(21)小于batch_size(32)，使用drop_last=False
+警告：数据量(13)小于batch_size(32)，使用drop_last=False
+警告：数据量(5)小于batch_size(32)，使用drop_last=False
+警告：数据量(1)小于batch_size(32)，使用drop_last=False
+警告：数据量(24)小于batch_size(32)，使用drop_last=False
+[client-time] round=1 c0:0.20s  c1:0.18s  c2:0.19s  c3:0.18s  c4:0.18s  c5:0.17s  c6:0.19s  c7:0.18s  c8:0.16s  c9:0.18s
+[round 1] GPU 显存峰值(实测): c0:73MB  c1:169MB  c2:69MB  c3:57MB  c4:122MB  c5:125MB  c6:95MB  c7:61MB  c8:45MB  c9:138MB  | 最大=169MB  | 训练耗时=2.0s
+[round 1] downstream eval skipped (every 10000 rounds)
+[round 1] timing train=1.954s distribution=0.000s agg=0.058s eval=0.000s total=2.019s
+[round 2] planned scale coverage: [10, 10, 10, 10, 10, 10, 10, 10] | budget=unconstrained scales/client=[?..?]
+[round 2] per-client scales: c0: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c1: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c2: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c3: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c4: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c5: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c6: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c7: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c8: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c9: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB
+警告：数据量(9)小于batch_size(32)，使用drop_last=False
+警告：数据量(8)小于batch_size(32)，使用drop_last=False
+警告：数据量(4)小于batch_size(32)，使用drop_last=False
+警告：数据量(20)小于batch_size(32)，使用drop_last=False
+警告：数据量(21)小于batch_size(32)，使用drop_last=False
+警告：数据量(13)小于batch_size(32)，使用drop_last=False
+警告：数据量(5)小于batch_size(32)，使用drop_last=False
+警告：数据量(1)小于batch_size(32)，使用drop_last=False
+警告：数据量(24)小于batch_size(32)，使用drop_last=False
+[client-time] round=2 c0:0.17s  c1:0.17s  c2:0.21s  c3:0.19s  c4:0.18s  c5:0.18s  c6:0.19s  c7:0.18s  c8:0.15s  c9:0.21s
+[round 2] GPU 显存峰值(实测): c0:77MB  c1:169MB  c2:69MB  c3:56MB  c4:122MB  c5:115MB  c6:88MB  c7:59MB  c8:45MB  c9:128MB  | 最大=169MB  | 训练耗时=2.0s
+[round 2] downstream eval skipped (every 10000 rounds)
+[round 2] timing train=1.952s distribution=0.000s agg=0.104s eval=0.000s total=2.067s
+[round 3] planned scale coverage: [10, 10, 10, 10, 10, 10, 10, 10] | budget=unconstrained scales/client=[?..?]
+[round 3] per-client scales: c0: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c1: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c2: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c3: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c4: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c5: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c6: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c7: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c8: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c9: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB
+警告：数据量(9)小于batch_size(32)，使用drop_last=False
+警告：数据量(8)小于batch_size(32)，使用drop_last=False
+警告：数据量(4)小于batch_size(32)，使用drop_last=False
+警告：数据量(20)小于batch_size(32)，使用drop_last=False
+警告：数据量(21)小于batch_size(32)，使用drop_last=False
+警告：数据量(13)小于batch_size(32)，使用drop_last=False
+警告：数据量(5)小于batch_size(32)，使用drop_last=False
+警告：数据量(1)小于batch_size(32)，使用drop_last=False
+警告：数据量(24)小于batch_size(32)，使用drop_last=False
+[client-time] round=3 c0:0.19s  c1:0.19s  c2:0.17s  c3:0.16s  c4:0.18s  c5:0.17s  c6:0.19s  c7:0.17s  c8:0.13s  c9:0.16s
+[round 3] GPU 显存峰值(实测): c0:77MB  c1:155MB  c2:69MB  c3:57MB  c4:122MB  c5:125MB  c6:95MB  c7:61MB  c8:45MB  c9:138MB  | 最大=155MB  | 训练耗时=1.9s
+[round 3] downstream eval skipped (every 10000 rounds)
+[round 3] timing train=1.891s distribution=0.000s agg=0.098s eval=0.000s total=1.995s
+[round 4] planned scale coverage: [10, 10, 10, 10, 10, 10, 10, 10] | budget=unconstrained scales/client=[?..?]
+[round 4] per-client scales: c0: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c1: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c2: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c3: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c4: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c5: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c6: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c7: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c8: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c9: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB
+警告：数据量(9)小于batch_size(32)，使用drop_last=False
+警告：数据量(8)小于batch_size(32)，使用drop_last=False
+警告：数据量(4)小于batch_size(32)，使用drop_last=False
+警告：数据量(20)小于batch_size(32)，使用drop_last=False
+警告：数据量(21)小于batch_size(32)，使用drop_last=False
+警告：数据量(13)小于batch_size(32)，使用drop_last=False
+警告：数据量(5)小于batch_size(32)，使用drop_last=False
+警告：数据量(1)小于batch_size(32)，使用drop_last=False
+警告：数据量(24)小于batch_size(32)，使用drop_last=False
+[client-time] round=4 c0:0.19s  c1:0.19s  c2:0.19s  c3:0.16s  c4:0.18s  c5:0.17s  c6:0.18s  c7:0.19s  c8:0.14s  c9:0.18s
+[round 4] GPU 显存峰值(实测): c0:73MB  c1:169MB  c2:69MB  c3:57MB  c4:113MB  c5:125MB  c6:95MB  c7:58MB  c8:45MB  c9:126MB  | 最大=169MB  | 训练耗时=1.9s
+[round 4] downstream eval skipped (every 10000 rounds)
+[round 4] timing train=1.932s distribution=0.000s agg=0.092s eval=0.000s total=2.034s
+[round 5] planned scale coverage: [10, 10, 10, 10, 10, 10, 10, 10] | budget=unconstrained scales/client=[?..?]
+[round 5] per-client scales: c0: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c1: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c2: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c3: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c4: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c5: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c6: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c7: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c8: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB | c9: → [0, 1, 2, 3, 4, 5, 6, 7] 累加=425MB
+警告：数据量(9)小于batch_size(32)，使用drop_last=False
+警告：数据量(8)小于batch_size(32)，使用drop_last=False
+警告：数据量(4)小于batch_size(32)，使用drop_last=False
+警告：数据量(20)小于batch_size(32)，使用drop_last=False
+警告：数据量(21)小于batch_size(32)，使用drop_last=False
+警告：数据量(13)小于batch_size(32)，使用drop_last=False
+警告：数据量(5)小于batch_size(32)，使用drop_last=False
+警告：数据量(1)小于batch_size(32)，使用drop_last=False
+警告：数据量(24)小于batch_size(32)，使用drop_last=False
+[client-time] round=5 c0:0.18s  c1:0.19s  c2:0.17s  c3:0.18s  c4:0.17s  c5:0.17s  c6:0.21s  c7:0.23s  c8:0.16s  c9:0.20s
+[round 5] GPU 显存峰值(实测): c0:77MB  c1:169MB  c2:69MB  c3:57MB  c4:122MB  c5:125MB  c6:91MB  c7:59MB  c8:45MB  c9:138MB  | 最大=169MB  | 训练耗时=2.0s
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+[ablation] effective overrides: {'algo': 'spilter'}
+[ablation] effective overrides: {'algo': 'spilter'}
+[ablation] effective overrides: {'algo': 'spilter'}
+[ablation] effective overrides: {'algo': 'spilter'}
+[ablation] effective overrides: {'algo': 'spilter'}
+[ablation] effective overrides: {'algo': 'spilter'}
+[ablation] effective overrides: {'algo': 'spilter'}
+[ablation] effective overrides: {'algo': 'spilter'}
+[ablation] effective overrides: {'algo': 'spilter'}
+Classification: train=1.0000 test=0.8116 round=5
+[round 5] timing train=2.007s distribution=0.000s agg=0.095s eval=7.194s total=9.305s
+best round is 5, acc is 0.811594
+Model saved to ./checkpoint/Epilepsy/2026-12-16-22align6_time_Epilepsy_sax_spread_r25_Epilepsy_model.pt

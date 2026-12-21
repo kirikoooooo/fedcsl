@@ -1,0 +1,1079 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FedCSL-Spilter 演示系统</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2128; --border: #2a313a;
+    --text: #e6edf3; --muted: #8b949e;
+    --gold: #e3b341; --blue: #58a6ff; --green: #3fb950; --red: #f85149;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; }
+  .layout { display: flex; min-height: 100vh; }
+  aside { width: 210px; flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--border);
+    position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; }
+  aside .logo { padding: 18px 16px; font-size: 16px; font-weight: 700; border-bottom: 1px solid var(--border); }
+  aside .logo b { color: var(--gold); }
+  aside nav { flex: 1; padding: 10px 8px; }
+  aside nav a { display: flex; align-items: center; gap: 10px; padding: 11px 12px; margin-bottom: 4px;
+    color: var(--muted); text-decoration: none; border-radius: 8px; font-size: 14px; cursor: pointer; }
+  aside nav a:hover { background: var(--panel2); color: var(--text); }
+  aside nav a.on { background: rgba(227,179,65,.12); color: var(--gold); }
+  aside nav a .ico { width: 20px; text-align: center; }
+  aside .foot { padding: 12px 16px; border-top: 1px solid var(--border); font-size: 12px; }
+  aside .foot a { color: var(--muted); text-decoration: none; }
+  aside .foot a:hover { color: var(--blue); }
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar { height: 54px; display: flex; align-items: center; gap: 14px; padding: 0 22px;
+    border-bottom: 1px solid var(--border); background: rgba(13,17,23,.92);
+    position: sticky; top: 0; z-index: 20; }
+  .topbar h1 { font-size: 18px; margin: 0; }
+  .topbar .desc { color: var(--muted); font-size: 13px; }
+  .topbar .spacer { flex: 1; }
+  .spacer { flex: 1; }
+  .topbar a { color: var(--muted); font-size: 12px; text-decoration: none; }
+  .topbar a:hover { color: var(--blue); }
+  .content { padding: 22px; }
+  .page { display: none; animation: fadeIn .25s ease; }
+  .page.active { display: block; }
+  @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+  .sub { color: var(--muted); font-size: 14px; margin: 0 0 18px; max-width: 960px; line-height: 1.7; }
+  .grid2 { display: grid; grid-template-columns: minmax(0,1.6fr) minmax(0,1fr); gap: 18px; }
+  .btn { background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 8px; padding: 9px 18px; font-size: 14px; cursor: pointer; }
+  .btn:hover { border-color: var(--blue); }
+  .btn.primary { background: var(--blue); border-color: var(--blue); color: #04121f; font-weight: 700; }
+  .btn.gold { background: var(--gold); border-color: var(--gold); color: #1a1400; font-weight: 700; }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  select.ctl, input.ctl { background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; padding: 7px 10px; font-size: 14px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .toolbar { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
+  .toolbar label { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  .step { display: flex; gap: 8px; align-items: center; margin: 0 0 16px; flex-wrap: wrap; }
+  .step .s { padding: 6px 14px; border-radius: 20px; font-size: 13px; border: 1px solid var(--border);
+    background: var(--panel); color: var(--muted); }
+  .step .s.now { border-color: var(--gold); color: var(--gold); }
+  .step .s.done { border-color: var(--green); color: var(--green); }
+  .stats { display: flex; gap: 14px; flex-wrap: wrap; margin: 18px 0; }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 22px; text-align: center; min-width: 120px; }
+  .stat .n { font-size: 24px; font-weight: 700; color: var(--gold); }
+  .stat .t { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .quick { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; margin-top: 20px; }
+  .quick .q { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px; cursor: pointer; }
+  .quick .q:hover { border-color: var(--gold); }
+  .quick .q .t { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+  .quick .q .d { font-size: 12px; color: var(--muted); line-height: 1.6; }
+  /* GPU */
+  .gpu-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  .meter { height: 10px; background: #0b0f14; border-radius: 5px; overflow: hidden; margin: 4px 0 10px; }
+  .meter i { display: block; height: 100%; background: var(--blue); }
+  .proc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .proc-table th, .proc-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  .proc-table th { color: var(--muted); font-weight: 400; }
+  /* 训练页 */
+  .client-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .client-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px; cursor: pointer; }
+  .client-card:hover { border-color: var(--blue); }
+  .client-card.sel { border-color: var(--gold); }
+  .client-card .cid { font-size: 13px; font-weight: 600; }
+  .client-card .n { font-size: 11px; color: var(--muted); margin: 2px 0 6px; }
+  .mini-dist { display: flex; height: 6px; border-radius: 3px; overflow: hidden; margin-bottom: 6px; }
+  .mini-dist i { display: block; height: 100%; }
+  .scale-blocks { display: flex; gap: 2px; }
+  .scale-blocks i { width: 9px; height: 12px; border-radius: 2px; background: #30363d; border: 1px solid #484f58; }
+  .scale-blocks i.on { background: var(--gold); border-color: var(--gold); }
+  .chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; margin: 0 6px 6px 0;
+    background: var(--panel2); border: 1px solid var(--border); border-radius: 14px;
+    font-size: 12px; cursor: pointer; }
+  .chip:hover { border-color: var(--blue); }
+  .chip.sel { border-color: var(--gold); color: var(--gold); }
+  .bar-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .bar-track { flex: 1; height: 14px; background: var(--panel2); border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; width: 0; background: linear-gradient(90deg, var(--blue), var(--gold)); transition: width .7s ease; }
+  .prog { height: 12px; background: #0b0f14; border-radius: 6px; overflow: hidden; margin: 10px 0; }
+  .prog i { display: block; height: 100%; background: var(--blue); transition: width .5s; }
+  .log-pane { background: #0b0f14; border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; font-family: Consolas, monospace; font-size: 12px; color: #b6c2d0;
+    max-height: 200px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
+  .badge { font-size: 26px; font-weight: 700; padding: 16px; border-radius: 10px; text-align: center; margin-bottom: 14px; }
+  .badge.ok { background: rgba(63,185,80,.14); border: 1px solid var(--green); color: var(--green); }
+  .badge.bad { background: rgba(248,81,73,.14); border: 1px solid var(--red); color: var(--red); }
+  .res-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .res-table th, .res-table td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); }
+  .res-table th { color: var(--muted); font-weight: 400; }
+  /* canvas 自适应容器宽度，防止样本曲线等大画布溢出卡片（绘制坐标系仍用内部像素缓冲） */
+  canvas { display: block; max-width: 100%; height: auto; }
+</style>
+</head>
+<body>
+<div class="layout">
+
+  <aside>
+    <div class="logo">FedCSL-<b>Spilter</b> · 演示系统</div>
+    <nav id="nav">
+      <a class="on" data-page="overview"><span class="ico">🏠</span>概览</a>
+      <a data-page="gpu"><span class="ico">📊</span>GPU 资源与进程</a>
+      <a data-page="train"><span class="ico">🎓</span>训练</a>
+      <a data-page="infer"><span class="ico">🔮</span>推理</a>
+    </nav>
+    <div class="foot">
+      <a href="/legacy">ⓘ 旧版训练控制台</a><br>
+      <span class="muted">按 F 全屏 · Esc 退出</span>
+    </div>
+  </aside>
+
+  <div class="main">
+    <div class="topbar">
+      <h1 id="page-title">概览</h1>
+      <span class="desc" id="page-desc"></span>
+      <span class="spacer"></span>
+      <a href="javascript:void(0)" onclick="toggleFullscreen()">⛶ 全屏</a>
+    </div>
+    <div class="content">
+
+      <!-- ═══════════ 概览 ═══════════ -->
+      <section class="page active" id="page-overview">
+        <div class="hero" style="margin-bottom:4px;">
+          <h1 style="font-size:30px; margin:0 0 8px;">FedCSL-<b style="color:var(--gold)">Spilter</b></h1>
+          <p class="muted" style="font-size:15px; margin:0; line-height:1.7;">非 IID 多元时间序列的联邦 Shapelet 表征学习系统：<br>
+            周期评分 → 自适应尺度裁剪 → 拼接训练 → 尺度分片通信。</p>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="n">71.1%</div><div class="t">峰值显存节省</div></div>
+          <div class="stat"><div class="n">1.48×</div><div class="t">最慢客户端加速</div></div>
+          <div class="stat"><div class="n">+5.8pp</div><div class="t">LSST 5% 标签档领先</div></div>
+          <div class="stat"><div class="n">4</div><div class="t">数据集可交互演示</div></div>
+        </div>
+        <div class="card" style="background:var(--panel2);">
+          <div class="muted" style="margin-bottom:6px;">🔁 工作流程总览（动画）</div>
+          <canvas id="ov-canvas" width="1000" height="250" style="display:block; width:100%;"></canvas>
+        </div>
+        <div class="quick">
+          <div class="q" onclick="goto('gpu')">
+            <div class="t">📊 GPU 资源与进程</div>
+            <div class="d">实时查看本机 GPU 利用率、显存占用与正在运行的训练进程。</div>
+          </div>
+          <div class="q" onclick="goto('train')">
+            <div class="t">🎓 训练</div>
+            <div class="d">标定数据集与客户端 → 真实数据分区/尺度选择 → 客户端样本周期评分 → 预训练实时监控 → SVM 微调评估。</div>
+          </div>
+          <div class="q" onclick="goto('infer')">
+            <div class="t">🔮 推理</div>
+            <div class="d">用训练好的模型对任意样本做真实 bs=1 推理，展示预测类别与置信度。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══════════ GPU 监控 ═══════════ -->
+      <section class="page" id="page-gpu">
+        <div class="toolbar">
+          <label><input type="checkbox" id="gpu-auto" checked> 自动刷新（4s）</label>
+          <button class="btn" onclick="refreshGpu()">🔄 立即刷新</button>
+          <span class="muted" id="gpu-updated"></span>
+        </div>
+        <div id="gpu-box"><div class="muted">加载中…</div></div>
+      </section>
+
+      <!-- ═══════════ 训练 ═══════════ -->
+      <section class="page" id="page-train">
+        <div class="step">
+          <span class="s now" id="st-0">① 标定数据集与客户端</span>
+          <span class="s" id="st-1">② 演示1：数据分配与尺度选择</span>
+          <span class="s" id="st-2">③ 演示2：客户端样本与周期评分</span>
+          <span class="s" id="st-3">④ 演示3：预训练实时监控</span>
+          <span class="s" id="st-4">⑤ 演示4：SVM 微调评估</span>
+        </div>
+
+        <!-- ① 标定 -->
+        <div class="card" style="margin-bottom:16px;">
+          <div class="toolbar">
+            <label>数据集
+              <select id="tr-dataset" class="ctl">
+                <option value="HAR">HAR（9 通道 × 128）</option>
+                <option value="Epilepsy-TSTCC">Epilepsy-TSTCC（1 通道 × 178）</option>
+                <option value="FaceDetection">FaceDetection（144 通道 × 62）</option>
+                <option value="LSST">LSST（6 通道 × 36）</option>
+              </select>
+            </label>
+            <label>客户端数量 K <input id="tr-k" class="ctl" type="number" min="2" max="100" value="10"></label>
+            <label>非 IID 强度 α
+              <select id="tr-alpha" class="ctl">
+                <option value="0.05">0.05</option><option value="0.1" selected>0.1</option>
+                <option value="0.3">0.3</option><option value="0.5">0.5</option>
+                <option value="1.0">1.0</option><option value="10.0">10.0</option>
+              </select>
+            </label>
+            <label>每客户端尺度数 m <input type="range" id="tr-m" min="1" max="8" value="2" style="width:130px"></label>
+            <span class="muted" id="tr-m-val">m=2</span>
+            <button class="btn primary" id="tr-calib-btn" onclick="doCalibrate()">开始标定</button>
+            <span class="muted" id="tr-calib-status"></span>
+          </div>
+        </div>
+
+        <!-- ② 演示1 -->
+        <div class="card" id="tr-demo1" style="margin-bottom:16px; display:none;">
+          <div class="muted" id="tr-demo1-summary" style="margin-bottom:10px;"></div>
+          <div class="client-grid" id="tr-client-grid"></div>
+        </div>
+
+        <!-- ③ 演示2 -->
+        <div class="card" id="tr-demo2" style="margin-bottom:16px; display:none;">
+          <div class="grid2">
+            <div>
+              <div class="muted" id="tr-demo2-title" style="margin-bottom:8px;">点击上方某个客户端，查看其拥有的样本</div>
+              <div id="tr-chips" style="max-height:150px; overflow-y:auto;"></div>
+              <div id="tr-chart-wrap" style="position:relative; margin-top:10px; display:none;">
+                <canvas id="tr-chart" width="760" height="300"></canvas>
+                <div class="muted" id="tr-chart-meta" style="margin-top:4px;"></div>
+              </div>
+            </div>
+            <div id="tr-demo2-right">
+              <div class="muted" style="margin-bottom:8px;">该样本的周期评分与 NSV（每行：蓝 = 周期评分占比 · 金 = NSV 得分÷显存）</div>
+              <div id="tr-scores"></div>
+              <div class="muted" id="tr-explain" style="margin-top:10px; line-height:1.7;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ④ 演示3 -->
+        <div class="card" id="tr-demo3" style="margin-bottom:16px;">
+          <div class="toolbar">
+            <label>算法
+              <select id="tr-algo" class="ctl">
+                <option value="spilter" selected>Spilter（top-m 尺度裁剪）</option>
+                <option value="fedcsl">FedCSL（全尺度对照）</option>
+              </select>
+            </label>
+            <label>预训练轮数 <input id="tr-rounds" class="ctl" type="number" min="1" max="200" value="20"></label>
+            <button class="btn primary" id="tr-pretrain-btn" onclick="doPretrain()">▶ 开始预训练</button>
+            <span class="muted" id="tr-pretrain-status">等待开始…</span>
+          </div>
+          <div class="prog" style="display:none;" id="tr-prog"><i id="tr-prog-fill" style="width:0%"></i></div>
+          <div class="grid2" id="tr-monitor" style="display:none;">
+            <div>
+              <div class="muted" style="margin-bottom:4px;">测试 SVM 准确率（逐轮）</div>
+              <canvas id="tr-acc-chart" width="480" height="120"></canvas>
+              <div class="muted" style="margin-bottom:4px; margin-top:8px;">平均损失（逐轮）</div>
+              <canvas id="tr-loss-chart" width="480" height="120"></canvas>
+            </div>
+            <div>
+              <div class="muted" style="margin-bottom:6px;">训练日志（实时）</div>
+              <div class="log-pane" id="tr-log"></div>
+            </div>
+          </div>
+          <!-- 流水线时空图（训练完成后显示：每客户端真实训练时长） -->
+          <div class="muted" id="tr-pipe-wait" style="margin-top:16px; padding:14px; border:1px dashed var(--border); border-radius:8px;">
+            ⏱ 完成预训练后，这里会显示基于<b>实测每客户端训练时长</b>的流水线时空图。
+            全尺度与 Spilter 各占一个带、各自保留最近一次实测，互不覆盖——可分别训练后对照。
+          </div>
+          <div class="card" style="margin-top:16px; background:var(--panel2); display:none;" id="tr-pipe-card">
+            <div class="toolbar">
+              <b style="font-size:14px;">⏱ 联邦流水线时空图（单轮对比，实测时长）</b>
+              <span class="muted">轮内客户端并行训练（实际为串行调度），条长 = 日志实测的每客户端训练时长；先到达的客户端等待最慢者（木桶效应）→ 聚合 + 分发。上下两带共享同一时间轴。</span>
+            </div>
+            <canvas id="pipe-canvas" width="940" height="430"></canvas>
+            <div class="muted" id="pipe-meta" style="margin-top:6px;"></div>
+          </div>
+        </div>
+
+        <!-- ⑤ 演示4 -->
+        <div class="card" id="tr-demo4" style="display:none;">
+          <div class="toolbar">
+            <span class="muted" id="tr-ckpt-info"></span>
+            <button class="btn gold" id="tr-ft-btn" onclick="doFinetune()">▶ 微调评估（SVM）</button>
+            <span class="muted" id="tr-ft-status"></span>
+          </div>
+          <div id="tr-ft-result"></div>
+        </div>
+      </section>
+
+      <!-- ═══════════ 推理 ═══════════ -->
+      <section class="page" id="page-infer">
+        <div class="sub">用训练好的 checkpoint 对选中的样本做真实的单样本前向（CPU，前向 20~50ms）。</div>
+        <div class="grid2">
+          <div class="card">
+            <div class="toolbar">
+              <label>数据集 <select id="s5-dataset" class="ctl"></select></label>
+              <label>样本 <input id="s5-index" class="ctl" type="number" min="0" value="0" style="width:90px"></label>
+              <button class="btn gold" onclick="randomSample()">🎲 随机样本</button>
+              <label>模型权重 <select id="s5-ckpt" class="ctl"></select></label>
+              <button class="btn primary" id="s5-run" onclick="runInfer()">▶ 推理</button>
+            </div>
+            <canvas id="s5-chart" width="900" height="300"></canvas>
+            <div class="muted" id="s5-meta" style="margin-top:6px;"></div>
+          </div>
+          <div class="card" id="s5-result">
+            <div class="muted">尚未推理 — 选好样本与模型后点击「▶ 推理」</div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const api = (path, opts={}) => fetch('/api' + path, opts).then(async r => {
+  if (!r.ok) throw new Error(`${r.status}: ${await r.text()}`);
+  const ct = r.headers.get('content-type') || '';
+  return ct.includes('json') ? r.json() : r.text();
+});
+const PALETTE = ['#58a6ff','#f0883e','#3fb950','#f85149','#bc8cff','#e3b341','#39c5cf','#ff7b72','#a5d6ff','#d29922','#8b949e','#6e7681','#c9d1d9','#56d364','#a371f7'];
+
+/* ---------- 页面导航 ---------- */
+const PAGES = {
+  overview: { title: '概览', desc: 'FedCSL-Spilter 机制演示与实时验证' },
+  gpu:      { title: 'GPU 资源与进程监控', desc: '实时 GPU 利用率、显存与训练进程' },
+  train:    { title: '训练', desc: '标定 → 数据分配 → 周期评分 → 预训练 → 微调评估' },
+  infer:    { title: '推理', desc: '训练模型对任意样本的 bs=1 推理' },
+};
+let curPage = 'overview';
+function goto(name) {
+  curPage = name;
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.page === name));
+  document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + name));
+  $('page-title').textContent = PAGES[name].title;
+  $('page-desc').textContent = PAGES[name].desc;
+  if (name === 'gpu') refreshGpu();
+  if (name === 'overview') startOvAnim(); else stopOvAnim();
+}
+document.querySelectorAll('#nav a').forEach(a => a.addEventListener('click', () => goto(a.dataset.page)));
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.key.toLowerCase() === 'f') toggleFullscreen();
+  else if (e.key === 'Escape' && document.fullscreenElement) document.exitFullscreen();
+});
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+
+/* ---------- GPU 监控 ---------- */
+let gpuTimer = null;
+async function refreshGpu() {
+  try {
+    const r = await api('/gpus');
+    const box = $('gpu-box');
+    if (!r.available || !r.gpus.length) { box.innerHTML = '<div class="muted">GPU 不可用</div>'; return; }
+    box.innerHTML = r.gpus.map(g => {
+      const memPct = (g.memory_used_mb / g.memory_total_mb * 100).toFixed(0);
+      const procs = (g.processes || []).map(p =>
+        `<tr><td>${p.pid}</td><td>${p.name || '?'}</td><td>${p.mem_mb} MB</td><td>${p.user || '?'}</td></tr>`).join('');
+      return `<div class="gpu-card">
+        <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+          <b style="font-size:15px;">${g.name}</b>
+          <span class="muted">利用率 ${g.utilization}%</span>
+          <span class="muted">显存 ${g.memory_used_mb} / ${g.memory_total_mb} MB（${memPct}%）</span>
+          <span class="muted">温度 ${g.temperature_c}°C</span>
+        </div>
+        <div class="meter"><i style="width:${memPct}%"></i></div>
+        ${procs ? `<table class="proc-table"><tr><th>PID</th><th>进程</th><th>显存</th><th>用户</th></tr>${procs}</table>`
+                : '<div class="muted">当前无进程占用 GPU</div>'}
+      </div>`;
+    }).join('');
+    $('gpu-updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', {hour12: false});
+  } catch (e) { $('gpu-box').innerHTML = `<div class="muted">获取失败: ${e.message}</div>`; }
+}
+function gpuAutoRefresh() {
+  if (gpuTimer) { clearInterval(gpuTimer); gpuTimer = null; }
+  if ($('gpu-auto') && $('gpu-auto').checked) gpuTimer = setInterval(() => { if (curPage === 'gpu') refreshGpu(); }, 4000);
+}
+$('gpu-auto') && $('gpu-auto').addEventListener('change', gpuAutoRefresh);
+
+/* ---------- 训练页 ---------- */
+let trPart = null, trClient = null, trClientSample = null;
+let trRunId = null, trPollTimer = null, trCkpt = null;
+
+$('tr-m').addEventListener('input', () => { $('tr-m-val').textContent = 'm=' + $('tr-m').value; });
+
+function setStep(i) {
+  for (let j = 0; j <= 4; j++) {
+    const el = $('st-' + j);
+    el.classList.toggle('now', j === i);
+    el.classList.toggle('done', j < i);
+  }
+}
+
+async function doCalibrate() {
+  const btn = $('tr-calib-btn'); btn.disabled = true;
+  $('tr-calib-status').textContent = '标定中（真实 Dirichlet 分区 + 每客户端周期评分，约 10~60s）…';
+  try {
+    trPart = await api('/training/partition', {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({
+        dataset: $('tr-dataset').value, k: parseInt($('tr-k').value) || 10,
+        alpha: parseFloat($('tr-alpha').value), m: parseInt($('tr-m').value),
+      }),
+    });
+    trClient = null; trClientSample = null;
+    $('tr-calib-status').textContent = `✅ 标定完成：${trPart.k} 客户端 · ${trPart.n_train} 训练样本 · ${trPart.n_classes} 类`;
+    renderDemo1(); setStep(1);
+    $('tr-demo1').style.display = '';
+    $('tr-demo2').style.display = '';
+  } catch (e) {
+    $('tr-calib-status').textContent = '标定失败: ' + e.message;
+  } finally { btn.disabled = false; }
+}
+
+function renderDemo1() {
+  $('tr-demo1-summary').textContent =
+    `真实数据分配（Dirichlet α=${trPart.alpha}）：每个卡片 = 一个客户端；色条 = 本地类别分布（颜色对应类别）；下方金色块 = 周期评分选出的 ${trPart.m} 个尺度。点击客户端进入演示2。`;
+  const grid = $('tr-client-grid');
+  grid.innerHTML = trPart.clients.map(c => {
+    const total = c.label_dist.reduce((a, d) => a + d.count, 0);
+    const dist = c.label_dist.map(d =>
+      `<i style="width:${(d.count / total * 100).toFixed(1)}%; background:${PALETTE[d.label % PALETTE.length]}"></i>`).join('');
+    const blocks = Array.from({length: 8}, (_, b) => `<i class="${c.selected.includes(b) ? 'on' : ''}"></i>`).join('');
+    return `<div class="client-card ${trClient === c.cid ? 'sel' : ''}" data-cid="${c.cid}" onclick="pickClient(${c.cid})">
+      <div class="cid">客户端 ${c.cid}</div><div class="n">n=${c.n} 条样本</div>
+      <div class="mini-dist">${dist}</div><div class="scale-blocks">${blocks}</div>
+    </div>`;
+  }).join('');
+}
+
+function pickClient(cid) {
+  trClient = cid; trClientSample = null;
+  renderDemo1();
+  setStep(2);
+  const c = trPart.clients.find(x => x.cid === cid);
+  $('tr-demo2-title').textContent = `客户端 ${cid} 的样本（共 ${c.n} 条，点击查看周期评分）`;
+  $('tr-chips').innerHTML = '';
+  $('tr-chart-wrap').style.display = 'none';
+  $('tr-scores').innerHTML = '';
+  $('tr-explain').textContent = '';
+  const nShow = Math.min(c.n, 40);
+  const chips = [];
+  for (let i = 0; i < nShow; i++) chips.push(`<span class="chip" onclick="pickClientSample(${i})">#${i}</span>`);
+  if (c.n > nShow) chips.push(`<span class="muted">…共 ${c.n} 条</span>`);
+  $('tr-chips').innerHTML = chips.join('');
+}
+
+async function pickClientSample(idx) {
+  if (trClient === null) return;
+  document.querySelectorAll('#tr-chips .chip').forEach((el, i) => el.classList.toggle('sel', i === idx));
+  $('tr-chart-wrap').style.display = '';
+  $('tr-chart-meta').textContent = '样本加载中…';
+  try {
+    trClientSample = await api(`/training/client-sample?dataset=${encodeURIComponent(trPart.dataset)}&k=${trPart.k}&alpha=${trPart.alpha}&cid=${trClient}&idx=${idx}`);
+    drawChart('tr-chart', trClientSample, true);
+    $('tr-chart-meta').textContent = `客户端 ${trClient} 本地样本 #${idx} · ${trClientSample.channels.length} 通道 × ${trClientSample.channels[0].length} 长度 · 真实标签 ${trClientSample.label}`;
+    renderSampleScores(trClientSample);
+  } catch (e) {
+    $('tr-chart-meta').textContent = '';
+    $('tr-explain').textContent = '加载失败: ' + e.message;
+  }
+}
+
+function renderSampleScores(sample) {
+  const scores = sample.scale_scores || [];
+  const nsvs = sample.nsv_scores || null;
+  const lengths = sample.scale_lengths || [];
+  const m = parseInt($('tr-m').value);
+  const sel = new Set(scores.map((s, i) => [s, i]).sort((a, b) => b[0] - a[0]).slice(0, m).map(x => x[1]));
+  const mx = Math.max(...scores, 1e-9);
+  // 注意：period_score 内部输出总分 = 10（×10 约定），不是 0~1 概率；
+  // 展示为占总分比例（总和 100%），条长度仍相对最大值以突出优势尺度
+  const sum = scores.reduce((a, b) => a + b, 0) || 1;
+  $('tr-scores').innerHTML = scores.map((s, r) => {
+    const barPct = Math.max(1, Math.min(100, s / mx * 100));
+    const share = (s / sum * 100);
+    const nsvPct = nsvs ? Math.max(0, Math.min(100, nsvs[r] * 100)) : null;
+    return `<div class="bar-row">
+      <span style="width:44px; font-size:12px; color:#8b949e;">ℓ=${lengths[r]}</span>
+      <div style="flex:1;">
+        <div class="bar-track" style="height:7px;"><div class="bar-fill" style="width:${barPct.toFixed(0)}%; ${sel.has(r) ? 'background:linear-gradient(90deg,#e3b341,#e3b341);' : ''}"></div></div>
+        ${nsvPct !== null ? `<div class="bar-track" style="height:7px; margin-top:3px;"><div class="bar-fill" style="width:${nsvPct.toFixed(0)}%; background:linear-gradient(90deg,#e3b341,#f0c674);"></div></div>` : ''}
+      </div>
+      <span style="width:${nsvPct !== null ? '110' : '56'}px; font-size:11px; text-align:right; ${sel.has(r) ? 'color:#e3b341;' : 'color:#8b949e;'}">
+        评分 ${share.toFixed(1)}%${nsvPct !== null ? ` · NSV ${nsvPct.toFixed(0)}` : ''}
+      </span>
+    </div>`;
+  }).join('');
+  const selLens = [...sel].map(r => lengths[r]).join(', ');
+  const bestPeriods = (sample.periods || []).filter(p => p && p.best).map(p => Math.round(p.best));
+  const nsvNote = nsvs
+    ? ' NSV = 周期得分 ÷ 该尺度边际显存（实测标定），逐客户端 min-max 归一化到 [0,100]——显存贵的尺度会被压低，比值最高的才值得选。'
+    : '（该数据集无显存标定数据，未计算 NSV）';
+  $('tr-explain').textContent = `m=${m} 时按周期评分选中尺度 ℓ ∈ {${selLens || '—'}}。本样本各通道主导周期约 T≈${bestPeriods.length ? [...new Set(bestPeriods)].join('/') : '—'}。${nsvNote}`;
+}
+
+/* ---------- 预训练（真实运行 + 实时监控） ---------- */
+async function doPretrain() {
+  if (trPollTimer) { $('tr-pretrain-status').textContent = '已有预训练在运行，请等待完成'; return; }
+  const btn = $('tr-pretrain-btn'); btn.disabled = true;
+  // 重置本次运行的状态（注意：trPipeData 保留——每个算法的实测时空图带互不覆盖）
+  trRunId = null; trCkpt = null; trTotalSec = null;
+  trAcc = []; trLoss = []; trLastRound = undefined;
+  trClientTimes = [];
+  $('tr-prog-fill').style.width = '0%';
+  $('tr-log').textContent = '';
+  $('tr-demo4').style.display = 'none';
+  $('tr-ft-result').innerHTML = '';
+  $('tr-ft-status').textContent = '';
+  $('tr-pretrain-status').textContent = '启动中…';
+  $('tr-prog').style.display = ''; $('tr-monitor').style.display = '';
+  try {
+    const run = await api('/training/pretrain', {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({
+        dataset: $('tr-dataset').value, k: parseInt($('tr-k').value) || 10,
+        alpha: parseFloat($('tr-alpha').value), algo: $('tr-algo').value,
+        topm: parseInt($('tr-m').value), rounds: parseInt($('tr-rounds').value) || 20,
+      }),
+    });
+    trRunId = run.id;
+    setStep(3);
+    $('tr-pretrain-status').textContent = `✅ 已启动（run ${run.id}），实时监控中…`;
+    trPollTimer = setInterval(pollPretrain, 2000);
+    pollPretrain();
+  } catch (e) {
+    $('tr-pretrain-status').textContent = '启动失败: ' + e.message;
+    btn.disabled = false;
+  }
+}
+
+let trAcc = [], trLoss = [];
+function pollPretrain() {
+  if (!trRunId) return;
+  api(`/runs/${trRunId}/log?tail=4000`).then(log => {
+    const lines = (log || '').split('\n');
+    const accRe = /testACC:([\d.]+)/, lossRe = /avg_loss:([\d.]+)/, roundRe = /\[round (\d+)\]/,
+          ckptRe = /Model saved to\s*(\S+)/, totalRe = /total=([\d.]+)s$/,
+          ctRe = /^\[client-time\] round=(\d+)\s+(.*)$/;
+    for (const l of lines) {
+      const mr = l.match(roundRe);
+      if (mr) trLastRound = parseInt(mr[1]);
+      const a = l.match(accRe);
+      if (a) trAcc.push(parseFloat(a[1]));
+      const ls = l.match(lossRe);
+      if (ls) trLoss.push(parseFloat(ls[1]));
+      const c = l.match(ckptRe);
+      if (c) trCkpt = c[1];
+      const tt = l.match(totalRe);
+      if (tt) trTotalSec = parseFloat(tt[1]).toFixed(1);
+      const ct = l.match(ctRe);
+      if (ct) {
+        const times = [];
+        for (const m of ct[2].matchAll(/c(\d+):([\d.]+)s/g)) times[parseInt(m[1])] = parseFloat(m[2]);
+        trClientTimes.push({ round: parseInt(ct[1]), times });
+      }
+    }
+    const total = parseInt($('tr-rounds').value) || 20;
+    const done = trLastRound !== undefined ? Math.min(trLastRound + 1, total) : 0;
+    $('tr-prog-fill').style.width = (done / total * 100).toFixed(0) + '%';
+    $('tr-pretrain-status').textContent = `轮次 ${done}/${total} · testACC ${trAcc.length ? trAcc[trAcc.length - 1].toFixed(4) : '—'}`;
+    drawSpark('tr-acc-chart', trAcc, 0, 1);
+    drawSpark('tr-loss-chart', trLoss, null, null);
+    $('tr-log').textContent = lines.slice(-14).join('\n');
+    $('tr-log').scrollTop = $('tr-log').scrollHeight;
+    api('/runs').then(runs => {
+      const r = runs.find(x => x.id === trRunId);
+      if (r && r.status !== 'running') finishPretrain();
+    }).catch(() => {});
+  }).catch(() => {});
+}
+let trLastRound = undefined;
+function finishPretrain() {
+  if (trPollTimer) { clearInterval(trPollTimer); trPollTimer = null; }
+  trRunId = null;  // 允许下一次运行
+  $('tr-pretrain-btn').disabled = false;
+  $('tr-pretrain-status').textContent = `✅ 预训练完成 · 最终 testACC ${trAcc.length ? trAcc[trAcc.length - 1].toFixed(4) : '—'}（最后一轮 eval）`;
+  // 用实测 [client-time] 计算每客户端训练时长（最后 ≤3 轮均值），存入该算法槽位（互不覆盖）
+  const last = trClientTimes.slice(-3);
+  if (last.length) {
+    const k = last.reduce((a, x) => Math.max(a, x.times.length), 0);
+    const times = [];
+    for (let i = 0; i < k; i++) {
+      const vals = last.map(x => x.times[i]).filter(v => v != null && !isNaN(v));
+      times.push(vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null);
+    }
+    trPipeData[$('tr-algo').value] = { times, nRounds: Math.min(trClientTimes.length, 3), totalSec: trTotalSec };
+    renderPipeStatic();
+    $('tr-pipe-wait').style.display = 'none';
+    $('tr-pipe-card').style.display = '';
+  } else {
+    $('tr-pipe-wait').textContent = '训练日志中未找到 [client-time] 记录（训练代码版本过旧？），时空图无法生成。';
+  }
+  setStep(4);
+  if (trCkpt) {
+    $('tr-demo4').style.display = '';
+    $('tr-ckpt-info').textContent = '预训练产物（best checkpoint）: ' + trCkpt;
+  } else {
+    $('tr-ckpt-info').textContent = '未在日志中找到 checkpoint 路径（可手动在 /legacy 查看权重）';
+  }
+}
+function drawSpark(cvid, series, ymin, ymax) {
+  const cv = $(cvid); const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height; ctx.clearRect(0, 0, W, H);
+  if (series.length < 2) return;
+  let lo = ymin, hi = ymax;
+  if (lo === null) { lo = Math.min(...series); hi = Math.max(...series); }
+  if (hi - lo < 1e-9) { hi = lo + 1; }
+  const X = i => 4 + i / (series.length - 1) * (W - 8);
+  const Y = v => 4 + (hi - v) / (hi - lo) * (H - 8);
+  ctx.strokeStyle = '#58a6ff'; ctx.lineWidth = 1.6; ctx.beginPath();
+  series.forEach((v, i) => { i === 0 ? ctx.moveTo(X(i), Y(v)) : ctx.lineTo(X(i), Y(v)); });
+  ctx.stroke();
+  ctx.fillStyle = '#8b949e'; ctx.font = '10px monospace';
+  ctx.fillText(series[series.length - 1].toFixed(3), W - 8, Y(series[series.length - 1]) - 3);
+}
+
+/* ---------- 微调评估 ---------- */
+async function doFinetune() {
+  if (!trCkpt) { $('tr-ft-status').textContent = '请先完成预训练'; return; }
+  const btn = $('tr-ft-btn'); btn.disabled = true;
+  $('tr-ft-status').textContent = '启动中（冻结 encoder + 线性头，5 比例 × 3 种子）…';
+  try {
+    const run = await api('/training/finetune', {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({
+        dataset: $('tr-dataset').value, k: parseInt($('tr-k').value) || 10,
+        alpha: parseFloat($('tr-alpha').value), checkpoint: trCkpt,
+      }),
+    });
+    trRunId = run.id;
+    trPollTimer = setInterval(pollFinetune, 2000);
+    pollFinetune();
+  } catch (e) {
+    $('tr-ft-status').textContent = '启动失败: ' + e.message;
+    btn.disabled = false;
+  }
+}
+function pollFinetune() {
+  if (!trRunId) return;
+  api(`/runs/${trRunId}/log?tail=2000`).then(log => {
+    const rows = [];
+    for (const l of (log || '').split('\n')) {
+      const m = l.match(/^(\d+\.\d+)% \| (.*) \| (.*)$/);
+      if (m) rows.push({ratio: m[1], acc: m[3].trim()});
+    }
+    if (rows.length) {
+      $('tr-ft-result').innerHTML = `<div class="muted" style="margin-bottom:8px;">下游微调准确率（冻结 encoder + 线性头，mean ± std）</div>
+        <table class="res-table"><tr><th>标注比例</th><th>测试准确率</th></tr>
+        ${rows.map(r => `<tr><td>${r.ratio}%</td><td>${r.acc}</td></tr>`).join('')}</table>`;
+    }
+    api('/runs').then(runs => {
+      const r = runs.find(x => x.id === trRunId);
+      if (r && r.status !== 'running') {
+        clearInterval(trPollTimer); trPollTimer = null;
+        $('tr-ft-btn').disabled = false;
+        $('tr-ft-status').textContent = '✅ 微调评估完成';
+      }
+    }).catch(() => {});
+  }).catch(() => {});
+}
+
+/* ---------- 概览页工作流程总动画 ---------- */
+let ovRaf = null;
+function startOvAnim() {
+  if (ovRaf) return;
+  const loop = () => {
+    if (curPage !== 'overview') { stopOvAnim(); return; }
+    drawOverview(performance.now());
+    ovRaf = requestAnimationFrame(loop);
+  };
+  loop();
+}
+function stopOvAnim() { if (ovRaf) { cancelAnimationFrame(ovRaf); ovRaf = null; } }
+
+function drawOverview(now) {
+  const cv = $('ov-canvas'); const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const t = now / 1000;
+  const NODES = [
+    { title: '① 非 IID 客户端', sub: 'Dirichlet 分区' },
+    { title: '② 周期评分', sub: 'STFT + ACF' },
+    { title: '③ 尺度选择', sub: 'top-m + 拼接' },
+    { title: '④ 联邦训练', sub: '尺度分片聚合' },
+    { title: '⑤ 下游评估', sub: 'SVM / 推理' },
+  ];
+  const nw = 150, y = 34, nh = 150, gap = (W - 5 * nw) / 6;
+  const xs = NODES.map((_, i) => gap + i * (nw + gap));
+
+  // 节点框 + 标题 + 箭头粒子
+  for (let i = 0; i < 5; i++) {
+    const x = xs[i];
+    ctx.fillStyle = '#161b22';
+    ctx.strokeStyle = i === 3 ? 'rgba(227,179,65,.55)' : '#2a313a';
+    ctx.fillRect(x, y, nw, nh);
+    ctx.strokeRect(x, y, nw, nh);
+    ctx.fillStyle = '#e6edf3'; ctx.font = '13px sans-serif';
+    ctx.fillText(NODES[i].title, x + 8, y + 22);
+    ctx.fillStyle = '#8b949e'; ctx.font = '10px sans-serif';
+    ctx.fillText(NODES[i].sub, x + 8, y + 36);
+    if (i < 4) {
+      const ax = x + nw + 2, ax2 = xs[i + 1] - 2, ay = y + nh / 2;
+      ctx.strokeStyle = 'rgba(139,148,158,.5)';
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(ax2, ay); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(ax2, ay); ctx.lineTo(ax2 - 7, ay - 4); ctx.lineTo(ax2 - 7, ay + 4);
+      ctx.closePath(); ctx.fillStyle = 'rgba(139,148,158,.8)'; ctx.fill();
+      for (let p = 0; p < 3; p++) {
+        const ph = (t * 0.7 + p / 3 + i * 0.13) % 1;
+        ctx.fillStyle = PALETTE[(p + i) % PALETTE.length];
+        ctx.beginPath(); ctx.arc(ax + ph * (ax2 - ax), ay, 3, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+
+  const miniSine = (x, yy, w, h, color, phase, k) => {
+    ctx.strokeStyle = color; ctx.lineWidth = 1.4; ctx.beginPath();
+    for (let i = 0; i <= 40; i++) {
+      const px = x + i / 40 * w;
+      const py = yy + h / 2 + Math.sin(i / 40 * Math.PI * (4 + k) + phase + t * 2) * h * 0.32;
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  };
+
+  // ① 三个客户端（不同颜色=不同分布）
+  for (let i = 0; i < 3; i++) {
+    const yy = y + 46 + i * 32;
+    ctx.strokeStyle = '#2a313a'; ctx.strokeRect(xs[0] + 8, yy, nw - 16, 24);
+    miniSine(xs[0] + 12, yy + 2, nw - 24, 20, PALETTE[i % PALETTE.length], i * 1.3, i);
+    ctx.fillStyle = '#8b949e'; ctx.font = '9px sans-serif';
+    ctx.fillText('客户端 ' + (i + 1), xs[0] + 12, yy + 12);
+  }
+
+  // ② 频谱条 + ACF 峰
+  for (let b = 0; b < 7; b++) {
+    const bh = 14 + 26 * (0.5 + 0.5 * Math.sin(t * 3 + b * 0.9));
+    ctx.fillStyle = PALETTE[b % PALETTE.length];
+    ctx.globalAlpha = 0.75;
+    ctx.fillRect(xs[1] + 10 + b * 11, y + 62 - bh, 8, bh);
+  }
+  ctx.globalAlpha = 1;
+  miniSine(xs[1] + 10, y + 86, nw - 20, 40, '#e3b341', 2.0, 2);
+
+  // ③ NSV 尺度选择：每尺度 s（得分，蓝条）÷ g（显存，红条），s/g 最高的 2 个尺度被选中
+  ctx.fillStyle = '#e3b341'; ctx.font = '9px sans-serif';
+  ctx.fillText('NSV = s_r ÷ g_r（每 MB 价值）', xs[2] + 8, y + 48);
+  const sSim = [0.25, 0.95, 0.4, 0.3, 0.85, 0.35, 0.45, 0.2];
+  const gSim = [35, 28, 42, 40, 30, 45, 50, 38];
+  const ratios = sSim.map((s, i) => s / gSim[i]);
+  const top2 = ratios.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]).slice(0, 2).map(x => x[1]);
+  const colW = 12;
+  for (let r = 0; r < 8; r++) {
+    const bx = xs[2] + 14 + r * (colW + 3.5);
+    const base = y + 96;
+    const sel = top2.includes(r);
+    const pulse = sel ? 0.5 + 0.5 * Math.sin(t * 3.2 + r) : 0;
+    // 显存条 g（红色）
+    ctx.fillStyle = 'rgba(248,81,73,.55)';
+    ctx.fillRect(bx, base - gSim[r] * 0.45, colW - 3, gSim[r] * 0.45);
+    // 得分条 s（蓝色）
+    ctx.fillStyle = sel ? `rgba(227,179,65,${0.6 + 0.4 * pulse})` : 'rgba(88,166,255,.75)';
+    ctx.fillRect(bx + 3, base - sSim[r] * 40, colW - 3, sSim[r] * 40);
+    if (sel) {
+      ctx.strokeStyle = `rgba(227,179,65,${0.6 + 0.4 * pulse})`;
+      ctx.strokeRect(bx - 2, base - gSim[r] * 0.45 - 3, colW + 2, gSim[r] * 0.45 + 4);
+      ctx.fillStyle = '#e3b341';
+      ctx.fillText('★', bx + 1, base - gSim[r] * 0.45 - 6);
+    }
+  }
+  ctx.fillStyle = '#8b949e'; ctx.font = '8px sans-serif';
+  ctx.fillText('蓝=得分 s · 红=显存 g', xs[2] + 8, y + 110);
+  ctx.strokeStyle = 'rgba(227,179,65,.7)';
+  ctx.beginPath();
+  ctx.moveTo(xs[2] + nw / 2, y + 116);
+  ctx.lineTo(xs[2] + nw / 2, y + 130);
+  ctx.lineTo(xs[2] + nw / 2 - 5, y + 125);
+  ctx.moveTo(xs[2] + nw / 2, y + 130);
+  ctx.lineTo(xs[2] + nw / 2 + 5, y + 125);
+  ctx.stroke();
+  ctx.fillStyle = '#e3b341';
+  ctx.fillRect(xs[2] + 14, y + 132, nw - 28, 8);
+  ctx.fillStyle = '#8b949e'; ctx.font = '9px sans-serif';
+  ctx.fillText('拼接特征', xs[2] + 14, y + 144);
+
+  // ④ 客户端 ↔ 服务器粒子
+  const cx4 = xs[3] + nw - 26, cy4 = y + nh / 2;
+  ctx.fillStyle = '#e3b341';
+  ctx.beginPath(); ctx.arc(cx4, cy4, 14, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1a1400'; ctx.font = '9px sans-serif';
+  ctx.fillText('服务器', cx4 - 15, cy4 + 3);
+  for (let c = 0; c < 3; c++) {
+    const cyc = y + 60 + c * 28;
+    ctx.fillStyle = '#30363d'; ctx.strokeStyle = '#484f58';
+    ctx.fillRect(xs[3] + 10, cyc - 8, 22, 16);
+    ctx.strokeRect(xs[3] + 10, cyc - 8, 22, 16);
+    const ph = (t * 0.8 + c * 0.33) % 1;
+    const going = ph < 0.5;
+    const q = going ? ph * 2 : (ph - 0.5) * 2;
+    const fx = xs[3] + 34 + q * (cx4 - xs[3] - 40);
+    const fy = cyc + (cy4 - cyc) * q;
+    ctx.fillStyle = going ? '#58a6ff' : '#e3b341';
+    ctx.beginPath(); ctx.arc(fx, fy, 3, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // ⑤ 准确率条 + ✓
+  const badgeX = xs[4] + nw / 2 - 16;
+  ctx.fillStyle = 'rgba(63,185,80,.15)'; ctx.strokeStyle = '#3fb950';
+  ctx.fillRect(badgeX, y + 46, 32, 26);
+  ctx.strokeRect(badgeX, y + 46, 32, 26);
+  ctx.fillStyle = '#3fb950'; ctx.font = 'bold 14px sans-serif';
+  ctx.fillText('✓', badgeX + 10, y + 64);
+  for (let b = 0; b < 5; b++) {
+    const bh = 12 + b * 10 * (0.55 + 0.45 * Math.sin(t * 2.4 + b));
+    ctx.fillStyle = b < 3 ? '#58a6ff' : '#e3b341';
+    ctx.fillRect(xs[4] + 14 + b * 20, y + 116 - bh, 14, bh);
+  }
+  ctx.fillStyle = '#8b949e'; ctx.font = '9px sans-serif';
+  ctx.fillText('分类准确率', xs[4] + 14, y + 132);
+
+  // 底部说明
+  ctx.fillStyle = '#8b949e'; ctx.font = '11px sans-serif';
+  ctx.fillText('周期评分 → top-m 尺度裁剪 → 拼接训练 → 尺度分片联邦聚合 → 下游 SVM / 推理评估', 8, H - 10);
+}
+
+/* ---------- 联邦流水线时空图（双槽位持久化：每个算法最近一次实测，互不覆盖） ---------- */
+let trTotalSec = null;
+let trClientTimes = [];   // 当前运行: [{round, times: [c0秒, c1秒, ...]}]
+let trPipeData = { spilter: null, fedcsl: null };  // 每算法最近一次完成的实测 {times, nRounds, totalSec}
+
+function renderPipeStatic() {
+  const cv = $('pipe-canvas'); const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const labelW = 64, rowH = 13;
+  const wAgg = 1.0, wDist = 0.5;  // 聚合/分发为示意段（未实测），标注在图例
+  const redColor = () => 'rgba(248,81,73,.75)';
+  const goldColor = i => {
+    const m = (trPart && trPart.clients[i]) ? trPart.clients[i].selected.length : 2;
+    const t = Math.min(1, m / 8);
+    return `rgba(227,179,65,${0.45 + 0.5 * (1 - t)})`;
+  };
+  const bands = [
+    { key: 'fedcsl', title: '全尺度 FedCSL（m=8）', color: redColor },
+    { key: 'spilter', title: 'Spilter（按周期评分裁剪 m）', color: goldColor },
+  ];
+  const realBands = bands.filter(b => trPipeData[b.key] && trPipeData[b.key].times.length);
+  if (!realBands.length) return;
+  const kDisp = Math.min(10, Math.max(...realBands.map(b => trPipeData[b.key].times.length)));
+  const maxTotal = Math.max(...realBands.map(b => Math.max(...trPipeData[b.key].times))) + wAgg + wDist;
+  const unitPx = (W - labelW - 150) / maxTotal;
+  const bandH = (kDisp + 1) * rowH + 36;
+
+  const drawBand = (y0, b, data) => {
+    const makespan = Math.max(...data.times.slice(0, kDisp));
+    ctx.fillStyle = '#e6edf3'; ctx.font = '12px sans-serif';
+    ctx.fillText(`${b.title} · 实测（每客户端训练秒数，取最后 ${data.nRounds} 轮均值）`, labelW, y0 - 6);
+    for (let i = 0; i < kDisp; i++) {
+      const yy = y0 + i * rowH;
+      const t = data.times[i] != null ? data.times[i] : 1.0;
+      ctx.fillStyle = '#8b949e'; ctx.font = '10px sans-serif';
+      ctx.fillText('客户端 ' + i, 4, yy + 10);
+      const barW = t * unitPx;
+      ctx.fillStyle = b.color(i);
+      ctx.fillRect(labelW, yy + 3, barW - 2, rowH - 6);
+      ctx.strokeStyle = 'rgba(139,148,158,.8)';
+      ctx.beginPath(); ctx.moveTo(labelW + barW, yy); ctx.lineTo(labelW + barW, yy + rowH - 2); ctx.stroke();
+      const waitW = (makespan - t) * unitPx;
+      if (waitW > 3) {
+        ctx.save();
+        ctx.beginPath(); ctx.rect(labelW + barW, yy + 3, waitW - 2, rowH - 6); ctx.clip();
+        ctx.strokeStyle = 'rgba(139,148,158,.35)'; ctx.lineWidth = 1;
+        for (let d = -rowH; d < waitW + rowH; d += 6) {
+          ctx.beginPath(); ctx.moveTo(labelW + barW + d, yy + rowH); ctx.lineTo(labelW + barW + d + rowH, yy); ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+    const serverY = y0 + kDisp * rowH + 2;
+    ctx.fillStyle = '#e3b341'; ctx.font = '10px sans-serif';
+    ctx.fillText('服务器', 4, serverY + 10);
+    const bucketX = labelW + makespan * unitPx;
+    ctx.fillStyle = '#e3b341'; ctx.fillRect(bucketX, serverY + 2, wAgg * unitPx - 2, rowH - 6);
+    ctx.fillStyle = '#58a6ff'; ctx.fillRect(bucketX + wAgg * unitPx, serverY + 2, wDist * unitPx - 2, rowH - 6);
+    ctx.strokeStyle = '#f85149'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(bucketX, y0 - 12); ctx.lineTo(bucketX, serverY + rowH); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#f85149'; ctx.font = '10px sans-serif';
+    ctx.fillText('最慢客户端 ' + makespan.toFixed(1) + 's → 聚合', bucketX + 3, y0 + 8);
+    return makespan;
+  };
+
+  const drawPlaceholderBand = (y0, title) => {
+    const h = (kDisp + 1) * rowH;
+    ctx.strokeStyle = 'rgba(139,148,158,.4)'; ctx.setLineDash([6, 4]);
+    ctx.strokeRect(labelW, y0 - 8, W - labelW - 160, h + 4);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#8b949e'; ctx.font = '12px sans-serif';
+    ctx.fillText(title + '（尚未训练）', labelW + 6, y0 + 4);
+    ctx.fillText('切换算法并点「▶ 开始预训练」，完成后自动补上', labelW + 6, y0 + 22);
+  };
+
+  const makespans = {};
+  bands.forEach((b, bi) => {
+    const y0 = 26 + bi * bandH;
+    const data = trPipeData[b.key];
+    if (data) makespans[b.key] = drawBand(y0, b, data);
+    else drawPlaceholderBand(y0, b.title);
+  });
+  // 双带对比标注
+  if (makespans.spilter && makespans.fedcsl) {
+    const ratio = makespans.spilter / makespans.fedcsl;
+    const y2 = 26 + bandH;
+    ctx.fillStyle = '#e3b341'; ctx.font = 'bold 12px sans-serif';
+    ctx.fillText(`← Spilter 每轮训练耗时 ≈ 全尺度的 ${(ratio * 100).toFixed(0)}%（实测木桶对比）`, labelW + makespans.spilter * unitPx + 20, y2 - 8);
+  }
+  // 图例
+  const lgY = H - 10;
+  ctx.font = '10px sans-serif';
+  ctx.fillStyle = 'rgba(248,81,73,.75)'; ctx.fillRect(labelW, lgY - 8, 12, 8); ctx.fillStyle = '#8b949e'; ctx.fillText('全尺度条', labelW + 16, lgY);
+  ctx.fillStyle = '#e3b341'; ctx.fillRect(labelW + 86, lgY - 8, 12, 8); ctx.fillStyle = '#8b949e'; ctx.fillText('Spilter 条（越亮 m 越小）', labelW + 102, lgY);
+  ctx.fillStyle = '#8b949e'; ctx.fillText('╱╱ 等待（木桶）', labelW + 292, lgY);
+  ctx.fillStyle = '#e3b341'; ctx.fillRect(labelW + 382, lgY - 8, 12, 8); ctx.fillStyle = '#8b949e'; ctx.fillText('聚合（示意）', labelW + 398, lgY);
+  ctx.fillStyle = '#58a6ff'; ctx.fillRect(labelW + 468, lgY - 8, 12, 8); ctx.fillStyle = '#8b949e'; ctx.fillText('分发（示意）', labelW + 484, lgY);
+  const parts = [];
+  for (const b of bands) {
+    const d = trPipeData[b.key];
+    parts.push(d ? `${b.title} 已训练（${d.nRounds} 轮均值，整轮含 eval ≈ ${d.totalSec || '—'}s）` : `${b.title} 未训练`);
+  }
+  $('pipe-meta').textContent = `实测数据（训练日志 [client-time]）：${parts.join('；')}。聚合/分发段为示意长度。`;
+}
+
+/* ---------- 推理页 ---------- */
+let datasets = [], weightsAll = [], curDs = 'HAR', curSample = null;
+async function refreshDatasets() {
+  const r = await api('/inference/datasets');
+  datasets = r.datasets || [];
+  const html = datasets.map(d => `<option value="${d.name}">${d.name}（${d.samples} 样本 · ${d.channels} 通道 · ${d.classes} 类）</option>`).join('');
+  $('s5-dataset').innerHTML = html;
+  try { weightsAll = await api('/weights'); } catch (e) { weightsAll = []; }
+  curDs = datasets.length ? datasets[0].name : '';
+  await onDatasetChanged();
+}
+async function onDatasetChanged() {
+  const pool = weightsAll.filter(w => w.path.toLowerCase().includes(curDs.toLowerCase()) && !w.path.includes('/resume/'));
+  $('s5-ckpt').innerHTML = pool.map(w => `<option value="${w.path}">${w.path.split('/').pop()}</option>`).join('') || '<option value="">（无匹配 checkpoint）</option>';
+  await loadSample(0);
+}
+async function loadSample(i) {
+  const info = datasets.find(d => d.name === curDs); if (!info) return;
+  if (!(i >= 0) || i >= info.samples) i = 0;
+  $('s5-index').value = i;
+  try {
+    curSample = await api(`/inference/sample?dataset=${encodeURIComponent(curDs)}&index=${i}`);
+    drawChart('s5-chart', curSample, true);
+    $('s5-meta').textContent = `样本 #${curSample.index} · ${curSample.channels.length} 通道 × ${curSample.channels[0].length} 长度 · 真实标签 ${curSample.label} · 周期评分选中的长度: ${(curSample.selected_scales || []).map(r => curSample.scale_lengths[r]).join(', ') || '—'}`;
+  } catch (e) { $('s5-meta').textContent = '加载失败: ' + e.message; }
+}
+function randomSample() {
+  const info = datasets.find(d => d.name === curDs); if (!info) return;
+  loadSample(Math.floor(Math.random() * info.samples));
+}
+$('s5-dataset').addEventListener('change', () => { curDs = $('s5-dataset').value; onDatasetChanged(); });
+$('s5-index').addEventListener('change', () => loadSample(parseInt($('s5-index').value) || 0));
+
+function drawChart(cvid, sample, withPeriods) {
+  const cv = $(cvid); const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height; ctx.clearRect(0, 0, W, H);
+  const C = sample.channels.length, T = sample.channels[0].length;
+  const padL = 34, padR = 26, padT = 14, padB = 22;
+  let vmin = Infinity, vmax = -Infinity;
+  for (const ch of sample.channels) for (const v of ch) { if (v < vmin) vmin = v; if (v > vmax) vmax = v; }
+  if (vmax === vmin) vmax = vmin + 1;
+  const plotW = W - padL - padR;
+  const X = i => padL + i / (T - 1) * plotW;
+  const Y = v => padT + (vmax - v) / (vmax - vmin) * (H - padT - padB);
+  ctx.font = '10px monospace'; ctx.fillStyle = '#8b949e';
+  for (let g = 0; g <= 4; g++) {
+    const yy = padT + g / 4 * (H - padT - padB);
+    ctx.strokeStyle = 'rgba(139,148,158,.14)';
+    ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(W - padR, yy); ctx.stroke();
+    ctx.fillText((vmax - g / 4 * (vmax - vmin)).toFixed(2), 3, yy + 3);
+  }
+  const show = Math.min(C, 9);
+  for (let c = 0; c < C; c++) {
+    ctx.strokeStyle = PALETTE[c % PALETTE.length];
+    ctx.globalAlpha = c < show ? 0.9 : 0.22; ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (let t = 0; t < T; t++) { const x = X(t), y = Y(sample.channels[c][t]); t === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  if (withPeriods && sample.periods) {
+    for (let c = 0; c < Math.min(sample.periods.length, show); c++) {
+      const p = sample.periods[c] && sample.periods[c].best;
+      if (!p || p < 2 || p > T) continue;
+      const color = PALETTE[c % PALETTE.length];
+      const wPx = p / (T - 1) * plotW;
+      let x0 = padL + 0.62 * plotW;
+      if (x0 + wPx > W - padR) x0 = Math.max(padL, W - padR - wPx - 4);
+      const t0i = Math.max(0, Math.round((x0 - padL) / plotW * (T - 1)));
+      const t1i = Math.min(T - 1, t0i + Math.max(1, Math.round(p)));
+      ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = 3;
+      ctx.shadowColor = color; ctx.shadowBlur = 8; ctx.globalAlpha = 0.95;
+      ctx.beginPath();
+      for (let t = t0i; t <= t1i; t++) { const x = X(t), y = Y(sample.channels[c][t]); t === t0i ? ctx.moveTo(x, y) : ctx.lineTo(x, y); }
+      ctx.stroke(); ctx.restore();
+      const yTop = Y(Math.max(...sample.channels[c].slice(t0i, t1i + 1))) - 6;
+      ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.globalAlpha = 0.9;
+      ctx.beginPath(); ctx.moveTo(x0, yTop); ctx.lineTo(x0, yTop + 8); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x0 + wPx, yTop); ctx.lineTo(x0 + wPx, yTop + 8); ctx.stroke();
+      ctx.fillStyle = color; ctx.fillText('T≈' + Math.round(p), x0 + wPx + 3, yTop + 8);
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+async function runInfer() {
+  const ckpt = $('s5-ckpt').value;
+  const idx = parseInt($('s5-index').value) || 0;
+  if (!ckpt) { $('s5-result').innerHTML = '<div class="muted">请先选择模型权重</div>'; return; }
+  const btn = $('s5-run'); btn.disabled = true; btn.textContent = '推理中…';
+  $('s5-result').innerHTML = '<div class="muted">推理中（首次需拟合分类器，约 10~60s）…</div>';
+  try {
+    const r = await api('/inference/predict', {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({dataset: curDs, checkpoint: ckpt, index: idx}),
+    });
+    const top = r.scores[0];
+    $('s5-result').innerHTML = `
+      <div class="badge ${r.correct ? 'ok' : 'bad'}">${r.correct ? '✓' : '✗'} 预测类别: ${r.pred_class}
+        <div style="font-size:13px; font-weight:400; margin-top:4px;">置信度 ${(top.prob * 100).toFixed(1)}%</div>
+      </div>
+      <div class="muted" style="margin-bottom:8px;">类别置信度（Softmax）</div>
+      ${r.scores.map(s => `
+        <div class="bar-row">
+          <span style="width:24px; font-size:12px; color:#8b949e;">${s.class}</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${(s.prob * 100).toFixed(1)}%"></div></div>
+          <span style="width:48px; font-size:12px; text-align:right; color:#8b949e;">${(s.prob * 100).toFixed(1)}%</span>
+        </div>`).join('')}
+      <div class="muted" style="margin-top:12px;">真实标签: ${r.label} · bs=1 前向 ${r.forward_ms} ms · 分类 ${r.svm_ms} ms · 特征维度 ${r.feature_dim}</div>
+      <div class="muted">模型: ${ckpt.split('/').pop()}</div>`;
+  } catch (e) {
+    $('s5-result').innerHTML = `<div class="muted">推理失败: ${e.message}</div>`;
+  } finally { btn.disabled = false; btn.textContent = '▶ 推理'; }
+}
+
+/* ---------- 初始化 ---------- */
+(async () => {
+  gpuAutoRefresh();
+  refreshDatasets().catch(e => { $('s5-meta').textContent = '数据集加载失败: ' + e.message; });
+  // 自动化回归测试钩子（?demotest=1 时自动跑 标定→选客户端→选样本 全流程，结果写入 title）
+  if (new URLSearchParams(location.search).has('demotest')) {
+    try {
+      await doCalibrate();
+      if (!trPart) throw new Error('calibrate no partition');
+      pickClient(0);
+      await pickClientSample(0);
+      document.title = 'DEMOTEST-OK: ' + $('tr-chart-meta').textContent + ' | ' + $('tr-scores').innerHTML.length + ' bytes scores';
+    } catch (e) {
+      document.title = 'DEMOTEST-FAIL: ' + e.message;
+    }
+  }
+})();
+</script>
+</body>
+</html>

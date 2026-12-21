@@ -1,0 +1,36 @@
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+[loss] effective overrides: {'clientwise': True}
+[ablation] effective overrides: {'algo': 'fedcsl'}
+downstream evaluation: svm(C_grid=[0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0]); every 10000 round(s)
+[ft-ablation] enabled: ratios=[0.01, 0.05, 1.0] seeds=3 val_split=0.2 min_val_samples=50 (frozen encoder + linear head, runs once after training on the final-round global model)
+[optimizer] model.params effective: wd=0.0001 momentum=0.9 (defaults if omitted: wd=1e-4, momentum=0.9)
+shapelet initialized!
+C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\blocks.py:300: UserWarning: expandable_segments not supported on this platform (Triggered internally at C:\cb\pytorch_1000000000000\work\c10/cuda/CUDAAllocatorConfig.h:28.)
+  shapelets = shapelets.to(self.device)
+All 10 clients initialized.
+Server device: cuda:0
+Client worker groups: [[0, 3, 6, 9], [1, 4, 7], [2, 5, 8]]
+Client worker devices: ['cuda:0', 'cuda:0', 'cuda:0']
+[fedcsl] loaded model state ← C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\result\loss_plans_verify\stripped\LSST_a0.5_fedbyol.pt
+客户端选择未启用，所有客户端参与聚合
+[fedcsl] precomputed client scale scores once in 0.672s
+best round is -1, acc is 0.000000
+[warn] 没有任何一轮 test_acc > 0，跳过 best 模型保存
+[ft-ablation] 基于最后一轮全局模型执行下游微调消融...
+[fedcsl] final-round model saved to ./checkpoint\LSST\2026-12-21-10verify_LSST_a0.5_fedbyol_ft_LSST_model_final_round.pt
+
+===== downstream fine-tuning ablation (protocol A: frozen encoder + linear head) =====
+checkpoint: final-round (round 0) global model
+val_split: 0.2 (only applied when subset >= 50 samples; otherwise best-on-train, footnote in tables)
+[ft-sampling] mode=legacy_min1 n_train=2459 n_classes=14 subset_sizes=0.01:29,0.05:125,1:2459
+sampling: class-stratified (per-class minimum 1)
+subset sizes: 1.00%=29/2459, 5.00%=125/2459, 100.00%=2459/2459
+ratio | per-seed test acc | mean ± std
+1.00% | 0.1878, 0.1853, 0.2320 | 0.2017 ± 0.0214
+5.00% | 0.2948, 0.2518, 0.2680 | 0.2716 ± 0.0177
+100.00% | 0.5324, 0.5328, 0.5268 | 0.5307 ± 0.0028
+
+clientACC:0.0968,0.1239,0.0562,0.1124,0.0933,0.1190,0.0823,0.1090,0.0828,0.0820 | mean=0.0958 ± 0.0198
+[ft-ablation] done in 10.8s

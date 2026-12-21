@@ -1,0 +1,77 @@
+# command: /opt/conda/envs/fedcsl/bin/python -u FedCSL_All.py -dataset EigenWorms --config /root/rivermind-data/fedcsl/config/configUEA30Hetero.yml --num-client 10 --num-rounds 0 --dirichlet-alpha 0.1 --seed 42 --batch-size 1 --server-gpu 0 --client-gpus 0 --client-workers 2 --load-state /root/rivermind-data/fedcsl/checkpoint/EigenWorms/2026-12-05-05ueahetero_EigenWorms_a0.1_EigenWorms_model.pt --ft-ratios 0.01,0.05,0.1,0.2,0.5,1 --ft-seeds 3 --ft-val-split 0.2 --ft-min-samples 50 --description uea30ftratios_EigenWorms_a0.1 -c True
+# started: 2026-12-07T14:16:55+00:00
+
+/opt/conda/envs/fedcsl/lib/python3.8/site-packages/tslearn/bases/bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+downstream evaluation: svm(C_grid=[0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0]); every 1 round(s)
+[ft-ablation] enabled: ratios=[0.01, 0.05, 0.1, 0.2, 0.5, 1.0] seeds=3 val_split=0.2 min_val_samples=50 (frozen encoder + linear head, runs once after training on the final-round global model)
+128
+<class 'pandas.core.frame.DataFrame'>
+RangeIndex: 128 entries, 0 to 127
+Data columns (total 7 columns):
+ #   Column      Non-Null Count  Dtype 
+---  ------      --------------  ----- 
+ 0   dim_0       128 non-null    object
+ 1   dim_1       128 non-null    object
+ 2   dim_2       128 non-null    object
+ 3   dim_3       128 non-null    object
+ 4   dim_4       128 non-null    object
+ 5   dim_5       128 non-null    object
+ 6   class_vals  128 non-null    object
+dtypes: object(7)
+memory usage: 7.1+ KB
+None
+{17984}
+<class 'pandas.core.frame.DataFrame'>
+RangeIndex: 128 entries, 0 to 127
+Data columns (total 7 columns):
+ #   Column      Non-Null Count  Dtype 
+---  ------      --------------  ----- 
+ 0   dim_0       128 non-null    object
+ 1   dim_1       128 non-null    object
+ 2   dim_2       128 non-null    object
+ 3   dim_3       128 non-null    object
+ 4   dim_4       128 non-null    object
+ 5   dim_5       128 non-null    object
+ 6   class_vals  128 non-null    object
+dtypes: object(7)
+memory usage: 7.1+ KB
+None
+[0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+ 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+ 1 1 1 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3
+ 3 3 3 3 3 4 4 4 4 4 4 4 4 4 4 4 4]
+[55 77 78 79 80 81 82 83 84 85 86 87 94 95]
+[1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3]
+[2, 2, 2, 2]
+[4]
+shapelet initialized!
+All 10 clients initialized.
+Server device: cuda:0
+Client worker groups: [[0, 2, 4, 6, 8], [1, 3, 5, 7, 9]]
+Client worker devices: ['cuda:0', 'cuda:0']
+[fedcsl] loaded model state ← /root/rivermind-data/fedcsl/checkpoint/EigenWorms/2026-12-05-05ueahetero_EigenWorms_a0.1_EigenWorms_model.pt
+客户端选择未启用，所有客户端参与聚合
+[fedcsl] precomputed client scale scores once in 2.773s
+best round is -1, acc is 0.000000
+[warn] 没有任何一轮 test_acc > 0，跳过 best 模型保存
+[ft-ablation] 基于最后一轮全局模型执行下游微调消融...
+[fedcsl] final-round model saved to ./checkpoint/EigenWorms/2026-12-07-14uea30ftratios_EigenWorms_a0.1_EigenWorms_model_final_round.pt
+/opt/conda/envs/fedcsl/lib/python3.8/site-packages/torch/_dynamo/eval_frame.py:600: UserWarning: torch.utils.checkpoint: the use_reentrant parameter should be passed explicitly. In version 2.4 we will raise an exception if use_reentrant is not passed. use_reentrant=False is recommended, but if you need to preserve the current default behavior, you can pass use_reentrant=True. Refer to docs for more details on the differences between the two variants.
+  return fn(*args, **kwargs)
+/opt/conda/envs/fedcsl/lib/python3.8/site-packages/torch/utils/checkpoint.py:92: UserWarning: None of the inputs have requires_grad=True. Gradients will be None
+  warnings.warn(
+
+===== downstream fine-tuning ablation (protocol A: frozen encoder + linear head) =====
+checkpoint: final-round (round 0) global model
+val_split: 0.2 (only applied when subset >= 50 samples; otherwise best-on-train, footnote in tables)
+ratio | per-seed test acc | mean ± std
+1.00% | 0.2672, 0.2519, 0.3053 | 0.2748 ± 0.0225
+5.00% | 0.3664, 0.3511, 0.3359 | 0.3511 ± 0.0125
+10.00% | 0.2672, 0.4046, 0.2519 | 0.3079 ± 0.0687
+20.00% | 0.3664, 0.3817, 0.4122 | 0.3868 ± 0.0190
+50.00% | 0.4198, 0.3511, 0.3588 | 0.3766 ± 0.0307
+100.00% | 0.4427, 0.5191, 0.4656 | 0.4758 ± 0.0320
+
+[ft-ablation] done in 403.4s

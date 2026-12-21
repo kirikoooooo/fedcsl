@@ -1,0 +1,48 @@
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+[loss] effective overrides: {'loss_joint_weight': 0.0, 'loss_scale_local_weight': 0.0, 'loss_scale_global_weight': 0.0}
+[ablation] effective overrides: {'algo': 'fedavg', 'UseJointCL': False, 'UseJointKD': False, 'UseScaleCL': False, 'UseScaleKD': False, 'UseACF': False}
+downstream evaluation: svm(C_grid=[0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0]); every 10000 round(s)
+[optimizer] model.params effective: wd=0 momentum=0 (defaults if omitted: wd=1e-4, momentum=0.9)
+shapelet initialized!
+All 10 clients initialized.
+Server device: cuda:0
+Client worker groups: [[0, 3, 6, 9], [1, 4, 7], [2, 5, 8]]
+Client worker devices: ['cuda:0', 'cuda:0', 'cuda:0']
+Traceback (most recent call last):
+  File "FedCSL_All.py", line 5007, in <module>
+    train(dataset=args.dataset, seed=args.seed, checkpoint=args.checkpoint)
+  File "FedCSL_All.py", line 3791, in train
+    _load_state_to_model(server.model, loaded_state)
+  File "FedCSL_All.py", line 783, in _load_state_to_model
+    model.load_state_dict(device_state, strict=False)
+  File "E:\code_tools\miniconda3\envs\CSL\lib\site-packages\torch\nn\modules\module.py", line 2189, in load_state_dict
+    raise RuntimeError('Error(s) in loading state_dict for {}:\n\t{}'.format(
+RuntimeError: Error(s) in loading state_dict for LearningShapeletsModelMixDistances:
+	size mismatch for shapelets_euclidean.blocks.0.shapelets: copying a param with shape torch.Size([6, 13, 89]) from checkpoint, the shape in current model is torch.Size([3, 13, 31]).
+	size mismatch for shapelets_euclidean.blocks.1.shapelets: copying a param with shape torch.Size([6, 13, 178]) from checkpoint, the shape in current model is torch.Size([3, 13, 62]).
+	size mismatch for shapelets_euclidean.blocks.2.shapelets: copying a param with shape torch.Size([6, 13, 268]) from checkpoint, the shape in current model is torch.Size([3, 13, 94]).
+	size mismatch for shapelets_euclidean.blocks.3.shapelets: copying a param with shape torch.Size([6, 13, 357]) from checkpoint, the shape in current model is torch.Size([3, 13, 125]).
+	size mismatch for shapelets_euclidean.blocks.4.shapelets: copying a param with shape torch.Size([6, 13, 447]) from checkpoint, the shape in current model is torch.Size([3, 13, 157]).
+	size mismatch for shapelets_euclidean.blocks.5.shapelets: copying a param with shape torch.Size([6, 13, 536]) from checkpoint, the shape in current model is torch.Size([3, 13, 188]).
+	size mismatch for shapelets_euclidean.blocks.6.shapelets: copying a param with shape torch.Size([6, 13, 626]) from checkpoint, the shape in current model is torch.Size([3, 13, 220]).
+	size mismatch for shapelets_euclidean.blocks.7.shapelets: copying a param with shape torch.Size([6, 13, 716]) from checkpoint, the shape in current model is torch.Size([3, 13, 252]).
+	size mismatch for shapelets_cosine.blocks.0.shapelets: copying a param with shape torch.Size([6, 13, 89]) from checkpoint, the shape in current model is torch.Size([3, 13, 31]).
+	size mismatch for shapelets_cosine.blocks.1.shapelets: copying a param with shape torch.Size([6, 13, 178]) from checkpoint, the shape in current model is torch.Size([3, 13, 62]).
+	size mismatch for shapelets_cosine.blocks.2.shapelets: copying a param with shape torch.Size([6, 13, 268]) from checkpoint, the shape in current model is torch.Size([3, 13, 94]).
+	size mismatch for shapelets_cosine.blocks.3.shapelets: copying a param with shape torch.Size([6, 13, 357]) from checkpoint, the shape in current model is torch.Size([3, 13, 125]).
+	size mismatch for shapelets_cosine.blocks.4.shapelets: copying a param with shape torch.Size([6, 13, 447]) from checkpoint, the shape in current model is torch.Size([3, 13, 157]).
+	size mismatch for shapelets_cosine.blocks.5.shapelets: copying a param with shape torch.Size([6, 13, 536]) from checkpoint, the shape in current model is torch.Size([3, 13, 188]).
+	size mismatch for shapelets_cosine.blocks.6.shapelets: copying a param with shape torch.Size([6, 13, 626]) from checkpoint, the shape in current model is torch.Size([3, 13, 220]).
+	size mismatch for shapelets_cosine.blocks.7.shapelets: copying a param with shape torch.Size([6, 13, 716]) from checkpoint, the shape in current model is torch.Size([3, 13, 252]).
+	size mismatch for shapelets_cross_correlation.blocks.0.shapelets.weight: copying a param with shape torch.Size([14, 6, 89]) from checkpoint, the shape in current model is torch.Size([14, 3, 31]).
+	size mismatch for shapelets_cross_correlation.blocks.1.shapelets.weight: copying a param with shape torch.Size([14, 6, 178]) from checkpoint, the shape in current model is torch.Size([14, 3, 62]).
+	size mismatch for shapelets_cross_correlation.blocks.2.shapelets.weight: copying a param with shape torch.Size([14, 6, 268]) from checkpoint, the shape in current model is torch.Size([14, 3, 94]).
+	size mismatch for shapelets_cross_correlation.blocks.3.shapelets.weight: copying a param with shape torch.Size([14, 6, 357]) from checkpoint, the shape in current model is torch.Size([14, 3, 125]).
+	size mismatch for shapelets_cross_correlation.blocks.4.shapelets.weight: copying a param with shape torch.Size([14, 6, 447]) from checkpoint, the shape in current model is torch.Size([14, 3, 157]).
+	size mismatch for shapelets_cross_correlation.blocks.5.shapelets.weight: copying a param with shape torch.Size([14, 6, 536]) from checkpoint, the shape in current model is torch.Size([14, 3, 188]).
+	size mismatch for shapelets_cross_correlation.blocks.6.shapelets.weight: copying a param with shape torch.Size([14, 6, 626]) from checkpoint, the shape in current model is torch.Size([14, 3, 220]).
+	size mismatch for shapelets_cross_correlation.blocks.7.shapelets.weight: copying a param with shape torch.Size([14, 6, 716]) from checkpoint, the shape in current model is torch.Size([14, 3, 252]).
+	size mismatch for linear.weight: copying a param with shape torch.Size([2, 320]) from checkpoint, the shape in current model is torch.Size([8, 320]).
+	size mismatch for linear.bias: copying a param with shape torch.Size([2]) from checkpoint, the shape in current model is torch.Size([8]).

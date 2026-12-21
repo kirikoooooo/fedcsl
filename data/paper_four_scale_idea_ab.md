@@ -1,7 +1,7 @@
 # Paper four-dataset SCALA scale-idea experiments (A/B)
 
-- Updated: 2026-12-19T19:27:24+00:00
-- Datasets: UWaveGestureLibrary, SelfRegulationSCP1, Epilepsy (K=10), LSST (K=50).
+- Updated: 2026-12-20T16:05:17+08:00
+- Datasets: UWaveGestureLibrary, SelfRegulationSCP1, Epilepsy, LSST (K=10).
 - Protocol: FedCSL full (`configACF`, wd=1e-4, momentum=0.9), JointCL+ScaleCL, ACF/KD off, 20r, α=0.1, seed=42; FT 1%/5%/100% linear probe (3 seeds, val_split=0.2).
 - Arms: `baseline` = same-scale SCALA; `cross_scale_negative` = other-scale negatives; `cross_scale_positive` = Experiment A cross-scale positive pairs; `scale_reg` = Experiment B global direction diversity regularizer (weight=0.1).
 - `baseline` and `cross_scale_negative` rows are reused from `result/scala_cross_scale_negatives/` (identical protocol).
@@ -41,11 +41,11 @@ K=10, rounds=20, α=0.1, seed=42
 
 ## LSST
 
-K=50, rounds=20, α=0.1, seed=42
+K=10, rounds=20, α=0.1, seed=42
 
 | Arm | FT 1% | Δ FT1 | FT 5% | Δ FT5 | Acc100% (LP) | Δ FT100 | SVM last | wall_s | status |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| baseline | 0.2413 | +0.0000 | 0.3446 | +0.0000 | 0.5270 | +0.0000 | 0.5738 | 505.7 | ok |
-| cross_scale_negative | 0.2455 | +0.0042 | 0.3583 | +0.0137 | 0.5412 | +0.0142 | 0.5693 | 526.0 | ok |
-| cross_scale_positive | 0.2448 | +0.0035 | 0.3778 | +0.0332 | 0.5358 | +0.0088 | 0.5762 | 520.4 | ok |
-| scale_reg | 0.2407 | -0.0006 | 0.3437 | -0.0009 | 0.5311 | +0.0041 | 0.5726 | 409.8 | ok |
+| baseline | 0.2616 | +0.0000 | 0.3774 | +0.0000 | 0.5488 | +0.0000 | 0.5965 | 426.3 | ok |
+| cross_scale_negative | 0.2629 | +0.0013 | 0.3774 | +0.0000 | 0.5465 | -0.0023 | 0.5945 | 369.5 | ok |
+| cross_scale_positive | 0.2506 | -0.0110 | 0.3705 | -0.0069 | 0.5383 | -0.0105 | 0.5981 | 337.2 | ok |
+| scale_reg | 0.2618 | +0.0002 | 0.3763 | -0.0011 | 0.5497 | +0.0009 | 0.5941 | 280.7 | ok |

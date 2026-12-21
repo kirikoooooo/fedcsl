@@ -1,0 +1,9 @@
+===== paper four-dataset scale_dep: datasets=['UWaveGestureLibrary', 'SelfRegulationSCP1', 'Epilepsy', 'LSST'] arms=['scale_dep_kernel'] rounds=20 seed=42
+===== output root: result/paper_four_scale_dep; estimate≈17 min (serial)
+SKIP ok UWaveGestureLibrary/scale_dep_kernel
+SKIP ok SelfRegulationSCP1/scale_dep_kernel
+SKIP ok Epilepsy/scale_dep_kernel
+RUN LSST/scale_dep_kernel K=10 rounds=20 scale_dep={'enabled': True, 'weight': 0.1, 'mode': 'kernel', 'temperature': 2.0, 'include_diagonal': False, 'center': False}
+===== E:/code_tools/miniconda3/envs/CSL/python.exe -u C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\FedCSL_All.py -dataset LSST --config C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\result\paper_four_scale_dep\configs\cfg_p4dep_scale_dep_kernel_LSST_k10_r20_s42.yml --algo fedcsl --num-client 10 --num-rounds 20 --num-epoch 1 --dirichlet-alpha 0.1 --seed 42 --batch-size 32 --server-gpu 0 --client-gpus 0 --client-workers 1 --eval-protocol svm --eval-every-n-rounds 10000 --eval-last-n-rounds 1 --eval-skip-round0 --ft-ratios 0.01,0.05,1.0 --ft-seeds 3 --ft-val-split 0.2 --ft-min-samples 50 --description p4dep_scale_dep_kernel_LSST_k10_r20_s42 --scale-memory-cache --disable-joint-kd --disable-scale-kd --disable-acf --enable-joint-cl --enable-scale-cl --loss-joint-weight 1.0 --loss-scale-local-weight 0 --loss-scale-global-weight 2.0 --enable-scale-dep --loss-scale-dep-weight 0.1 --scale-dep-mode kernel --scale-dep-temperature 2.0
+DONE LSST/scale_dep_kernel status=ok ft1=0.2609 ft5=0.3724 ft100=0.5453 wall=251.1s
+===== summary: result/paper_four_scale_dep/summary.md complete=True missing=[]

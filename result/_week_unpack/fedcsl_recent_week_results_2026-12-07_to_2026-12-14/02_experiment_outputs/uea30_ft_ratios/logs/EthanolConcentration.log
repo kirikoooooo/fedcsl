@@ -1,0 +1,74 @@
+# command: /opt/conda/envs/fedcsl/bin/python -u FedCSL_All.py -dataset EthanolConcentration --config /root/rivermind-data/fedcsl/config/configUEA30Hetero.yml --num-client 10 --num-rounds 0 --dirichlet-alpha 0.1 --seed 42 --batch-size 32 --server-gpu 0 --client-gpus 0 --client-workers 1 --load-state /root/rivermind-data/fedcsl/checkpoint/EthanolConcentration/2026-12-05-03ueahetero_EthanolConcentration_a0.1_EthanolConcentration_model.pt --ft-ratios 0.01,0.05,0.1,0.2,0.5,1 --ft-seeds 3 --ft-val-split 0.2 --ft-min-samples 50 --description uea30ftratios_EthanolConcentration_a0.1
+# started: 2026-12-07T14:24:40+00:00
+
+/opt/conda/envs/fedcsl/lib/python3.8/site-packages/tslearn/bases/bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+downstream evaluation: svm(C_grid=[0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0]); every 1 round(s)
+[ft-ablation] enabled: ratios=[0.01, 0.05, 0.1, 0.2, 0.5, 1.0] seeds=3 val_split=0.2 min_val_samples=50 (frozen encoder + linear head, runs once after training on the final-round global model)
+261
+<class 'pandas.core.frame.DataFrame'>
+RangeIndex: 261 entries, 0 to 260
+Data columns (total 4 columns):
+ #   Column      Non-Null Count  Dtype 
+---  ------      --------------  ----- 
+ 0   dim_0       261 non-null    object
+ 1   dim_1       261 non-null    object
+ 2   dim_2       261 non-null    object
+ 3   class_vals  261 non-null    object
+dtypes: object(4)
+memory usage: 8.3+ KB
+None
+{1751}
+<class 'pandas.core.frame.DataFrame'>
+RangeIndex: 261 entries, 0 to 260
+Data columns (total 4 columns):
+ #   Column      Non-Null Count  Dtype 
+---  ------      --------------  ----- 
+ 0   dim_0       261 non-null    object
+ 1   dim_1       261 non-null    object
+ 2   dim_2       261 non-null    object
+ 3   class_vals  261 non-null    object
+dtypes: object(4)
+memory usage: 8.3+ KB
+None
+[0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+ 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1
+ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+ 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+ 2 2 2 2 2 2 2 2 2 2 2 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3
+ 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3
+ 3 3]
+[ 65  66  67  68  69 130 131 132 133 134 135 136 137 138 139 140 141 142
+ 143 144 145 146 147 148 149 150 151 152 153 154 155 156 157 158 159 160
+ 161 162 163 164 165 166 167 168 169 170 171 172 173 174 196 197 198 199
+ 200 201 202]
+[1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3]
+[2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3]
+[2, 2]
+shapelet initialized!
+All 10 clients initialized.
+Server device: cuda:0
+Client worker groups: [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]]
+Client worker devices: ['cuda:0']
+[fedcsl] loaded model state ← /root/rivermind-data/fedcsl/checkpoint/EthanolConcentration/2026-12-05-03ueahetero_EthanolConcentration_a0.1_EthanolConcentration_model.pt
+客户端选择未启用，所有客户端参与聚合
+[fedcsl] precomputed client scale scores once in 0.904s
+best round is -1, acc is 0.000000
+[warn] 没有任何一轮 test_acc > 0，跳过 best 模型保存
+[ft-ablation] 基于最后一轮全局模型执行下游微调消融...
+[fedcsl] final-round model saved to ./checkpoint/EthanolConcentration/2026-12-07-14uea30ftratios_EthanolConcentration_a0.1_EthanolConcentration_model_final_round.pt
+
+===== downstream fine-tuning ablation (protocol A: frozen encoder + linear head) =====
+checkpoint: final-round (round 0) global model
+val_split: 0.2 (only applied when subset >= 50 samples; otherwise best-on-train, footnote in tables)
+ratio | per-seed test acc | mean ± std
+1.00% | 0.2281, 0.2928, 0.2548 | 0.2586 ± 0.0265
+5.00% | 0.2471, 0.2624, 0.2738 | 0.2611 ± 0.0109
+10.00% | 0.2205, 0.2471, 0.2357 | 0.2345 ± 0.0109
+20.00% | 0.2662, 0.2205, 0.2319 | 0.2395 ± 0.0194
+50.00% | 0.2586, 0.2471, 0.2738 | 0.2598 ± 0.0109
+100.00% | 0.2205, 0.2281, 0.2357 | 0.2281 ± 0.0062
+
+[ft-ablation] done in 16.0s

@@ -1,6 +1,6 @@
 # SCALA cross-scale negative-pool experiment
 
-- Updated: 2026-12-19T18:21:26+00:00
+- Updated: 2026-12-20T15:54:59+08:00
 - Protocol: FedCSL full (`configACF`, wd=1e-4, momentum=0.9), JointCL+ScaleCL, ACF/KD off, 20r, α=0.1, seed=42; FT 1%/5%/100% linear probe (3 seeds).
 - Arms: `baseline` = original same-scale negatives; `cross_scale` = add all other-scale features; `cross_scale_other` = add other-scale features excluding the anchor's own sample.
 - Only SCALA negative-pool composition changes between arms.
@@ -34,9 +34,9 @@ K=10, rounds=20, α=0.1, seed=42
 
 ## LSST
 
-K=50, rounds=20, α=0.1, seed=42
+K=10, rounds=20, α=0.1, seed=42
 
 | Arm | FT 1% | Δ FT1 | FT 5% | Δ FT5 | Acc100% (LP) | Δ FT100 | SVM last | wall_s | status |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| baseline | 0.2413 | +0.0000 | 0.3446 | +0.0000 | 0.5270 | +0.0000 | 0.5738 | 505.7 | ok |
-| cross_scale | 0.2455 | +0.0042 | 0.3583 | +0.0137 | 0.5412 | +0.0142 | 0.5693 | 526.0 | ok |
+| baseline | 0.2616 | +0.0000 | 0.3774 | +0.0000 | 0.5488 | +0.0000 | 0.5965 | 426.3 | ok |
+| cross_scale | 0.2629 | +0.0013 | 0.3774 | +0.0000 | 0.5465 | -0.0023 | 0.5945 | 369.5 | ok |

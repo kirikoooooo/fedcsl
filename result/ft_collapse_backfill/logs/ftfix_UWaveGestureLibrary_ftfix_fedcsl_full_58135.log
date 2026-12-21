@@ -1,0 +1,34 @@
+E:\code_tools\miniconda3\envs\CSL\lib\site-packages\tslearn\bases\bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+[ablation] effective overrides: {'algo': 'fedcsl'}
+downstream evaluation: svm(C_grid=[0.0001, 0.001, 0.01, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0]); every 10000 round(s)
+[ft-ablation] enabled: ratios=[0.01, 0.05, 1.0] seeds=3 val_split=0.2 min_val_samples=50 (frozen encoder + linear head, runs once after training on the final-round global model)
+[optimizer] model.params effective: wd=0.0001 momentum=0.9 (defaults if omitted: wd=1e-4, momentum=0.9)
+shapelet initialized!
+C:\Users\lxf\Nutstore\1\我的坚果云\Golang ReStudy\论文\draw\fedcsl\blocks.py:300: UserWarning: expandable_segments not supported on this platform (Triggered internally at C:\cb\pytorch_1000000000000\work\c10/cuda/CUDAAllocatorConfig.h:28.)
+  shapelets = shapelets.to(self.device)
+All 10 clients initialized.
+Server device: cuda:0
+Client worker groups: [[0, 2, 4, 6, 8], [1, 3, 5, 7, 9]]
+Client worker devices: ['cuda:0', 'cuda:0']
+[fedcsl] loaded model state ← checkpoint/UWaveGestureLibrary/2026-12-17-12prune_best_UWaveGestureLibrary_fedcsl_full_UWaveGestureLibrary_model_final_round.pt
+客户端选择未启用，所有客户端参与聚合
+[fedcsl] precomputed client scale scores once in 0.284s
+best round is -1, acc is 0.000000
+[warn] 没有任何一轮 test_acc > 0，跳过 best 模型保存
+[ft-ablation] 基于最后一轮全局模型执行下游微调消融...
+[fedcsl] final-round model saved to ./checkpoint\UWaveGestureLibrary\2026-12-20-17ftfix_UWaveGestureLibrary_ftfix_fedcsl_full_58135_UWaveGestureLibrary_model_final_round.pt
+
+===== downstream fine-tuning ablation (protocol A: frozen encoder + linear head) =====
+checkpoint: final-round (round 0) global model
+val_split: 0.2 (only applied when subset >= 50 samples; otherwise best-on-train, footnote in tables)
+[ft-sampling] mode=quota n_train=120 n_classes=8 subset_sizes=0.01:1,0.05:6,1:120
+sampling: quota (legacy per-class floor collapsed 1.00%/5.00%; total quota allocated by largest remainder)
+subset sizes: 1.00%=1/120, 5.00%=6/120, 100.00%=120/120
+ratio | per-seed test acc | mean ± std
+1.00% | 0.2313, 0.2031, 0.2719 | 0.2354 ± 0.0282
+5.00% | 0.5500, 0.5406, 0.5219 | 0.5375 ± 0.0117
+100.00% | 0.8313, 0.8531, 0.8438 | 0.8427 ± 0.0090
+
+[ft-ablation] done in 1.5s

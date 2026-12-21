@@ -1,0 +1,140 @@
+{
+  "dataset": "FaceDetection",
+  "status": "complete",
+  "started_at": "2026-12-07T14:25:28+00:00",
+  "finished_at": "2026-12-07T14:33:08+00:00",
+  "return_code": 0,
+  "timed_out": false,
+  "wall_seconds": 459.7,
+  "ft_elapsed_seconds": 103.7,
+  "checkpoint": {
+    "path": "checkpoint/FaceDetection/2026-12-05-04ueahetero_FaceDetection_a0.1_FaceDetection_model.pt",
+    "size": 5509752,
+    "mtime_ns": 1796450280121398394
+  },
+  "command": [
+    "/opt/conda/envs/fedcsl/bin/python",
+    "-u",
+    "FedCSL_All.py",
+    "-dataset",
+    "FaceDetection",
+    "--config",
+    "/root/rivermind-data/fedcsl/config/configUEA30Hetero.yml",
+    "--num-client",
+    "10",
+    "--num-rounds",
+    "0",
+    "--dirichlet-alpha",
+    "0.1",
+    "--seed",
+    "42",
+    "--batch-size",
+    "32",
+    "--server-gpu",
+    "0",
+    "--client-gpus",
+    "0",
+    "--client-workers",
+    "1",
+    "--load-state",
+    "/root/rivermind-data/fedcsl/checkpoint/FaceDetection/2026-12-05-04ueahetero_FaceDetection_a0.1_FaceDetection_model.pt",
+    "--ft-ratios",
+    "0.01,0.05,0.1,0.2,0.5,1",
+    "--ft-seeds",
+    "3",
+    "--ft-val-split",
+    "0.2",
+    "--ft-min-samples",
+    "50",
+    "--description",
+    "uea30ftratios_FaceDetection_a0.1"
+  ],
+  "settings": {
+    "batch_size": 32,
+    "workers": 1,
+    "gradient_checkpointing": false
+  },
+  "protocol": {
+    "federated_rounds": 20,
+    "k": 10,
+    "alpha": 0.1,
+    "seed": 42,
+    "ft_ratios": [
+      0.01,
+      0.05,
+      0.1,
+      0.2,
+      0.5,
+      1.0
+    ],
+    "ft_seeds": 3,
+    "ft_val_split": 0.2,
+    "ft_min_samples": 50,
+    "encoder": "frozen",
+    "classifier": "linear_head"
+  },
+  "ratios": {
+    "0.01": {
+      "ratio": 0.01,
+      "seeds": {
+        "0": 0.5122,
+        "1": 0.5085,
+        "2": 0.5054
+      },
+      "mean": 0.5087,
+      "std": 0.0028
+    },
+    "0.05": {
+      "ratio": 0.05,
+      "seeds": {
+        "0": 0.5133,
+        "1": 0.5306,
+        "2": 0.5346
+      },
+      "mean": 0.5262,
+      "std": 0.0092
+    },
+    "0.10": {
+      "ratio": 0.1,
+      "seeds": {
+        "0": 0.5114,
+        "1": 0.5329,
+        "2": 0.5238
+      },
+      "mean": 0.5227,
+      "std": 0.0088
+    },
+    "0.20": {
+      "ratio": 0.2,
+      "seeds": {
+        "0": 0.5011,
+        "1": 0.5426,
+        "2": 0.5505
+      },
+      "mean": 0.5314,
+      "std": 0.0216
+    },
+    "0.50": {
+      "ratio": 0.5,
+      "seeds": {
+        "0": 0.5675,
+        "1": 0.5542,
+        "2": 0.5658
+      },
+      "mean": 0.5625,
+      "std": 0.0059
+    },
+    "1.00": {
+      "ratio": 1.0,
+      "seeds": {
+        "0": 0.5678,
+        "1": 0.582,
+        "2": 0.5684
+      },
+      "mean": 0.5727,
+      "std": 0.0066
+    }
+  },
+  "log": "task_logs/uea30_ft_ratios/logs/FaceDetection.log",
+  "attempt": 1
+}

@@ -47,6 +47,11 @@ from algo.contrastive.scale_dep import (
     cross_scale_dependency_uniformity_loss,
     get_scale_dep_config,
 )
+from algo.contrastive.proto_relation import (
+    client_prototype_stats,
+    proto_soft_contrast_loss,
+    relation_alignment_loss,
+)
 
 # 环境变量 FEDCSL_BATCHED_SCALE=1 时，多尺度 InfoNCE/KL 走 bmm 批量化（数值对齐逐尺度循环）。
 _BATCHED_SCALE = os.environ.get("FEDCSL_BATCHED_SCALE", "").strip().lower() in {
@@ -155,6 +160,24 @@ class LearningShapeletsCL:
         self.shapelet_weight = shapelet_weight
         self.config = config
 
+        # —— 方案二验证（docs/损失联邦化方案.md）：官方 CSL 损失 + 原型/关系扩展 ——
+        _mp = (config or {}).get("model", {}).get("params", {}) or {}
+        self._csl_official = bool(_mp.get("csl_official", False))
+        self._proto_weight = float(_mp.get("proto_weight", 0.0))
+        self._proto_temperature = float(_mp.get("proto_temperature", T))
+        self._proto_num = int(_mp.get("proto_num", 8))
+        self._proto_conf_mult = float(_mp.get("proto_conf_mult", 1.0))
+        self._relation_weight = float(_mp.get("relation_weight", 0.0))
+        # FedX 扩展（docs/fedx和csl加损失优化.md）：全局实例级参考 + 尺度级全局蒸馏
+        self._fedx_enabled = bool(_mp.get("fedx_enabled", False))
+        self._fedx_beta = float(_mp.get("fedx_beta", 1.0))
+        self._fedx_gamma = float(_mp.get("fedx_gamma", 1.0))
+        self._fedx_lambda_r = float(_mp.get("fedx_lambda_r", 0.1))
+        # 服务器下发的全局知识（worker 每轮注入，见 FedCSL_All._train_client_worker）
+        self.Global_Prototypes = None   # {"scales": {r: [M,d]}, "joint": [M,D]} 张量
+        self.Global_Relation = None     # (A_g [R,R], valid [R,R] bool) 张量对
+        self._proto_upload = None       # 本轮训练前的本地原型统计（上传给服务器）
+
     def set_device(self, device):
         self.device = torch.device(device)
         self.to_cuda = self.device.type == "cuda"
@@ -226,14 +249,10 @@ class LearningShapeletsCL:
         feature_sum = stacked.sum(dim=1)
         return (square_sum - feature_sum.square() / counts).sum()
 
-    def _is_spilter_algo(self):
-        return self._algo_name() in (
-            'spilter',
-            'fedcsl-spilter',
-        )
-
-    def _uses_selected_scale_algo(self):
-        return self._is_spilter_algo()
+    def _uses_capacity_training(self):
+        """capacity_csv 槽位掩码训练模式（stitched）。"""
+        cap_cfg = (self.config or {}).get("capacity", {}) or {}
+        return str(cap_cfg.get("allocation_mode", "")).strip().lower() == "capacity_csv"
 
     @staticmethod
     def _normalize_scale_indices(scale_indices, num_shapelet_lengths):
@@ -275,35 +294,6 @@ class LearningShapeletsCL:
 
     def _pick_grouped_scales(self, x, pscore, num_shapelet_lengths, scale_dims):
         pscore = self._resolve_scale_scores(x, pscore, num_shapelet_lengths, scale_dims)
-        if num_shapelet_lengths <= 1:
-            return [0], pscore
-
-        split = max(1, num_shapelet_lengths // 2)
-        groups = [list(range(0, split))]
-        if split < num_shapelet_lengths:
-            groups.append(list(range(split, num_shapelet_lengths)))
-
-        selected = []
-        for group in groups:
-            if not group:
-                continue
-            group_scores = pscore[group]
-            best_idx = group[int(np.argmax(group_scores))]
-            if best_idx not in selected:
-                selected.append(int(best_idx))
-
-        if not selected:
-            selected.append(int(np.argmax(pscore)))
-        return selected, pscore
-
-    def _resolve_teacher_scale_indices(self, x, pscore, num_shapelet_lengths, scale_dims):
-        selected = self._normalize_scale_indices(self.Selected_Scales, num_shapelet_lengths)
-        if selected:
-            return selected
-        selected, _ = self._pick_grouped_scales(
-            x, pscore, num_shapelet_lengths, scale_dims
-        )
-        return selected
 
     def _get_cached_scale_scores(self, x, num_shapelet_lengths, scale_dims):
         if self.Cached_Scale_Scores is not None:
@@ -356,6 +346,9 @@ class LearningShapeletsCL:
         sdl=None,
         proximal=None,
         moon=None,
+        proto=None,
+        relation=None,
+        fedx=None,
         primary_scale=-1,
     ):
         def _to_float(value):
@@ -379,11 +372,14 @@ class LearningShapeletsCL:
             "sdl": _to_float(sdl),
             "proximal": _to_float(proximal),
             "moon": _to_float(moon),
+            "proto": _to_float(proto),
+            "relation": _to_float(relation),
+            "fedx": _to_float(fedx),
             "primary_scale": int(primary_scale) if primary_scale is not None else -1,
         }
 
     def _compute_selected_scale_losses(self, x_q, x_k, scale_indices, gamma, zeta, algo_name):
-        if self._spilter_selected_scale_training_mode() == "stitched":
+        if self._capacity_selected_scale_training_mode() == "stitched":
             return self._compute_stitched_selected_scale_losses(
                 x_q, x_k, scale_indices, gamma, zeta, algo_name
             )
@@ -574,29 +570,11 @@ class LearningShapeletsCL:
         )
         return loss, zero, zero, breakdown
 
-    def _spilter_selected_scale_training_mode(self):
-        spilter_cfg = self.config.get("spilter", {}) or {}
-        allocation_mode = str(spilter_cfg.get("allocation_mode", "")).strip().lower()
-        if allocation_mode in (
-            "local_score_topm",
-            "local_topm",
-            "local-topm",
-            "local-score-topm",
-            "local_period_topm",
-            "period_topm",
-            "period-aware-topm",
-            "local_score_random_topm",
-            "local_random_topm",
-            "random_topm",
-            "local-random-topm",
-            "random-local-topm",
-            "capacity_csv",
-            "length_ig_topm",
-            "length-ig",
-            "ig_length",
-        ):
-            return "stitched"
-        mode = str(spilter_cfg.get("selected_scale_training", "per_scale")).strip().lower()
+    def _capacity_selected_scale_training_mode(self):
+        cap_cfg = self.config.get("capacity", {}) or {}
+        if str(cap_cfg.get("allocation_mode", "")).strip().lower() != "capacity_csv":
+            return "per_scale"
+        mode = str(cap_cfg.get("selected_scale_training", "stitched")).strip().lower()
         aliases = {
             "concat": "stitched",
             "cat": "stitched",
@@ -607,7 +585,7 @@ class LearningShapeletsCL:
         }
         return aliases.get(mode, mode)
 
-    def _forward_spilter_submodel_tensors(self, model, x, selected_scales, slot_masks=None):
+    def _forward_capacity_submodel_tensors(self, model, x, selected_scales, slot_masks=None):
         """Spilter 子模型：FedCSL ``forward`` 同源管线（LN→按尺度拼 mix），仅在所选尺度上编码。
 
         各分支 ``forward_subset`` 后，对拼接向量做与 ``forward`` 同结构的 layer_norm，再按全局尺度边界拆行并与
@@ -621,7 +599,7 @@ class LearningShapeletsCL:
 
     def _encode_stitched_scales(self, model, x, selected_scales):
         # FedCSL 同源：见 encode_mix_forward_selected_scales（非旧的「每分支 LN 再拼」stitched_cat）。
-        stitched, _ = self._forward_spilter_submodel_tensors(model, x, selected_scales)
+        stitched, _ = self._forward_capacity_submodel_tensors(model, x, selected_scales)
         return stitched
 
     @staticmethod
@@ -631,7 +609,7 @@ class LearningShapeletsCL:
         return torch.cat(parts, dim=1)
 
     def _stitched_feature_source(self):
-        sp_cfg = self.config.get("spilter") or {}
+        sp_cfg = self.config.get("capacity") or {}
         # 默认 selected_scales_only：FedCSL ``forward`` 同源 LN→reshape 语义下的子尺度编码（``encode_mix_forward_selected_scales``），
         # 不做全 8 尺度分支 forward。
         return str(sp_cfg.get("stitched_feature_source", "selected_scales_only")).strip().lower()
@@ -694,10 +672,10 @@ class LearningShapeletsCL:
             q = self._encode_stitched_scales(self.model, x_q, selected_scales)
             k = self._encode_stitched_scales(self.model, x_k, selected_scales)
         elif has_mix_submodel and teacher_mix_ok:
-            q, pcs_q = self._forward_spilter_submodel_tensors(
+            q, pcs_q = self._forward_capacity_submodel_tensors(
                 self.model, x_q, selected_scales, slot_masks=slot_masks
             )
-            k, pcs_k = self._forward_spilter_submodel_tensors(
+            k, pcs_k = self._forward_capacity_submodel_tensors(
                 self.model, x_k, selected_scales, slot_masks=slot_masks
             )
         else:
@@ -767,10 +745,10 @@ class LearningShapeletsCL:
                     q_g = self._encode_stitched_scales(self.Global_Model, x_q, selected_scales)
                     k_g = self._encode_stitched_scales(self.Global_Model, x_k, selected_scales)
                 else:
-                    q_g, pcs_g_q = self._forward_spilter_submodel_tensors(
+                    q_g, pcs_g_q = self._forward_capacity_submodel_tensors(
                         self.Global_Model, x_q, selected_scales, slot_masks=slot_masks
                     )
-                    k_g, pcs_g_k = self._forward_spilter_submodel_tensors(
+                    k_g, pcs_g_k = self._forward_capacity_submodel_tensors(
                         self.Global_Model, x_k, selected_scales, slot_masks=slot_masks
                     )
             q_g = nn.functional.normalize(q_g, dim=1)
@@ -931,6 +909,12 @@ class LearningShapeletsCL:
     # C_accu_q 是长度为L=8的list，每个元素是一个tensor[40,40]
     # x (Bx())
     def update_CL(self, x, C_accu_q, c_normalising_factor_q, C_accu_k, c_normalising_factor_k):
+        # 官方 CSL 损失路径（方案二验证专用）：coarse 1.0 + 每尺度 fine 1.0 +
+        # λ(cca + λ_S·sdl)，其上扩展全局原型对比与尺度关系对齐（无 gamma/KD/ACF 机制）。
+        if self._csl_official:
+            return self._update_CL_official(
+                x, C_accu_q, c_normalising_factor_q, C_accu_k, c_normalising_factor_k
+            )
 
         config = self.config
 
@@ -986,10 +970,8 @@ class LearningShapeletsCL:
 
         selected_scale_indices = None
         algo_name = self._algo_name()
-        if self._uses_selected_scale_algo():
-            selected_scale_indices = self._resolve_teacher_scale_indices(
-                x, pscore, num_shapelet_lengths, scale_dims
-            )
+        if self._uses_capacity_training():
+            selected_scale_indices = list(range(num_shapelet_lengths))
 
         with torch.autograd.set_detect_anomaly(False):
             gamma = config['model']['params'].get('gamma', 0.5)  # local, 默认值0.5
@@ -1001,7 +983,7 @@ class LearningShapeletsCL:
             transfer_cfg = self._scale_transfer_config()
             transfer_enabled = bool(transfer_cfg["enabled"])
 
-            if self._uses_selected_scale_algo():
+            if self._uses_capacity_training():
                 loss, loss_cca, loss_sdl, loss_breakdown = self._compute_selected_scale_losses(
                     x_q, x_k, selected_scale_indices, gamma, zeta, algo_name
                 )
@@ -1028,11 +1010,7 @@ class LearningShapeletsCL:
             # 全局模型与本地模型的 Joint CL/KD
             # ScaleCL/JointCL 可插到 fedavg/fedprox 等：只要 ablation 打开且有教师。
             _cur_algo = algo_name
-            _is_fedcsl_like = _cur_algo in (
-                'fedcsl',
-                'spilter',
-                'fedcsl-spilter',
-            )
+            _is_fedcsl_like = _cur_algo in ('fedcsl',)
             ab = config.get("ablation", {}) or {}
             replace_existing = transfer_enabled and bool(
                 transfer_cfg.get("replace_existing", True)
@@ -1416,6 +1394,223 @@ class LearningShapeletsCL:
 
 
 
+    def _update_CL_official(self, x, C_accu_q, c_normalising_factor_q, C_accu_k, c_normalising_factor_k):
+        """官方 CSL 损失（与 real2fish/CSL 的 update_CL 一致）：
+
+            loss = InfoNCE(q,k)                # coarse, 权重 1.0
+                 + Σ_r InfoNCE(qi,ki)          # fine, 每尺度权重 1.0
+                 + λ(loss_cca + λ_S·loss_sdl)  # 多尺度对齐（λ=l3, λ_S=l4）
+
+        其上按 docs/损失联邦化方案.md §2 扩展：
+            + λ_P · L_Proto     （全局原型软分配对比，2.1）
+            + λ_R · L_Relation  （跨客户端尺度关系对齐，2.2）
+        """
+        augmentation_list = ['AddNoise(seed=np.random.randint(2 ** 32 - 1,dtype = np.int64))',
+                             'Crop(int(0.9 * ts_l), seed=np.random.randint(2 ** 32 - 1,dtype = np.int64))',
+                             'Pool(seed=np.random.randint(2 ** 32 - 1,dtype = np.int64))',
+                             'Quantize(seed=np.random.randint(2 ** 32 - 1,dtype = np.int64))',
+                             'TimeWarp(seed=np.random.randint(2 ** 32 - 1,dtype = np.int64))'
+                             ]
+
+        ts_l = x.size(2)
+
+        aug1 = np.random.choice(augmentation_list, 1, replace=False)
+        x_q = x.transpose(1, 2).cpu().numpy()
+        for aug in aug1:
+            x_q = eval('tsaug.' + aug + '.augment(x_q)')
+        x_q = torch.from_numpy(x_q).float().transpose(1, 2)
+        if self.to_cuda:
+            x_q = x_q.to(self.device)
+
+        aug2 = np.random.choice(augmentation_list, 1, replace=False)
+        while (aug2 == aug1).all():
+            aug2 = np.random.choice(augmentation_list, 1, replace=False)
+        x_k = x.transpose(1, 2).cpu().numpy()
+        for aug in aug2:
+            x_k = eval('tsaug.' + aug + '.augment(x_k)')
+        x_k = torch.from_numpy(x_k).float().transpose(1, 2)
+        if self.to_cuda:
+            x_k = x_k.to(self.device)
+
+        scale_dims = [int(v) for v in self.shapelets_size_and_len.values()]
+        n_scales = len(scale_dims)
+
+        q_raw = self.model(x_q, optimize=None, masking=False)
+        k_raw = self.model(x_k, optimize=None, masking=False)
+
+        # 归一化（与官方一致：先整体归一化，逐尺度切片后再由 local_infonce_loss 内部重归一化）
+        q = nn.functional.normalize(q_raw, dim=1)
+        k = nn.functional.normalize(k_raw, dim=1)
+
+        # [coarse] 权重 1.0
+        loss = local_infonce_loss(q, k, self.loss_func, self.T)
+        loss_base = loss.detach()
+
+        q_scales = []
+        k_scales = []
+        q_sum = None
+        q_square_sum = None
+        k_sum = None
+        k_square_sum = None
+        loss_sdl = torch.tensor(0.0, device=self.device)
+        c_normalising_factor_q = self.alpha * c_normalising_factor_q + 1
+        c_normalising_factor_k = self.alpha * c_normalising_factor_k + 1
+
+        loss_fine = torch.tensor(0.0, device=self.device)
+        offset = 0
+        for length_i in range(n_scales):
+            w = int(scale_dims[length_i])
+            qi = q[:, offset:offset + w]
+            ki = k[:, offset:offset + w]
+            offset += w
+
+            # [fine] 每尺度 InfoNCE，权重 1.0（循环内累加，循环后并入总损失）
+            loss_fine = loss_fine + local_infonce_loss(qi, ki, self.loss_func, self.T)
+
+            q_sum = qi if q_sum is None else q_sum + qi
+            q_square_sum = qi * qi if q_square_sum is None else q_square_sum + qi * qi
+            k_sum = ki if k_sum is None else k_sum + ki
+            k_square_sum = ki * ki if k_square_sum is None else k_square_sum + ki * ki
+
+            # [SDL] 软正交：EMA 协方差非对角 L1（与官方逐字一致）
+            if qi.shape[0] > 1:
+                C_mini_q = torch.matmul(qi.t(), qi) / (qi.shape[0] - 1)
+                C_accu_t_q = self.alpha * C_accu_q[length_i] + C_mini_q
+                C_appx_q = C_accu_t_q / c_normalising_factor_q
+                loss_sdl = loss_sdl + torch.norm(
+                    C_appx_q.flatten()[:-1].view(C_appx_q.shape[0] - 1, C_appx_q.shape[0] + 1)[:, 1:],
+                    1,
+                ).sum()
+                C_accu_q[length_i] = C_accu_t_q.detach()
+            if ki.shape[0] > 1:
+                C_mini_k = torch.matmul(ki.t(), ki) / (ki.shape[0] - 1)
+                C_accu_t_k = self.alpha * C_accu_k[length_i] + C_mini_k
+                C_appx_k = C_accu_t_k / c_normalising_factor_k
+                loss_sdl = loss_sdl + torch.norm(
+                    C_appx_k.flatten()[:-1].view(C_appx_k.shape[0] - 1, C_appx_k.shape[0] + 1)[:, 1:],
+                    1,
+                ).sum()
+                C_accu_k[length_i] = C_accu_t_k.detach()
+
+            q_scales.append(qi)
+            k_scales.append(ki)
+
+        loss = loss + loss_fine
+
+        # [CCA] 多尺度共识（官方）
+        loss_cca = 0.5 * torch.sum(q_square_sum - q_sum * q_sum / n_scales) + 0.5 * torch.sum(
+            k_square_sum - k_sum * k_sum / n_scales
+        )
+        # [结构项] λ(cca + λ_S·sdl)，λ=l3、λ_S=l4（官方默认 0.01 / 1.0）
+        loss_structure = self.l3 * (loss_cca + self.l4 * loss_sdl)
+        loss = loss + loss_structure
+
+        # —— FedX 扩展（docs/fedx和csl加损失优化.md）——
+        # (1) 实例级全局对齐 β·‖Z̄ − Z_g‖²_F：同一样本跨尺度均值 ↔ 全局模型实例表示
+        # (2) 尺度级全局对比 γ·Σ_r InfoNCE(q_r, g_r)
+        # (3) 尺度级全局关系 γ·λ_r·‖A_local − A_g‖²_F（尺度均值余弦矩阵）
+        loss_fedx = torch.tensor(0.0, device=self.device)
+        if self._fedx_enabled and self.Global_Model is not None:
+            gm = self.Global_Model
+            with torch.no_grad():
+                z_g_q = gm(x_q, optimize=None, masking=False)
+                z_g_k = gm(x_k, optimize=None, masking=False)
+            z_g_q = nn.functional.normalize(z_g_q, dim=1)
+            z_g_k = nn.functional.normalize(z_g_k, dim=1)
+            gq_scales, gk_scales = [], []
+            offset = 0
+            for length_i in range(n_scales):
+                w = int(scale_dims[length_i])
+                gq_scales.append(z_g_q[:, offset:offset + w])
+                gk_scales.append(z_g_k[:, offset:offset + w])
+                offset += w
+            # (1) 实例级对齐
+            zbar_q = nn.functional.normalize(sum(q_scales) / n_scales, dim=1)
+            zbar_k = nn.functional.normalize(sum(k_scales) / n_scales, dim=1)
+            zbar_g_q = nn.functional.normalize(sum(gq_scales) / n_scales, dim=1)
+            zbar_g_k = nn.functional.normalize(sum(gk_scales) / n_scales, dim=1)
+            align = ((zbar_q - zbar_g_q).pow(2).sum()
+                     + (zbar_k - zbar_g_k).pow(2).sum()) * self._fedx_beta / 2.0
+            # (2) 尺度级全局对比
+            contrast = torch.tensor(0.0, device=self.device)
+            for r in range(n_scales):
+                contrast = contrast + local_infonce_loss(
+                    q_scales[r], gq_scales[r], self.loss_func, self.T)
+                contrast = contrast + local_infonce_loss(
+                    k_scales[r], gk_scales[r], self.loss_func, self.T)
+            contrast = contrast / (2.0 * n_scales)
+            # (3) 尺度级全局关系
+            def _rel_mat(scales):
+                zs = [nn.functional.normalize(s.mean(dim=0), dim=0) for s in scales]
+                Z = torch.stack(zs, dim=0)
+                return Z @ Z.t()
+            rel = ((_rel_mat(q_scales) - _rel_mat(gq_scales)).pow(2).sum()
+                   + (_rel_mat(k_scales) - _rel_mat(gk_scales)).pow(2).sum()) * self._fedx_lambda_r / 2.0
+            loss_fedx = (contrast + rel) * self._fedx_gamma + align
+            loss = loss + loss_fedx
+
+        # —— 方案二 2.1：全局原型软分配对比（软目标 detach，SwAV 式；置信度过滤）——
+        # 尺度数（+联合空间）平均，λ_P=1.0 时量级与 coarse 项可比
+        loss_proto = torch.tensor(0.0, device=self.device)
+        if self._proto_weight > 0 and self.Global_Prototypes is not None:
+            P_scales = self.Global_Prototypes.get("scales") or {}
+            n_terms = 0
+            for r in range(n_scales):
+                P = P_scales.get(int(r))
+                if P is None:
+                    continue
+                # 原型按逐尺度 L2 归一化构建（client_prototype_stats），
+                # 这里同样对切片逐尺度重归一化，保证 sims 是余弦（与官方 fine 项同口径）
+                loss_proto = loss_proto + proto_soft_contrast_loss(
+                    nn.functional.normalize(q_scales[r], dim=1), P.to(self.device),
+                    self.T, self._proto_temperature,
+                    conf_mult=self._proto_conf_mult,
+                )
+                n_terms += 1
+            P_joint = self.Global_Prototypes.get("joint")
+            if P_joint is not None:
+                loss_proto = loss_proto + proto_soft_contrast_loss(
+                    q, P_joint.to(self.device),
+                    self.T, self._proto_temperature,
+                    conf_mult=self._proto_conf_mult,
+                )
+                n_terms += 1
+            if n_terms > 0:
+                loss_proto = (loss_proto / n_terms) * self._proto_weight
+            else:
+                loss_proto = torch.tensor(0.0, device=self.device)
+            loss = loss + loss_proto
+
+        # —— 方案二 2.2：跨客户端尺度关系对齐（A_k = 批次尺度均值余弦 → A_g）——
+        loss_relation = torch.tensor(0.0, device=self.device)
+        if self._relation_weight > 0 and self.Global_Relation is not None:
+            A_g, valid = self.Global_Relation
+            loss_relation = relation_alignment_loss(
+                [qi.mean(dim=0) for qi in q_scales],
+                A_g, valid,
+                weight=self._relation_weight,
+            )
+            loss = loss + loss_relation
+
+        self.optimizer.zero_grad()
+        loss.backward()
+        self.optimizer.step()
+
+        loss_breakdown = self._loss_record(
+            loss,
+            base=loss_base,
+            structure=loss_structure,
+            scale_local=loss_fine,
+            cca=loss_cca,
+            sdl=loss_sdl,
+            proto=loss_proto,
+            relation=loss_relation,
+            fedx=loss_fedx,
+        )
+        return loss_breakdown, C_accu_q, c_normalising_factor_q, C_accu_k, c_normalising_factor_k
+
+
+
     def fine_tune(self, X, Y, epochs=1, batch_size=256, epoch_idx=-1):
         print("use finetune\n")
         if self.optimizer is None:
@@ -1506,6 +1701,21 @@ class LearningShapeletsCL:
 
 
         self.model.train()
+
+        # —— 方案二验证：训练前用当前模型计算本地无监督原型统计（每轮上传）——
+        if self._csl_official and (self._proto_weight > 0 or self._relation_weight > 0):
+            self._proto_upload = client_prototype_stats(
+                self.model,
+                X,
+                [int(v) for v in self.shapelets_size_and_len.values()],
+                self._proto_num,
+                self.device,
+                seed=42,
+                # 编码 batch 跟随训练 batch：HAR(C=9, T=128) 上 batch 64 会 OOM
+                batch_enc=max(8, int(batch_size)),
+            )
+        else:
+            self._proto_upload = None
 
         # C_accu的清空需要放在此处，不然1个epoch就清零了。指望本地训练多个epoch
         c_normalising_factor_q = torch.tensor([0], dtype=torch.float, device=self.device)

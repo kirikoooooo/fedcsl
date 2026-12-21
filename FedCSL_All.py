@@ -25,8 +25,8 @@ from torch import nn, optim
 
 from algo.client_selection import make_selector, available_methods
 from algo.contrastive import get_scale_transfer_config, is_scale_transfer_enabled
+from algo.contrastive.proto_relation import aggregate_global_prototypes
 from algo.covariate_shift import apply_covariate_shift_from_env
-from algo.scale_allocation import knapsack_lagrangian_assign
 from blocks import mix_slot_widths, strict_capacity_plan_from_csv
 from dataset_utils import *   # noqa: F401,F403  (LoadDataset_* 全家桶)
 from fedavg import fedavg
@@ -36,28 +36,103 @@ from utils import period_score
 
 # ---------------------------------------------------------------------------
 # 诊断日志开关：export SPILTER_DEBUG=1 启用，默认关闭
-# 输出以 [spilter_dbg] 为前缀，便于 grep 筛选
 # ---------------------------------------------------------------------------
-_SPILTER_DEBUG: bool = os.environ.get("SPILTER_DEBUG", "0").strip() == "1"
 
 
-def _dbg_param_norm(model, prefixes) -> float:
-    """计算 model 中所有匹配 prefixes 前缀的参数的总 L2 范数。"""
-    total = 0.0
-    for pname, p in model.named_parameters():
-        if any(pname.startswith(pf) for pf in prefixes):
-            total += float(p.detach().norm().item() ** 2)
-    return total ** 0.5
+def _append_text_to_log(log_path, text):
+    if not log_path:
+        return
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    # Windows MAX_PATH(260)：长描述文件名会超限，加 \\?\ 前缀走长路径 API
+    if os.name == "nt" and not str(log_path).startswith("\\\\?\\"):
+        log_path = "\\\\?\\" + os.path.abspath(str(log_path))
+    with open(log_path, mode="a+", encoding="utf-8") as f:
+        f.write(text)
 
 
-def _dbg_grad_norm(model, prefixes) -> float:
-    """计算 model 中匹配 prefixes 前缀的参数的梯度 L2 范数（无梯度时返回 0）。"""
-    total = 0.0
-    for pname, p in model.named_parameters():
-        if any(pname.startswith(pf) for pf in prefixes) and p.grad is not None:
-            total += float(p.grad.detach().norm().item() ** 2)
-    return total ** 0.5
+def _emit_obs_progress(payload):
+    """Write a progress snapshot for the Prometheus exporter when enabled.
 
+    Enabled only when FEDCSL_RUN_DIR is set (local observability runner or an
+    Argo step). Observability failures must never break training.
+    """
+    run_dir = os.environ.get("FEDCSL_RUN_DIR")
+    if not run_dir:
+        return
+    try:
+        from observability.progress import write_progress
+        data = dict(payload)
+        data.setdefault("phase", os.environ.get("FEDCSL_PHASE", "pretrain"))
+        data.setdefault("pid", os.getpid())
+        write_progress(run_dir, data)
+    except Exception as exc:  # pragma: no cover - best-effort telemetry
+        print(f"[observability] progress write failed: {exc}", flush=True)
+
+
+def _normalize_loss_breakdown(loss_entry):
+    if isinstance(loss_entry, dict):
+        normalized = {key: float(loss_entry.get(key, 0.0) or 0.0) for key in _LOSS_KEYS}
+        normalized["primary_scale"] = int(loss_entry.get("primary_scale", -1))
+        return normalized
+
+    if isinstance(loss_entry, (list, tuple)):
+        normalized = {key: 0.0 for key in _LOSS_KEYS}
+        normalized["total"] = float(loss_entry[0]) if len(loss_entry) > 0 else 0.0
+        normalized["cca"] = float(loss_entry[2]) if len(loss_entry) > 2 else 0.0
+        normalized["sdl"] = float(loss_entry[3]) if len(loss_entry) > 3 else 0.0
+        normalized["primary_scale"] = int(loss_entry[4]) if len(loss_entry) > 4 else -1
+        return normalized
+
+    normalized = {key: 0.0 for key in _LOSS_KEYS}
+    normalized["total"] = float(loss_entry or 0.0)
+    normalized["primary_scale"] = -1
+    return normalized
+
+
+def _mean_loss_breakdown(losses):
+    if not losses:
+        return {**{key: 0.0 for key in _LOSS_KEYS}, "primary_scale": -1}
+
+    breakdowns = [_normalize_loss_breakdown(loss) for loss in losses]
+    means = {}
+    for key in _LOSS_KEYS:
+        value = float(np.mean([loss[key] for loss in breakdowns]))
+        means[key] = value if np.isfinite(value) else 0.0
+    primary_scales = [loss["primary_scale"] for loss in breakdowns if loss.get("primary_scale", -1) >= 0]
+    means["primary_scale"] = int(primary_scales[0]) if primary_scales else -1
+    return means
+
+
+def _format_exception_block(exc_type, exc_value, exc_traceback):
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    tb = "".join(traceback.format_exception(exc_type, exc_value, exc_traceback))
+    return (
+        "\n"
+        "[ERROR] Unhandled exception -----------------------\n"
+        f"time: {ts}\n"
+        f"type: {getattr(exc_type, '__name__', str(exc_type))}\n"
+        f"message: {exc_value}\n"
+        f"{tb}"
+        "-------------------------------------------\n"
+    )
+
+
+_ACTIVE_RESULT_LOG = None
+
+
+def _resolve_config_path(path):
+    """支持三种写法：
+    1. 绝对路径或存在的相对路径 → 直接使用；
+    2. 纯文件名或 'config.yml' 等不存在时，自动在 ``config/`` 目录下查找；
+    3. 老写法 './configXXX.yml' / 'configXXX.yml' 亦会被重定向到 ``config/configXXX.yml``。
+    """
+    if os.path.isfile(path):
+        return path
+    candidate = os.path.join('config', os.path.basename(path))
+    if os.path.isfile(candidate):
+        print(f"[config] '{path}' 未找到，重定向到 '{candidate}'")
+        return candidate
+    return path  # 让后续 open 抛出明确错误
 
 
 parser = argparse.ArgumentParser()
@@ -205,44 +280,8 @@ parser.add_argument('--ft-val-split', type=float, default=0.2,
                          'only applied when the subset has >= --ft-min-samples samples)')
 parser.add_argument('--ft-min-samples', type=int, default=50,
                     help='Minimum labeled subset size for enabling the val split (default 50)')
-parser.add_argument('--spilter-random', action='store_true', default=False,
-                    help='Use random (non-topM) scale selection for spilter allocation (overrides config allocation_mode to local_score_random_topm)')
-parser.add_argument('--spilter-knapsack', action='store_true', default=False,
-                    help='Use knapsack-lagrangian global-coverage-aware scale allocation (overrides config allocation_mode to knapsack_lagrangian)')
-parser.add_argument('--spilter-coverage-topm', action='store_true', default=False,
-                    help='Keep fixed-m NSV top-m but tighten an adjustable global coverage envelope; set strength with --coverage-strength')
-parser.add_argument('--spilter-mi-nsv', action='store_true', default=False,
-                    help='Use static initialized-encoder InfoNCE lower bounds to rank scales (selection only; isolated)')
-parser.add_argument('--spilter-mi-batch-size', type=int, default=None,
-                    help='Local batch size for static MI-NSV scale scoring (default 32)')
-parser.add_argument('--spilter-mi-temperature', type=float, default=None,
-                    help='InfoNCE temperature for static MI-NSV scale scoring (default 0.1)')
-parser.add_argument('--spilter-mi-augment-pairs', type=int, default=None,
-                    help='Independent augmented view pairs averaged by MI-NSV scoring (default 3)')
-parser.add_argument('--spilter-mi-null-permutations', type=int, default=None,
-                    help='Per-scale key permutations used to calibrate MI-NSV against length bias (default 16)')
-parser.add_argument('--spilter-length-ig', action='store_true', default=False,
-                    help='Use length-only, permutation-calibrated IG scale allocation (experimental; isolated from other modes)')
-parser.add_argument('--spilter-length-ig-rho', type=float, default=None,
-                    help='Fraction parameter rho in [0,1) for length-level window aggregation')
-parser.add_argument('--spilter-length-ig-max-samples', type=int, default=None,
-                    help='Maximum stratified samples per client for length-IG scoring')
-parser.add_argument('--spilter-length-ig-windows', type=int, default=None,
-                    help='Number of sampled windows used to estimate each length score')
-parser.add_argument('--spilter-length-ig-null-permutations', type=int, default=None,
-                    help='Label permutations used for length-specific null calibration')
-parser.add_argument('--spilter-memory-budget', type=float, default=None,
-                    help='Per-client memory budget in MB for knapsack_lagrangian mode (overrides config spilter.memory_budget_mb)')
-parser.add_argument('--spilter-top-m', type=int, default=None,
-                    help='Number of top scales per client (default 8, covers all scales; override for budget experiments)')
 parser.add_argument('--scale-memory-cache', action='store_true', default=False,
                     help='Use persisted scale memory from data/scale_memory/<dataset>_scale_memory.json (skip GPU collection, safe for parallel runs)')
-parser.add_argument('--coverage-target', type=int, default=None,
-                    help='Per-scale coverage target for optimal swap balancing (default avg coverage = round(sum_assignments/R))')
-parser.add_argument('--coverage-strength', type=float, default=None,
-                    help='Coverage balancing strength 0-1 (0=no swap, 0.5=balanced, 1=max uniformity; default 0.5)')
-parser.add_argument('--communication-penalty', type=float, default=None,
-                    help='Penalty weight for transmitted scale parameters (0 disables; overrides spilter.communication_penalty)')
 # 可观测性 / Argo 分阶段执行支持
 parser.add_argument('--save-final-checkpoint', action='store_true', default=False,
                     help='Save the final-round global model even when fine-tuning is disabled')
@@ -256,7 +295,7 @@ parser.add_argument('--load-state', type=str, default=None,
                     help='Load a bare state_dict before training/eval; use with --num-rounds 0 for fine-tune-only runs')
 parser.add_argument('--capacity-csv', type=str, default=None,
                     help='Per-client capacity CSV (client,s<L>,...; from scripts/tools/discover_capacity.py). '
-                         'For spilter/fedcsl: capacity_csv allocation + slot masks. '
+                         'For fedcsl: capacity_csv allocation + slot masks. '
                          'For SSL baselines (byol/fedu2/orchestra): pluggable prune — shrink shared '
                          'shapelets_size_and_len (uniform width over kept scales).')
 parser.add_argument('--capacity-arch-plug', action='store_true',
@@ -266,6 +305,15 @@ parser.add_argument('--capacity-eval', type=str, default='union', choices=['unio
                     help='Capacity-mode server eval features: union = only slots trained by some client (default); '
                          'full = literal full 8-scale transform')
 
+parser.add_argument('--proto-num', type=int, default=None,
+                    help='每尺度聚类原型数 M（csl_official 模式；default: config/8）')
+parser.add_argument('--proto-temperature', type=float, default=None,
+                    help='原型软分配温度 tau_p（csl_official 模式；default: config/model T）')
+parser.add_argument('--agg-weights', type=str, default='fedavg',
+                    choices=['fedavg', 'balance_relative', 'fedu2_eua'],
+                    help='聚合权重: fedavg=按样本数加权; balance_relative=按各客户端'
+                         '更新范数均衡(w_k ∝ 1/‖Δ_k‖), 使相对变化率均衡; '
+                         'fedu2_eua=FedU2 的 EUA 聚合(sharpen+MinNorm+服务器梯度步)')
 args = parser.parse_args()
 
 if not 0.0 < float(args.sleepedf_train_fraction) <= 1.0:
@@ -273,7 +321,6 @@ if not 0.0 < float(args.sleepedf_train_fraction) <= 1.0:
 if not 0.0 < float(args.sleepedf_test_fraction) <= 1.0:
     raise SystemExit("--sleepedf-test-fraction must be in (0, 1]")
 
-_ACTIVE_RESULT_LOG = None
 _DEFAULT_EXCEPTHOOK = sys.excepthook
 _LOSS_KEYS = (
     "total",
@@ -386,14 +433,17 @@ def _fmt_knap_budget(ki):
 
 
 def _result_log_excepthook(exc_type, exc_value, exc_traceback):
-    if _ACTIVE_RESULT_LOG and not issubclass(exc_type, KeyboardInterrupt):
-        try:
-            _append_text_to_log(
-                _ACTIVE_RESULT_LOG,
-                _format_exception_block(exc_type, exc_value, exc_traceback),
-            )
-        except Exception:
-            pass
+    try:
+        if _ACTIVE_RESULT_LOG and exc_type is not None and not issubclass(exc_type, KeyboardInterrupt):
+            try:
+                _append_text_to_log(
+                    _ACTIVE_RESULT_LOG,
+                    _format_exception_block(exc_type, exc_value, exc_traceback),
+                )
+            except Exception:
+                pass
+    except Exception:
+        pass
     _DEFAULT_EXCEPTHOOK(exc_type, exc_value, exc_traceback)
 
 
@@ -430,6 +480,8 @@ def _apply_loss_weight_overrides(cfg, cli_args):
         'loss_joint_weight': 'loss_joint_weight',
         'loss_scale_local_weight': 'loss_scale_local_weight',
         'loss_scale_global_weight': 'loss_scale_global_weight',
+        'proto_weight': 'proto_weight',
+        'relation_weight': 'relation_weight',
     }
     applied = {}
     for arg_name, config_key in mapping.items():
@@ -441,6 +493,15 @@ def _apply_loss_weight_overrides(cfg, cli_args):
             raise SystemExit(f"--{arg_name.replace('_', '-')} must be >= 0, got {value}")
         params[config_key] = value
         applied[config_key] = value
+    if getattr(cli_args, 'proto_temperature', None) is not None:
+        params['proto_temperature'] = float(cli_args.proto_temperature)
+        applied['proto_temperature'] = params['proto_temperature']
+    if getattr(cli_args, 'proto_num', None) is not None:
+        params['proto_num'] = int(cli_args.proto_num)
+        applied['proto_num'] = params['proto_num']
+    if getattr(cli_args, 'clientwise', None):
+        cfg.setdefault('evaluation', {}).setdefault('clientwise', {})['enabled'] = True
+        applied['clientwise'] = True
     return applied
 
 
@@ -689,24 +750,10 @@ def _resume_dir():
     return override or os.path.join(_checkpoint_root(), "resume")
 
 
-def _is_spilter_algo(algo_name):
-    """Spilter keeps only selected scale slices on each client."""
-    return str(algo_name).lower() in (
-        "spilter",
-        "fedcsl-spilter",
-    )
-
-
-def _uses_scale_split_algo(algo_name):
-    return _is_spilter_algo(algo_name)
-
-
 def _uses_fedcsl_scale_scores(algo_name):
     algo = str(algo_name).lower()
     return algo in (
         "fedcsl",
-        "spilter",
-        "fedcsl-spilter",
     )
 
 
@@ -757,733 +804,6 @@ def _load_state_to_model(model, state_dict):
         for key, value in state_dict.items()
     }
     model.load_state_dict(device_state, strict=False)
-
-
-def _client_scale_score_batch(X_client, model, beta, batch_size=64, device=None):
-    """用少量本地样本估计该 client 本轮应使用的尺度索引。"""
-    if isinstance(X_client, list):
-        if len(X_client) == 0:
-            return 0
-        X_arr = np.asarray(X_client[: batch_size], dtype=np.float32)
-    elif isinstance(X_client, np.ndarray):
-        if X_client.shape[0] == 0:
-            return 0
-        X_arr = X_client[: batch_size].astype(np.float32, copy=False)
-    else:
-        if len(X_client) == 0:
-            return 0
-        X_arr = np.asarray(X_client[: batch_size], dtype=np.float32)
-
-    x = torch.from_numpy(X_arr).float()
-    model_device = device if device is not None else next(model.parameters()).device
-    if next(model.parameters()).is_cuda:
-        x = x.to(model_device)
-    num_shapelet_lengths = len(model.shapelets_size_and_len)
-    scale_dims = [int(v) for v in model.shapelets_size_and_len.values()]
-    pscore = period_score(x, alpha=beta)
-    if pscore is None or len(pscore) == 0:
-        with torch.no_grad():
-            feat = model(x, optimize=None, masking=False)
-            feat = nn.functional.normalize(feat, dim=1)
-            pscore = np.zeros(num_shapelet_lengths, dtype=np.float32)
-            offset = 0
-            for i, width in enumerate(scale_dims):
-                sl = feat[:, offset: offset + width]
-                pscore[i] = float(sl.pow(2).sum().item())
-                offset += width
-    pscore = np.asarray(pscore, dtype=np.float32).ravel()
-    return int(np.argmax(pscore))
-
-
-def _normalize_scale_scores(pscore, num_shapelet_lengths):
-    pscore = np.asarray(pscore, dtype=np.float32).ravel()
-    if pscore.size < num_shapelet_lengths:
-        padded = np.zeros(num_shapelet_lengths, dtype=np.float32)
-        padded[:pscore.size] = pscore
-        pscore = padded
-    elif pscore.size > num_shapelet_lengths:
-        pscore = pscore[:num_shapelet_lengths]
-    return np.nan_to_num(pscore, nan=0.0, posinf=0.0, neginf=0.0)
-
-
-def _client_scale_scores_batch(X_client, model, beta, batch_size=64, device=None):
-    """返回该 client 的整条尺度打分向量，供 server 做多尺度规划。"""
-    if isinstance(X_client, list):
-        if len(X_client) == 0:
-            return np.zeros(len(model.shapelets_size_and_len), dtype=np.float32)
-        X_arr = np.asarray(X_client[: batch_size], dtype=np.float32)
-    elif isinstance(X_client, np.ndarray):
-        if X_client.shape[0] == 0:
-            return np.zeros(len(model.shapelets_size_and_len), dtype=np.float32)
-        X_arr = X_client[: batch_size].astype(np.float32, copy=False)
-    else:
-        if len(X_client) == 0:
-            return np.zeros(len(model.shapelets_size_and_len), dtype=np.float32)
-        X_arr = np.asarray(X_client[: batch_size], dtype=np.float32)
-
-    x = torch.from_numpy(X_arr).float()
-    model_device = device if device is not None else next(model.parameters()).device
-    if next(model.parameters()).is_cuda:
-        x = x.to(model_device)
-
-    num_shapelet_lengths = len(model.shapelets_size_and_len)
-    scale_dims = [int(v) for v in model.shapelets_size_and_len.values()]
-    pscore = period_score(x, alpha=beta)
-    if pscore is None or len(pscore) == 0:
-        with torch.no_grad():
-            feat = model(x, optimize=None, masking=False)
-            feat = nn.functional.normalize(feat, dim=1)
-            pscore = np.zeros(num_shapelet_lengths, dtype=np.float32)
-            offset = 0
-            for i, width in enumerate(scale_dims):
-                sl = feat[:, offset: offset + width]
-                pscore[i] = float(sl.pow(2).sum().item())
-                offset += width
-    return _normalize_scale_scores(pscore, num_shapelet_lengths)
-
-
-def _pick_grouped_scales_from_scores(pscore):
-    """按前半/后半尺度各选一个高分尺度，近似对应中短/中长各保留一个。"""
-    num_shapelet_lengths = len(pscore)
-    if num_shapelet_lengths <= 0:
-        return []
-    if num_shapelet_lengths == 1:
-        return [0]
-
-    split = max(1, num_shapelet_lengths // 2)
-    groups = [list(range(0, split))]
-    if split < num_shapelet_lengths:
-        groups.append(list(range(split, num_shapelet_lengths)))
-
-    selected = []
-    for group in groups:
-        if not group:
-            continue
-        group_scores = pscore[group]
-        scale_idx = group[int(np.argmax(group_scores))]
-        if scale_idx not in selected:
-            selected.append(int(scale_idx))
-
-    if not selected:
-        selected.append(int(np.argmax(pscore)))
-    return selected
-
-
-def _precompute_client_scale_scores(X_fed, model, beta, device=None, batch_size=64):
-    """仅基于原始客户端数据做一次尺度评分，供后续各轮复用。"""
-    client_scores = []
-    for X_client in X_fed:
-        client_scores.append(
-            _client_scale_scores_batch(
-                X_client, model, beta=beta, batch_size=batch_size, device=device
-            )
-        )
-    return client_scores
-
-
-def _length_ig_params(config, args=None):
-    cfg = ((config.get("spilter", {}) or {}).get("length_ig", {}) or {})
-    rho = getattr(args, "spilter_length_ig_rho", None)
-    if rho is None:
-        rho = cfg.get("rho", 0.8)
-    max_samples = getattr(args, "spilter_length_ig_max_samples", None)
-    if max_samples is None:
-        max_samples = cfg.get("max_samples", 128)
-    windows = getattr(args, "spilter_length_ig_windows", None)
-    if windows is None:
-        windows = cfg.get("n_windows", 8)
-    null_permutations = getattr(args, "spilter_length_ig_null_permutations", None)
-    if null_permutations is None:
-        null_permutations = cfg.get("n_null_permutations", 16)
-    return {
-        "rho": float(np.clip(float(rho), 0.0, 0.999)),
-        "max_samples": max(2, int(max_samples)),
-        "n_windows": max(1, int(windows)),
-        "n_null_permutations": max(2, int(null_permutations)),
-    }
-
-
-def _precompute_length_ig_client_scores(X_fed, y_fed, model, config, args=None):
-    from algo.scale_allocation.length_ig import length_ig_client_scores
-
-    params = _length_ig_params(config, args)
-    lengths = list(model.shapelets_size_and_len.keys())
-    return length_ig_client_scores(
-        X_fed,
-        y_fed,
-        lengths,
-        seed=42,
-        **params,
-    )
-
-
-def _mi_nsv_params(config, args=None):
-    cfg = ((config.get("spilter", {}) or {}).get("mi_nsv", {}) or {})
-    batch_size = getattr(args, "spilter_mi_batch_size", None)
-    if batch_size is None:
-        batch_size = cfg.get("batch_size", 32)
-    temperature = getattr(args, "spilter_mi_temperature", None)
-    if temperature is None:
-        temperature = cfg.get("temperature", 0.1)
-    augment_pairs = getattr(args, "spilter_mi_augment_pairs", None)
-    if augment_pairs is None:
-        augment_pairs = cfg.get("augment_pairs", 3)
-    null_permutations = getattr(args, "spilter_mi_null_permutations", None)
-    if null_permutations is None:
-        null_permutations = cfg.get("null_permutations", 16)
-    return {
-        "batch_size": max(2, int(batch_size)),
-        "temperature": max(float(temperature), 1e-6),
-        "augment_pairs": max(1, int(augment_pairs)),
-        "null_permutations": max(2, int(null_permutations)),
-    }
-
-
-def _precompute_mi_nsv_client_scores(X_fed, model, device, config, args=None):
-    from algo.scale_allocation.mi_nsv import mi_nsv_client_scores
-
-    params = _mi_nsv_params(config, args)
-    return mi_nsv_client_scores(
-        X_fed,
-        model,
-        device,
-        seed=42,
-        **params,
-    )
-
-
-def _compute_nsv_scores(period_scores, scale_costs):
-    """Phase 1 Step 1: 计算 per-client NSV (单位显存周期价值)。
-
-    NSV[c][s] = period_score[c][s] / (marginal_cost[s] + ε)
-    per-client min-max 归一化到 [0,1]。
-
-    Returns:
-        nsv_scores: list[np.ndarray]  (numClients × R, per-client normalized)
-    """
-    num_clients = len(period_scores)
-    num_scales = len(period_scores[0]) if num_clients > 0 else 0
-    if num_scales <= 0:
-        return []
-    scale_costs = np.asarray(scale_costs, dtype=np.float64)
-    nsv_scores = []
-    for c in range(num_clients):
-        raw = period_scores[c]
-        nsv = np.zeros(num_scales, dtype=np.float64)
-        for s in range(num_scales):
-            nsv[s] = float(raw[s]) / max(float(scale_costs[s]), 1e-6)
-        c_min = nsv.min(); c_max = nsv.max()
-        if c_max > c_min:
-            nsv = (nsv - c_min) / (c_max - c_min)
-        else:
-            nsv[:] = 0.5
-        nsv_scores.append(nsv.astype(np.float32))
-    return nsv_scores
-
-
-def _scale_communication_costs_bytes(model):
-    """Return bytes uploaded for each scale's actual aggregation state."""
-    num_scales = len(getattr(model, "shapelets_size_and_len", {}))
-    costs = np.zeros(num_scales, dtype=np.float64)
-    for scale_idx in range(num_scales):
-        state = model.scale_state_dict(scale_idx, clone=False, cpu=False)
-        costs[scale_idx] = sum(
-            int(tensor.numel()) * int(tensor.element_size())
-            for tensor in state.values()
-        )
-    return costs
-
-
-def _communication_penalty_from_config(config, cli_penalty):
-    """Resolve a non-negative, dimensionless scale-communication penalty."""
-    if cli_penalty is None:
-        cli_penalty = (config.get("spilter", {}) or {}).get("communication_penalty", 0.1)
-    return max(0.0, float(cli_penalty))
-
-
-def _plan_unified_milp(nsv_scores, scale_costs, budgets, coverage_target, strength,
-                       communication_costs_bytes=None, communication_penalty=0.0):
-    """Unified MILP: memory budget (hard), coverage and communication (soft).
-
-    Tries gurobipy first (MAST-compatible), falls back to scipy.milp (HiGHS).
-    """
-    num_clients = len(nsv_scores)
-    num_scales = len(nsv_scores[0]) if num_clients > 0 else 0
-    if num_scales <= 0:
-        return [[] for _ in range(num_clients)], np.zeros(0, dtype=np.int64), ["empty"]
-
-    N, R = num_clients, num_scales
-    scale_costs = np.asarray(scale_costs, dtype=np.float64)
-    budgets = np.asarray(budgets, dtype=np.float64)
-    comm_costs = np.zeros(R, dtype=np.float64)
-    if communication_costs_bytes is not None:
-        comm_costs = np.asarray(communication_costs_bytes, dtype=np.float64)
-        if comm_costs.size != R:
-            raise ValueError(f"communication_costs_bytes length {comm_costs.size} != R={R}")
-        comm_costs = np.maximum(np.nan_to_num(comm_costs, nan=0.0), 0.0)
-    comm_norm = comm_costs / max(float(np.max(comm_costs)), 1.0)
-    communication_penalty = max(0.0, float(communication_penalty))
-    if len(budgets) < N:
-        budgets = np.full(N, budgets[0] if len(budgets) > 0 else np.inf)
-
-    meant_cost = float(np.mean(scale_costs)) if scale_costs.sum() > 0 else 1.0
-    est_total = sum(min(b / meant_cost, R) for b in budgets)
-    avg = max(2, int(round(est_total / R)))
-    tol = int(os.environ.get("COVERAGE_TOLERANCE", "1"))
-    if coverage_target is not None:
-        target_lo = max(1, coverage_target - tol)
-        target_hi = coverage_target + tol
-    else:
-        target_lo = max(1, avg - tol)
-        target_hi = avg + tol
-
-    strength = max(0.0, min(1.0, float(strength)))
-    lam = strength / max(1.0 - strength, 1e-6)
-
-    # ── Try gurobipy first ──
-    try:
-        import gurobipy as gp
-        from gurobipy import GRB
-
-        _env = gp.Env(empty=True)
-        _env.setParam("OutputFlag", 0)
-        _env.start()
-        m = gp.Model("unified_milp", env=_env)
-        m.setParam("TimeLimit", 5.0)
-
-        x = m.addVars(N, R, vtype=GRB.BINARY, name="x")
-        sl_lo = m.addVars(R, lb=0, name="sl_lo")
-        sl_hi = m.addVars(R, lb=0, name="sl_hi")
-
-        # The byte-normalized term uses the exact states that clients upload.
-        obj = gp.quicksum(
-            (float(nsv_scores[c][s]) - communication_penalty * float(comm_norm[s])) * x[c, s]
-            for c in range(N) for s in range(R)
-        ) \
-            - lam * gp.quicksum(sl_lo[s] + sl_hi[s] for s in range(R))
-        m.setObjective(obj, GRB.MAXIMIZE)
-
-        # Budget constraints
-        for c in range(N):
-            m.addConstr(
-                gp.quicksum(float(scale_costs[s]) * x[c, s] for s in range(R)) <= float(budgets[c]),
-                name=f"budget_c{c}"
-            )
-
-        # Slack coupling
-        for s in range(R):
-            cov_expr = gp.quicksum(x[c, s] for c in range(N))
-            m.addConstr(cov_expr + sl_lo[s] >= float(target_lo), name=f"cov_lo_s{s}")
-            m.addConstr(cov_expr - sl_hi[s] <= float(target_hi), name=f"cov_hi_s{s}")
-
-        m.optimize()
-
-        if m.Status not in (GRB.OPTIMAL, GRB.SUBOPTIMAL, GRB.TIME_LIMIT):
-            raise RuntimeError(
-                f"_plan_unified_milp: Gurobi failed (status={m.Status}). "
-                f"Check budget/costs constraints."
-            )
-
-        client_selected = [[] for _ in range(N)]
-        for c in range(N):
-            for s in range(R):
-                if x[c, s].X > 0.5:
-                    client_selected[c].append(s)
-
-        coverage = np.zeros(R, dtype=np.int64)
-        for sel in client_selected:
-            for s in sel:
-                coverage[s] += 1
-
-        total_value = sum(nsv_scores[c][s] for c, sel in enumerate(client_selected) for s in sel)
-        total_upload_bytes = sum(comm_costs[s] for sel in client_selected for s in sel)
-        info_log = [
-            f"  unified-milp (gurobipy): strength={strength:.2f} lambda={lam:.1f} "
-            f"target=[{target_lo},{target_hi}] comm_penalty={communication_penalty:.3f}",
-            f"  final: coverage={coverage.tolist()} total_NSV={total_value:.4f} "
-            f"costs_per_client={[len(s) for s in client_selected]}",
-            f"  communication: upload={total_upload_bytes / 1024.0 / 1024.0:.3f}MiB "
-            f"round_trip={2.0 * total_upload_bytes / 1024.0 / 1024.0:.3f}MiB",
-        ]
-        return client_selected, coverage, info_log
-
-    except ImportError:
-        pass  # fall through to scipy.milp (HiGHS)
-    except Exception as _e:  # e.g. GurobiError (license expired) or bad status
-        print(
-            f"_plan_unified_milp: gurobipy failed ({type(_e).__name__}: {_e}); "
-            f"falling back to scipy.milp (HiGHS).",
-            flush=True,
-        )
-
-    # ── scipy.milp (HiGHS) fallback ──
-    try:
-        from scipy.optimize import milp, LinearConstraint, Bounds
-        from scipy.sparse import coo_matrix
-
-        n_bin = N * R
-        n_slack = 2 * R
-        n_var = n_bin + n_slack
-
-        _c = np.zeros(n_var, dtype=np.float64)
-        for _cc in range(N):
-            for _ss in range(R):
-                _c[_cc * R + _ss] = -(
-                    float(nsv_scores[_cc][_ss]) - communication_penalty * float(comm_norm[_ss])
-                )
-        for _ss in range(R):
-            _c[n_bin + _ss] = lam
-            _c[n_bin + R + _ss] = lam
-
-        _integrality = np.zeros(n_var, dtype=np.uint8)
-        _integrality[:n_bin] = 1
-        _lb = np.zeros(n_var, dtype=np.float64)
-        _ub = np.full(n_var, np.inf, dtype=np.float64)
-        _ub[:n_bin] = 1.0
-
-        _rows, _cols, _vals = [], [], []
-        _row_lb, _row_ub = [], []
-        _row = 0
-        for _cc in range(N):
-            for _ss in range(R):
-                _rows.append(_row)
-                _cols.append(_cc * R + _ss)
-                _vals.append(float(scale_costs[_ss]))
-            _row_lb.append(-np.inf)
-            _row_ub.append(float(budgets[_cc]))
-            _row += 1
-        for _ss in range(R):
-            for _cc in range(N):
-                _rows.append(_row)
-                _cols.append(_cc * R + _ss)
-                _vals.append(1.0)
-            _rows.append(_row)
-            _cols.append(n_bin + _ss)
-            _vals.append(1.0)
-            _row_lb.append(float(target_lo))
-            _row_ub.append(np.inf)
-            _row += 1
-            for _cc in range(N):
-                _rows.append(_row)
-                _cols.append(_cc * R + _ss)
-                _vals.append(1.0)
-            _rows.append(_row)
-            _cols.append(n_bin + R + _ss)
-            _vals.append(-1.0)
-            _row_lb.append(-np.inf)
-            _row_ub.append(float(target_hi))
-            _row += 1
-
-        _a = coo_matrix((_vals, (_rows, _cols)), shape=(_row, n_var))
-        res = milp(
-            c=_c,
-            integrality=_integrality,
-            bounds=Bounds(_lb, _ub),
-            constraints=LinearConstraint(_a, np.asarray(_row_lb), np.asarray(_row_ub)),
-            options={"time_limit": 5.0},
-        )
-        if res.status not in (0, 1) or res.x is None:
-            print(
-                f"_plan_unified_milp: scipy.milp failed (status={res.status}, {res.message}); "
-                f"returning None (caller falls back to two-phase knapsack).",
-                flush=True,
-            )
-            return None
-        client_selected = [[] for _ in range(N)]
-        for _cc in range(N):
-            for _ss in range(R):
-                if res.x[_cc * R + _ss] > 0.5:
-                    client_selected[_cc].append(_ss)
-        coverage = np.zeros(R, dtype=np.int64)
-        for sel in client_selected:
-            for _ss in sel:
-                coverage[_ss] += 1
-        total_value = sum(nsv_scores[_cc][_ss] for _cc, sel in enumerate(client_selected) for _ss in sel)
-        total_upload_bytes = sum(comm_costs[_ss] for sel in client_selected for _ss in sel)
-        info_log = [
-            f"  unified-milp (scipy/HiGHS): strength={strength:.2f} lambda={lam:.1f} "
-            f"target=[{target_lo},{target_hi}] comm_penalty={communication_penalty:.3f}",
-            f"  final: coverage={coverage.tolist()} total_NSV={total_value:.4f} "
-            f"costs_per_client={[len(s) for s in client_selected]}",
-            f"  communication: upload={total_upload_bytes / 1024.0 / 1024.0:.3f}MiB "
-            f"round_trip={2.0 * total_upload_bytes / 1024.0 / 1024.0:.3f}MiB",
-        ]
-        return client_selected, coverage, info_log
-    except ImportError as e:
-        raise RuntimeError(
-            f"_plan_unified_milp: scipy.milp not available ({e}). "
-            f"Install scipy>=1.9 or disable knapsack_lagrangian mode."
-        ) from e
-
-
-def _format_phase1_result(nsv_scores, scale_costs, client_plans, coverage_hist,
-                           swap_log, logTxt=None, communication_costs_bytes=None):
-    """Phase 1 完整结果表: NSV per-scale + per-client 分配 + swap log。"""
-    lines = []
-    sep = "=" * 90
-    dash = "-" * 90
-    num_clients = len(nsv_scores)
-    num_scales = len(scale_costs)
-
-    # ── Per-scale NSV summary ──
-    lines.append("")
-    lines.append(sep)
-    lines.append("[nsv-score] Phase 1: 尺度选择 (NSV 背包 + 覆盖均衡)")
-    lines.append(dash)
-    lines.append(f"  {'Scale':>6s}  {'cost(MB)':>10s}  {'Comm(KiB)':>10s}  {'NSV(mean)':>10s}  {'Coverage':>10s}")
-    for s in range(num_scales):
-        mean_nsv = np.mean([float(nsv_scores[c][s]) for c in range(num_clients)])
-        cov = int(coverage_hist[s]) if coverage_hist is not None else 0
-        comm_kib = (float(communication_costs_bytes[s]) / 1024.0
-                    if communication_costs_bytes is not None else 0.0)
-        lines.append(f"  {s:>6d}  {scale_costs[s]:>10.2f}  {comm_kib:>10.2f}  {mean_nsv:>10.4f}  {cov:>10d}")
-    lines.append(dash)
-
-    # ── Per-client allocation ──
-    R_show = min(num_scales, 8)
-    header = f"  {'Client':>8s}  {'Scales':>30s}  " + "  ".join(f"{'s'+str(i):>7s}" for i in range(R_show))
-    lines.append(header)
-    for c in range(num_clients):
-        sel = sorted(client_plans[c]) if c < len(client_plans) else []
-        sel_str = str(sel)[:30]
-        score_str = "  ".join(f"{nsv_scores[c][s]:>7.4f}" for s in range(R_show))
-        lines.append(f"  {f'c{c}':>8s}  {sel_str:>30s}  " + score_str)
-    lines.append(dash)
-
-    # ── Swap log ──
-    if swap_log:
-        lines.append("  Greedy Swap 覆盖均衡:")
-        for log_line in swap_log:
-            lines.append(log_line)
-    lines.append(sep)
-    out = "\n".join(lines)
-    print(out, flush=True)
-    if logTxt:
-        with open(logTxt, mode="a+", encoding="utf-8") as f:
-            f.write(out + "\n")
-    return out
-
-
-def _normalize_positive_costs(values):
-    values = np.asarray(values, dtype=np.float32)
-    if values.size == 0:
-        return values
-    values = np.nan_to_num(values, nan=0.0, posinf=0.0, neginf=0.0)
-    mean = float(np.mean(values[values > 0])) if np.any(values > 0) else 1.0
-    return np.maximum(values / max(mean, 1e-8), 1e-6)
-
-
-def _scale_system_costs(model):
-    """估计每个尺度的系统代价：参数通信量 + sliding-window 计算量代理。"""
-    lengths = np.asarray(list(model.shapelets_size_and_len.keys()), dtype=np.float32)
-    widths = np.asarray(list(model.shapelets_size_and_len.values()), dtype=np.float32)
-    if lengths.size == 0:
-        return np.zeros(0, dtype=np.float32)
-
-    seq_len_proxy = max(float(np.max(lengths)) / 0.8, float(np.max(lengths)))
-    window_counts = np.maximum(seq_len_proxy - lengths + 1.0, 1.0)
-    compute_costs = lengths * np.maximum(widths, 1.0) * window_counts
-
-    comm_costs = []
-    for scale_idx, (length, width) in enumerate(zip(lengths, widths)):
-        try:
-            state = model.scale_state_dict(scale_idx, clone=False, cpu=False)
-            comm = sum(
-                int(value.numel()) for value in state.values()
-                if hasattr(value, "numel")
-            )
-        except Exception:
-            comm = int(length * max(width, 1.0))
-        comm_costs.append(max(float(comm), 1.0))
-
-    compute_norm = _normalize_positive_costs(compute_costs)
-    comm_norm = _normalize_positive_costs(comm_costs)
-    return np.maximum(0.5 * compute_norm + 0.5 * comm_norm, 1e-6)
-
-
-def _plan_efficiency_aware_client_scales_from_scores(
-    client_scores,
-    model,
-    extra_scale_count=2,
-    coverage_weight=0.35,
-):
-    """每个 client 保留 2 个本地主尺度，再按系统效率补若干个额外尺度。
-
-    额外尺度的选择同时考虑三项：尺度覆盖均衡、该客户端的周期/能量得分、
-    以及尺度参数量和滑窗计算量导致的系统成本。这样可避免额外分发总是偏向
-    长尺度大模型，同时仍尽量维持全局尺度覆盖。
-    """
-    num_clients = len(client_scores)
-    num_scales = len(model.shapelets_size_and_len)
-    if num_scales <= 0:
-        return [[] for _ in range(num_clients)], np.zeros(0, dtype=np.int64)
-
-    client_selected = []
-    scale_counts = np.zeros(num_scales, dtype=np.int64)
-    scale_costs = _scale_system_costs(model)
-    target_count = max(
-        1.0,
-        float(num_clients * min(num_scales, 2 + max(0, int(extra_scale_count)))) / num_scales,
-    )
-
-    for scores in client_scores:
-        selected = _pick_grouped_scales_from_scores(scores)
-        client_selected.append(list(selected))
-        for scale_idx in selected:
-            scale_counts[scale_idx] += 1
-
-    for _ in range(max(0, int(extra_scale_count))):
-        for cid in range(num_clients):
-            available = [scale_idx for scale_idx in range(num_scales) if scale_idx not in client_selected[cid]]
-            if not available:
-                continue
-            scores = _normalize_scale_scores(client_scores[cid], num_scales)
-            max_score = float(np.max(scores)) if scores.size else 0.0
-            if max_score > 0:
-                scores = scores / max_score
-            else:
-                scores = np.ones(num_scales, dtype=np.float32)
-
-            def _assignment_score(scale_idx):
-                coverage_penalty = float(scale_counts[scale_idx]) / target_count
-                efficiency_gain = float(scores[scale_idx]) / float(scale_costs[scale_idx])
-                return efficiency_gain - coverage_weight * coverage_penalty
-
-            best_scale = max(
-                available,
-                key=lambda scale_idx: (
-                    _assignment_score(scale_idx),
-                    -float(scale_costs[scale_idx]),
-                    -int(scale_counts[scale_idx]),
-                    -int(scale_idx),
-                ),
-            )
-            client_selected[cid].append(int(best_scale))
-            scale_counts[best_scale] += 1
-
-    return client_selected, scale_counts
-
-
-def _plan_uniform_single_client_scales(num_clients, model):
-    """每个 client 只训练一个尺度，并按 client id 轮转均匀覆盖全部尺度。"""
-    num_scales = len(model.shapelets_size_and_len)
-    if num_scales <= 0:
-        return [[] for _ in range(num_clients)], np.zeros(0, dtype=np.int64)
-
-    client_selected = []
-    scale_counts = np.zeros(num_scales, dtype=np.int64)
-    for cid in range(num_clients):
-        scale_idx = int(cid % num_scales)
-        client_selected.append([scale_idx])
-        scale_counts[scale_idx] += 1
-    return client_selected, scale_counts
-
-
-def _plan_global_score_random_single_client_scales(client_scores, y_fed, seed=None):
-    """按全局周期评分分布随机给每个 client 分配 1 个尺度。"""
-    num_clients = len(client_scores)
-    num_scales = len(client_scores[0]) if num_clients > 0 else 0
-    if num_scales <= 0:
-        return [[] for _ in range(num_clients)], np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.float32)
-
-    weights = np.asarray([len(y) for y in y_fed], dtype=np.float32)
-    if weights.size != num_clients or float(weights.sum()) <= 0:
-        weights = np.ones(num_clients, dtype=np.float32)
-    weights = weights / max(float(weights.sum()), 1e-8)
-
-    global_scores = np.zeros(num_scales, dtype=np.float32)
-    for cid, scores in enumerate(client_scores):
-        global_scores += weights[cid] * _normalize_scale_scores(scores, num_scales)
-    global_scores = np.nan_to_num(global_scores, nan=0.0, posinf=0.0, neginf=0.0)
-    if float(global_scores.sum()) <= 0:
-        probs = np.ones(num_scales, dtype=np.float32) / float(num_scales)
-    else:
-        probs = global_scores / float(global_scores.sum())
-
-    rng = np.random.default_rng(seed)
-    sampled = rng.choice(np.arange(num_scales), size=num_clients, replace=True, p=probs)
-    scale_counts = np.bincount(sampled, minlength=num_scales).astype(np.int64)
-    client_selected = [[int(scale_idx)] for scale_idx in sampled]
-    return client_selected, scale_counts, probs
-
-
-def _plan_local_score_topm_client_scales(client_scores, top_m=4):
-    """每个 client 按自己的周期评分选择 top-m 尺度，作为拼接子模型训练。
-
-    严格按 top-m 选择，不做未覆盖尺度的兜底补分配。
-
-    top_m 可以是 int（所有 client 相同）或 list（per-client m 值）。
-    """
-    num_clients = len(client_scores)
-    num_scales = len(client_scores[0]) if num_clients > 0 else 0
-    if num_scales <= 0:
-        return [[] for _ in range(num_clients)], np.zeros(0, dtype=np.int64)
-
-    if isinstance(top_m, (list, tuple)):
-        top_ms = [max(1, min(int(m), num_scales)) for m in top_m]
-        # Pad or truncate to match num_clients
-        if len(top_ms) < num_clients:
-            top_ms.extend([max(1, min(int(top_m[0]) if len(top_m) > 0 else 4, num_scales))]
-                          * (num_clients - len(top_ms)))
-        top_ms = top_ms[:num_clients]
-    else:
-        m_val = max(1, min(int(top_m), num_scales))
-        top_ms = [m_val] * num_clients
-
-    client_selected = []
-    scale_counts = np.zeros(num_scales, dtype=np.int64)
-    normalized_scores = []
-
-    for cid, scores in enumerate(client_scores):
-        scores = _normalize_scale_scores(scores, num_scales)
-        normalized_scores.append(scores)
-        m_c = top_ms[cid]
-        if np.any(scores > 0):
-            # Stable tie-breaker: higher score first, then lower scale index.
-            order = np.lexsort((np.arange(num_scales), -scores))
-        else:
-            order = np.arange(num_scales)
-        selected = [int(scale_idx) for scale_idx in order[:m_c]]
-        client_selected.append(selected)
-        for scale_idx in selected:
-            scale_counts[scale_idx] += 1
-
-    return client_selected, scale_counts
-
-
-def _plan_local_score_random_topm_client_scales(client_scores, top_m=4, seed=None):
-    """每个 client 随机选 m 个尺度（非 top-m，均匀分布），不按周期评分排序。
-
-    top_m 可以是 int（所有 client 相同）或 list（per-client m 值）。
-    """
-    num_clients = len(client_scores)
-    num_scales = len(client_scores[0]) if num_clients > 0 else 0
-    if num_scales <= 0:
-        return [[] for _ in range(num_clients)], np.zeros(0, dtype=np.int64)
-
-    if isinstance(top_m, (list, tuple)):
-        top_ms = [max(1, min(int(m), num_scales)) for m in top_m]
-        if len(top_ms) < num_clients:
-            top_ms.extend([max(1, min(int(top_m[0]) if len(top_m) > 0 else 4, num_scales))]
-                          * (num_clients - len(top_ms)))
-        top_ms = top_ms[:num_clients]
-    else:
-        m_val = max(1, min(int(top_m), num_scales))
-        top_ms = [m_val] * num_clients
-
-    rng = np.random.default_rng(seed)
-    client_selected = []
-    scale_counts = np.zeros(num_scales, dtype=np.int64)
-    all_scales = np.arange(num_scales)
-
-    for cid in range(num_clients):
-        m_c = top_ms[cid]
-        selected = [int(s) for s in rng.choice(all_scales, size=m_c, replace=False)]
-        client_selected.append(selected)
-        for s in selected:
-            scale_counts[s] += 1
-
-    return client_selected, scale_counts
 
 
 def _plan_capacity_csv_client_scales(csv_path, model, y_fed):
@@ -1583,741 +903,6 @@ def _capacity_union_slot_masks(client_slot_masks, num_scales):
     return union
 
 
-def _spilter_knapsack_lagrangian_params(config, override_memory_budget=None):
-    """Extract knapsack-lagrangian parameters from config.spilter.
-
-    Resolution order for memory budgets:
-      1. CLI arg ``--spilter-memory-budget`` (single float)
-      2. Env var ``SPILTER_MEMORY_BUDGETS`` (comma-separated per-client list)
-      3. Config file ``spilter.memory_budget_mb``
-
-    When ``SPILTER_MEMORY_BUDGETS`` is set, it overrides the single-value budget
-    with a per-client list (used by the dashboard's spilter-memory-budget experiment).
-    """
-    spilter_cfg = config.get("spilter", {}) or {}
-    knapsack_cfg = spilter_cfg.get("knapsack_lagrangian", {}) or {}
-
-    # Resolve budget: CLI > env var > config
-    budget = override_memory_budget if override_memory_budget is not None else spilter_cfg.get("memory_budget_mb", None)
-
-    # Per-client budgets via env var (dashboard spilter-memory-budget experiment)
-    env_budgets = os.environ.get("SPILTER_MEMORY_BUDGETS", "").strip()
-    if env_budgets:
-        try:
-            per_client = [float(v.strip()) for v in env_budgets.split(",") if v.strip()]
-            if per_client:
-                budget = per_client
-                print(
-                    f"[spilter] memory budgets from SPILTER_MEMORY_BUDGETS: "
-                    f"{len(per_client)} clients, "
-                    f"range=[{min(per_client):.0f}, {max(per_client):.0f}] MB, "
-                    f"mean={np.mean(per_client):.1f} MB",
-                    flush=True,
-                )
-        except (ValueError, TypeError):
-            pass
-
-    return {
-        "memory_budgets_mb": budget,
-        "scale_memory_costs_mb": spilter_cfg.get("scale_memory_costs_mb", None),
-        "base_memory_mb": float(spilter_cfg.get("base_memory_mb", 0.0)),
-        "coverage_min": knapsack_cfg.get("coverage_min", None),
-        "lambda_lr": float(knapsack_cfg.get("lambda_lr", 0.1)),
-        "max_iter": int(knapsack_cfg.get("max_iter", 50)),
-    }
-
-
-# ---------------------------------------------------------------------------
-# 服务端集中式显存采集（MAST-style：一次 full forward，每个 block 自测峰值）
-# ---------------------------------------------------------------------------
-def _collect_scale_memory_table(server_model, sample_data, device):
-    """MAST-style 全量显存采集：适配 FedCSL q/k 双通路 + teacher。
-
-    测量：
-      1. pre_forward_mem — 模型参数 + CUDA 运行时基线
-      2. fwd_peak per-block — 前向计算峰值 delta（blocks.py 自测）
-      3. retain per-block — 前向中间张量大小（unfold/Conv1d 输出 numel）
-      4. global_bwd_peak — 反向总增量（global_bwd/max_fwd × fwd_i 估算）
-
-    FedCSL 实际训练路径：
-      x_q → student.forward_subset(S) → retain_all_q
-      x_k → student.forward_subset(S) → retain_all_k
-      x_q → teacher.forward_subset(S) → no_retain (no_grad)
-      x_k → teacher.forward_subset(S) → no_retain (no_grad)
-      loss + backward
-
-    所以激活保留是 q/k 两份（×2），teacher 不保留。SGD momentum optimizer
-    额外占 param 等量 buffer。
-
-    Scale 训练总代价 = pre_forward / R  (分摊基线)
-                     + 2 × fwd_sum    (q/k 两趟)
-                     + 2 × ret_sum    (q/k 两份激活保留)
-                     + bwd_estimated
-                     + param_mem × 2  (参数 + optimizer momentum buffer)
-    """
-    import gc as _gc
-
-    if device is None or device.type != "cuda":
-        return None, []
-
-    if sample_data is None or len(sample_data) == 0:
-        return None, []
-
-    torch.cuda.empty_cache()
-    torch.cuda.synchronize(device)
-    # ── 0) Measure global baseline before any model ops ──
-    global_baseline_mb = float(torch.cuda.memory_allocated(device)) / (1024.0 * 1024.0)
-
-    num_scales = len(server_model.shapelets_size_and_len)
-    lengths = list(server_model.shapelets_size_and_len.keys())
-    has_mix = hasattr(server_model, 'shapelets_euclidean')
-
-    # ── Helpers ──
-    def _all_blocks(model):
-        if hasattr(model, "shapelets_euclidean"):
-            for b in model.shapelets_euclidean.blocks:
-                yield ("euclidean", b)
-            for b in model.shapelets_cosine.blocks:
-                yield ("cosine", b)
-            for b in model.shapelets_cross_correlation.blocks:
-                yield ("cross_corr", b)
-        elif hasattr(model, "shapelets_blocks"):
-            sbd = model.shapelets_blocks
-            if sbd.dist_measure == "mix":
-                for i, b in enumerate(sbd.blocks):
-                    yield (["euclidean","cosine","cross_corr"][i%3], b)
-            else:
-                for b in sbd.blocks:
-                    yield ("single", b)
-
-    def _scale_blocks(model, s):
-        if has_mix:
-            return [
-                ("eu", model.shapelets_euclidean.blocks[s]),
-                ("co", model.shapelets_cosine.blocks[s]),
-                ("cc", model.shapelets_cross_correlation.blocks[s]),
-            ]
-        sbd = model.shapelets_blocks
-        if sbd.dist_measure == "mix":
-            return [
-                ("eu", sbd.blocks[s * 3]),
-                ("co", sbd.blocks[s * 3 + 1]),
-                ("cc", sbd.blocks[s * 3 + 2]),
-            ]
-        return [("eu", sbd.blocks[s])]
-
-    # ── Reset all measurement flags ──
-    for _br, blk in _all_blocks(server_model):
-        blk._peak_mem_measured = False
-        blk._peak_mem_delta_bytes = 0
-        blk._bw_peak_mem_measured = False
-        blk._bw_peak_mem_delta_bytes = 0
-        blk._bw_pre_mem = 0
-        blk._retained_activation_bytes = 0
-
-    for branch_name in ['shapelets_euclidean', 'shapelets_cosine', 'shapelets_cross_correlation']:
-        branch = getattr(server_model, branch_name, None)
-        if branch is not None:
-            branch._bw_profiling_enabled = True
-
-    # ── Enable autograd ──
-    saved_grad_flags = {}
-    for pname, p in server_model.named_parameters():
-        saved_grad_flags[pname] = p.requires_grad
-        p.requires_grad_(True)
-
-    # Measure pre-forward baseline (model params on GPU after to(device))
-    torch.cuda.synchronize(device)
-    pre_forward_mb = float(torch.cuda.memory_allocated(device)) / (1024.0 * 1024.0)
-
-    x = torch.from_numpy(np.asarray(sample_data, dtype=np.float32)).float().to(device)
-    torch.cuda.empty_cache()
-
-    # ── 1) Full forward pass ──
-    try:
-        if has_mix:
-            out_eu = server_model.shapelets_euclidean(x, masking=False)
-            out_co = server_model.shapelets_cosine(x, masking=False)
-            out_cc = server_model.shapelets_cross_correlation(x, masking=False)
-            full_out = torch.cat([out_eu, out_co, out_cc], dim=2)
-        elif hasattr(server_model, 'shapelets_blocks'):
-            full_out = server_model.shapelets_blocks(x, masking=False)
-        else:
-            return None, []
-    except Exception as e:
-        print(f"[scale-memory] forward 失败: {e}", flush=True)
-        for pname, p in server_model.named_parameters():
-            p.requires_grad_(saved_grad_flags.get(pname, False))
-        return None, []
-
-    torch.cuda.synchronize(device)
-    fwd_final_mb = float(torch.cuda.memory_allocated(device)) / (1024.0 * 1024.0)
-
-    # ── 2) Backward ──
-    torch.cuda.reset_peak_memory_stats(device)
-    loss = full_out.sum()
-    try:
-        loss.backward()
-    except Exception as e:
-        print(f"[scale-memory] backward 失败: {e}", flush=True)
-    torch.cuda.synchronize(device)
-    global_bwd_peak_mb = max(
-        float(torch.cuda.max_memory_allocated(device) - fwd_final_mb), 0.0
-    ) / (1024.0 * 1024.0)
-
-    # ── Restore ──
-    for branch_name in ['shapelets_euclidean', 'shapelets_cosine', 'shapelets_cross_correlation']:
-        branch = getattr(server_model, branch_name, None)
-        if branch is not None:
-            branch._bw_profiling_enabled = False
-    for pname, p in server_model.named_parameters():
-        p.requires_grad_(saved_grad_flags.get(pname, False))
-    server_model.zero_grad(set_to_none=True)
-    torch.cuda.empty_cache()
-    _gc.collect()
-
-    # ── Collect per-scale data + MAST formula estimates ──
-    B = x.shape[0]
-    seq_len = x.shape[2]
-
-    table = []
-    total_param_mb = 0.0
-    for s in range(num_scales):
-        L = lengths[s]
-        eu_fwd = 0.0; co_fwd = 0.0; cc_fwd = 0.0
-        eu_ret = 0.0; co_ret = 0.0; cc_ret = 0.0
-        eu_mast = 0.0; co_mast = 0.0; cc_mast = 0.0
-        param_s = 0.0
-        for blk_name, blk in _scale_blocks(server_model, s):
-            fwd = blk.peak_mem_mb
-            ret = blk.retained_activation_mb
-            par = float(blk.param_mem_bytes) / (1024.0 * 1024.0)
-            K = blk.shapelets_size
-            C = getattr(blk, 'in_channels', x.shape[1])
-            s_num = blk.num_shapelets
-            windows = max(seq_len - K + 1, 1)
-            if blk_name == "eu":
-                eu_fwd = fwd; eu_ret = ret; param_s += par
-                # MAST get_M_e: 4*B*C*windows*K + cdist buffer
-                eu_mast = (4.0 * B * C * windows * K) / (1024.0 * 1024.0)
-            elif blk_name == "co":
-                co_fwd = fwd; co_ret = ret; param_s += par
-                # MAST get_M_c: 4*(2*s*C + C*s*K + B*C*windows*K + B*s + B*windows*s)
-                co_mast = 4.0 * (
-                    2.0 * s_num * C + C * s_num * K + B * C * windows * K
-                    + B * s_num + B * windows * s_num
-                ) / (1024.0 * 1024.0)
-            elif blk_name == "cc":
-                cc_fwd = fwd; cc_ret = ret; param_s += par
-                # MAST get_M_x: 4*(B * s_num * windows + C * s_num * K + B * s_num)
-                cc_mast = 4.0 * (
-                    B * s_num * windows + C * s_num * K + B * s_num
-                ) / (1024.0 * 1024.0)
-        fwd_sum = eu_fwd + co_fwd + cc_fwd
-        ret_sum = eu_ret + co_ret + cc_ret
-        mast_sum = eu_mast + co_mast + cc_mast
-        total_param_mb += param_s
-        table.append({
-            "scale_idx": s, "length": L,
-            "eu_fwd": eu_fwd, "co_fwd": co_fwd, "cc_fwd": cc_fwd, "fwd_sum": fwd_sum,
-            "eu_ret": eu_ret, "co_ret": co_ret, "cc_ret": cc_ret, "ret_sum": ret_sum,
-            "eu_mast": eu_mast, "co_mast": co_mast, "cc_mast": cc_mast, "mast_sum": mast_sum,
-            "param": param_s,
-        })
-
-    # ── MAST-style backward estimation ──
-    max_fwd = max(r["fwd_sum"] for r in table) if table else 1.0
-    ratio = global_bwd_peak_mb / max_fwd if max_fwd > 0 else 0.0
-    for r in table:
-        bwd = r["fwd_sum"] * ratio
-        r["eu_bwd"] = r["eu_fwd"] * ratio
-        r["co_bwd"] = r["co_fwd"] * ratio
-        r["cc_bwd"] = r["cc_fwd"] * ratio
-        r["bwd_sum"] = bwd
-
-    # ── 边际成本（knapsack 用）：base 是固定开销, per-scale 是增量 ──
-    #     scale_marginal = 2 × retain (q/k 双通路各留一份激活)
-    #                    + max(fwd, bwd)   (峰值取 max)
-    #                    + 2 × param       (参数 + SGD momentum buffer)
-    #   overhead_mb = 模型参数 + CUDA 上下文 (knapsack base_cost)
-    # ──
-    overhead_mb = pre_forward_mb - global_baseline_mb
-
-    # ── MAST 估算: 非 scale 级共享层的激活保留 ──
-    # LayerNorm 反向需要保存输入, q/k 双通路各留一份
-    shared_retain_mb = 0.0
-    extra_rows = []
-    if has_mix and hasattr(server_model, 'ln1'):
-        _n12 = sum(num // 3 for num in server_model.shapelets_size_and_len.values())
-        _n3 = sum(num - 2 * (num // 3) for num in server_model.shapelets_size_and_len.values())
-        ret_ln1 = (B * _n12 * 4.0) / (1024.0 * 1024.0)
-        ret_ln2 = (B * _n12 * 4.0) / (1024.0 * 1024.0)
-        ret_ln3 = (B * _n3 * 4.0) / (1024.0 * 1024.0)
-        # linear.weight 不在 blocks 中, 参数显存需额外计入
-        lin_param = 0.0
-        for name, p in server_model.named_parameters():
-            if name.startswith('linear.'):
-                lin_param += float(p.numel() * p.element_size()) / (1024.0 * 1024.0)
-        shared_retain_1pass = ret_ln1 + ret_ln2 + ret_ln3
-        # autograd 保留: 3 个 LN 输入 (q/k 双通路 ×2) + linear 输入 (1 pass, 共享)
-        shared_retain_mb = shared_retain_1pass * 2.0  # q/k 双通路
-        extra_rows = [
-            {"label": "LN1",  "est": ret_ln1, "desc": f"LayerNorm(in={_n12})"},
-            {"label": "LN2",  "est": ret_ln2, "desc": f"LayerNorm(in={_n12})"},
-            {"label": "LN3",  "est": ret_ln3, "desc": f"LayerNorm(in={_n3})"},
-        ]
-        if lin_param > 0:
-            extra_rows.append({"label": "linear(W)", "est": lin_param, "desc": f"linear 参数 ({lin_param:.2f}MB)"})
-        overhead_mb += shared_retain_mb + lin_param
-
-    for r in table:
-        r["ret_x2"] = r["ret_sum"] * 2.0        # q/k 双通路激活
-        r["param_x2"] = r["param"] * 2.0         # 参数 + momentum
-        r["peak"] = max(r["fwd_sum"], r["bwd_sum"])
-        r["marginal"] = r["ret_x2"] + r["peak"] + r["param_x2"]
-
-    if ratio > 0:
-        print(
-            f"[scale-memory] backward 估算: global_bwd={global_bwd_peak_mb:.1f}MB / "
-            f"max_fwd={max_fwd:.1f}MB → ratio={ratio:.3f}",
-            flush=True,
-        )
-
-    # ── Print tables ──
-    lines = []
-    HDR = f"  {'Scale':>6s}  {'Length':>8s}  {'Eu(MB)':>10s}  {'Co(MB)':>10s}  {'CC(MB)':>10s}  {'Sum(MB)':>10s}"
-    sep = "=" * 90
-    dash = "-" * 90
-
-    def _sum_row(s_eu, s_co, s_cc, s_sum, label="SUM"):
-        lines.append(dash)
-        lines.append(f"  {label:>6s}  {'':>8s}  {s_eu:>10.2f}  {s_co:>10.2f}  {s_cc:>10.2f}  {s_sum:>10.2f}")
-
-    def _pct_row(s_eu, s_co, s_cc, s_sum):
-        if s_sum > 0:
-            lines.append(f"  {'%':>6s}  {'':>8s}  {s_eu/s_sum*100:>9.1f}%  {s_co/s_sum*100:>9.1f}%  {s_cc/s_sum*100:>9.1f}%")
-
-    # -- Table 1: Forward Peaks --
-    lines += ["", sep, "[scale-memory] 表1: Forward Peak (MB) — block 前向计算峰值 delta", HDR]
-    s_eu=0; s_co=0; s_cc=0; s_sum=0
-    for r in table:
-        lines.append(f"  {r['scale_idx']:>6d}  {r['length']:>8d}  {r['eu_fwd']:>10.2f}  {r['co_fwd']:>10.2f}  {r['cc_fwd']:>10.2f}  {r['fwd_sum']:>10.2f}")
-        s_eu+=r['eu_fwd']; s_co+=r['co_fwd']; s_cc+=r['cc_fwd']; s_sum+=r['fwd_sum']
-    _sum_row(s_eu, s_co, s_cc, s_sum); _pct_row(s_eu, s_co, s_cc, s_sum)
-    lines.append(sep)
-
-    # -- Table 2: Backward (estimated) --
-    lines += ["", sep, f"[scale-memory] 表2: Backward Peak 估算 (MB) — ratio={ratio:.3f} (global_bwd/max_fwd)", HDR]
-    s_eu=0; s_co=0; s_cc=0; s_sum=0
-    for r in table:
-        lines.append(f"  {r['scale_idx']:>6d}  {r['length']:>8d}  {r['eu_bwd']:>10.2f}  {r['co_bwd']:>10.2f}  {r['cc_bwd']:>10.2f}  {r['bwd_sum']:>10.2f}")
-        s_eu+=r['eu_bwd']; s_co+=r['co_bwd']; s_cc+=r['cc_bwd']; s_sum+=r['bwd_sum']
-    _sum_row(s_eu, s_co, s_cc, s_sum); _pct_row(s_eu, s_co, s_cc, s_sum)
-    lines.append(sep)
-
-    # -- Table 3: Retained Activations (实测 vs MAST 公式估算) --
-    HDR3 = (f"  {'Scale':>6s}  {'Length':>8s}  {'Eu(MB)':>10s}  {'Co(MB)':>10s}  {'CC(MB)':>10s}  "
-            f"{'Sum(MB)':>10s}  {'MAST(MB)':>10s}")
-    lines += ["", sep,
-        "[scale-memory] 表3: Retained Activation (MB) — 实测(numel) vs MAST公式估算",
-        f"  B={B}  C={x.shape[1]}  L={seq_len}  (实测=unfold/Conv1d输出numel, MAST=手写公式)",
-        HDR3]
-    s_eu=0; s_co=0; s_cc=0; s_sum=0; s_mast=0
-    for r in table:
-        lines.append(f"  {r['scale_idx']:>6d}  {r['length']:>8d}  {r['eu_ret']:>10.2f}  {r['co_ret']:>10.2f}  "
-                     f"{r['cc_ret']:>10.2f}  {r['ret_sum']:>10.2f}  {r['mast_sum']:>10.2f}")
-        s_eu+=r['eu_ret']; s_co+=r['co_ret']; s_cc+=r['cc_ret']; s_sum+=r['ret_sum']; s_mast+=r['mast_sum']
-    lines.append(dash)
-    lines.append(f"  {'SUM':>6s}  {'':>8s}  {s_eu:>10.2f}  {s_co:>10.2f}  {s_cc:>10.2f}  {s_sum:>10.2f}  {s_mast:>10.2f}")
-    # Extra rows: shared layers (not per-scale, MAST estimated)
-    if extra_rows:
-        for er in extra_rows:
-            lines.append(f"  {'':>6s}  {er['desc']:>58s}  {er['est']:>10.2f}")
-        lines.append(f"  {'sub':>6s}  {'q/k×2 共享激活保留':>58s}  {shared_retain_mb:>10.2f}")
-    lines.append(sep)
-
-    # -- Table 4: Per-Scale 边际成本 (knapsack 用) --
-    COL4 = (f"  {'Scale':>6s}  {'Length':>8s}  {'Fwd(MB)':>10s}  {'Bwd(MB)':>10s}  "
-            f"{'Ret×2(MB)':>10s}  {'Peak(MB)':>10s}  {'Param×2(MB)':>10s}  {'Marg(MB)':>10s}")
-    lines += ["", sep, "[scale-memory] 表4: Per-Scale 边际显存 (ret×2=q/k; param×2=参数+momentum)", COL4]
-    base_desc = f"base={overhead_mb:.1f}MB"
-    if shared_retain_mb > 0:
-        base_desc += f" (含LN×3激活保留×2={shared_retain_mb:.1f}MB)"
-    lines.append(f"  {base_desc} (knapsack base_cost)")
-    s_f=0; s_b=0; s_r2=0; s_p=0; s_pa2=0; s_mar=0
-    for r in table:
-        lines.append(f"  {r['scale_idx']:>6d}  {r['length']:>8d}  {r['fwd_sum']:>10.2f}  {r['bwd_sum']:>10.2f}  "
-                     f"{r['ret_x2']:>10.2f}  {r['peak']:>10.2f}  {r['param_x2']:>10.2f}  {r['marginal']:>10.2f}")
-        s_f+=r['fwd_sum']; s_b+=r['bwd_sum']; s_r2+=r['ret_x2']
-        s_p+=r['peak']; s_pa2+=r['param_x2']; s_mar+=r['marginal']
-    lines.append(dash)
-    lines.append(f"  {'SUM':>6s}  {'':>8s}  {s_f:>10.2f}  {s_b:>10.2f}  {s_r2:>10.2f}  {s_p:>10.2f}  {s_pa2:>10.2f}  {s_mar:>10.2f}")
-    lines.append(sep)
-
-    print("\n".join(lines), flush=True)
-
-    scale_costs = [r["marginal"] for r in table]
-    return overhead_mb, scale_costs, table
-
-
-def _save_scale_memory_cache(dataset_tag, overhead_mb, scale_costs, num_scales, lengths, device, batch_size):
-    """Persist per-scale memory to data/scale_memory/<safe_tag>_scale_memory.json."""
-    import json as _json, re as _re
-    _safe_tag = _re.sub(r"[^a-zA-Z0-9_-]", "_", str(dataset_tag))
-    _cache_dir = os.path.join("data", "scale_memory")
-    os.makedirs(_cache_dir, exist_ok=True)
-    _cache_path = os.path.join(_cache_dir, f"{_safe_tag}_scale_memory.json")
-    _cache = {
-        "dataset": dataset_tag,
-        "overhead_mb": float(overhead_mb),
-        "scale_costs": scale_costs,
-        "num_scales": int(num_scales),
-        "scale_lengths": [int(k) for k in lengths],
-        "collected_at": time.time(),
-        "device": str(device),
-        "batch_size": int(batch_size),
-    }
-    try:
-        with open(_cache_path, "w", encoding="utf-8") as _f:
-            _json.dump(_cache, _f, indent=2, ensure_ascii=False)
-        print(f"[scale-memory] 已持久化: {_cache_path}", flush=True)
-    except Exception as e:
-        print(f"[scale-memory] 持久化失败: {e}", flush=True)
-
-
-def _load_scale_memory_cache(dataset_tag):
-    """Load persisted scale memory from data/scale_memory/<safe_tag>_scale_memory.json.
-
-    Returns (overhead_mb, scale_costs) or (None, None).
-    """
-    import json as _json, re as _re
-    _safe_tag = _re.sub(r"[^a-zA-Z0-9_-]", "_", str(dataset_tag))
-    cache_path = os.path.join("data", "scale_memory", f"{_safe_tag}_scale_memory.json")
-    if not os.path.isfile(cache_path):
-        print(f"[scale-memory] 缓存文件不存在: {cache_path}", flush=True)
-        return None, None
-    try:
-        data = _json.loads(open(cache_path, encoding="utf-8").read())
-        overhead_mb = float(data["overhead_mb"])
-        scale_costs = data["scale_costs"]
-        print(
-            f"[scale-memory] 从缓存加载: {cache_path}\n"
-            f"  overhead={overhead_mb:.1f}MB  "
-            f"costs={[f'{v:.1f}' for v in scale_costs]} MB",
-            flush=True,
-        )
-        return overhead_mb, scale_costs
-    except Exception as e:
-        print(f"[scale-memory] 缓存加载失败: {e}", flush=True)
-        return None, None
-
-
-def _plan_topm_then_local_knapsack_client_scales(
-    client_scores,
-    server_model,
-    *,
-    top_m=4,
-    memory_budgets_mb=None,
-    scale_memory_costs_mb=None,
-    base_memory_mb=0.0,
-    X_fed=None,
-    device=None,
-    batch_size=32,
-    seed=None,
-    # Knapsack calibration extras
-    in_channels=1,
-    num_classes=2,
-    dist_measure="mix",
-    lr=0.01,
-    wd=0.0001,
-    dataset_tag="unknown",
-    # Absorb legacy knapsack_lagrangian params (ignored in local mode)
-    coverage_min=None,
-    lambda_lr=0.1,
-    max_iter=50,
-    **kwargs,
-):
-    """Two-stage spilter-memory-budget allocation.
-
-    Stage 1 (server): top-M per client by local period score (same as local_score_topm).
-    Stage 2 (local): each client runs a 0-1 knapsack on its top-M candidates,
-    constrained by its per-client memory budget.
-
-    Returns (client_selected, scale_counts, info_dict).
-    """
-    from algo.scale_allocation.lagrangian import knapsack_dp_select
-
-    num_clients = len(client_scores)
-    num_scales = len(client_scores[0]) if num_clients > 0 else 0
-    if num_scales <= 0:
-        return [[] for _ in range(num_clients)], np.zeros(0, dtype=np.int64), {}
-
-    # ---- Stage 1: top-M per client (server side) ----
-    topm_selected, _ = _plan_local_score_topm_client_scales(
-        client_scores, top_m=top_m
-    )
-
-    # ---- Resolve scale memory costs (fallback: system proxy from model) ----
-    costs_source = "config"
-    if scale_memory_costs_mb is None and server_model is not None:
-        scale_memory_costs_mb = _scale_system_costs(server_model)
-        costs_source = "system_proxy"
-    elif scale_memory_costs_mb is None:
-        scale_memory_costs_mb = _scale_system_costs(server_model)
-        costs_source = "system_proxy"
-    # else: costs_source stays "config"
-
-    g_r = np.asarray(scale_memory_costs_mb, dtype=np.float64)
-    g_r = np.maximum(g_r, 1e-6)
-    g_0 = float(base_memory_mb)
-
-    # ---- Per-client budgets ------------------------------------------------
-    if memory_budgets_mb is not None:
-        budgets_source = os.environ.get("SPILTER_MEMORY_BUDGETS", "") and "env_per_client" or "config"
-        if isinstance(memory_budgets_mb, (int, float)):
-            B_k = np.full(num_clients, float(memory_budgets_mb), dtype=np.float64)
-        else:
-            B_k = np.asarray(memory_budgets_mb, dtype=np.float64)
-            if len(B_k) == 1:
-                B_k = np.full(num_clients, B_k[0], dtype=np.float64)
-    elif costs_source in ("config", "round0_calibrated"):
-        # Real MB: budget = 60% of total → ~5-6 scales per client
-        memory_budgets_mb = float(np.sum(g_r)) * 0.6 + g_0
-        B_k = np.full(num_clients, float(memory_budgets_mb), dtype=np.float64)
-        budgets_source = "auto_60pct"
-    else:
-        # System proxy (unitless)
-        memory_budgets_mb = float(np.sum(g_r)) * 0.5
-        B_k = np.full(num_clients, float(memory_budgets_mb), dtype=np.float64)
-        budgets_source = "auto_50pct"
-
-    # Each client must afford at least the cheapest scale + base overhead
-    min_possible = g_0 + float(np.min(g_r))
-    B_k = np.maximum(B_k, min_possible)
-
-    # ---- Stage 2: per-client local knapsack on top-M candidates ----
-    client_selected = []
-    for cid in range(num_clients):
-        candidates = topm_selected[cid]
-        if not candidates:
-            candidates = [int(np.argmax(client_scores[cid]))]
-        candidate_values = [max(float(client_scores[cid][s]), 0.0) for s in candidates]
-        candidate_costs = [float(g_r[s]) for s in candidates]
-        budget = float(B_k[cid])
-
-        selected_indices = knapsack_dp_select(
-            values=candidate_values,
-            weights=candidate_costs,
-            budget=budget,
-            base_cost=g_0,
-        )
-        client_selected.append([candidates[i] for i in selected_indices])
-
-    # ---- Coverage stats ----
-    scale_counts = np.zeros(num_scales, dtype=np.int64)
-    for sel in client_selected:
-        for s in sel:
-            if 0 <= s < num_scales:
-                scale_counts[s] += 1
-
-    info = {
-        "iterations": 1,
-        "best_iter": 0,
-        "converged": True,
-        "coverage_final": scale_counts.tolist(),
-        "coverage_target": "n/a (local knapsack on top-M)",
-        "total_shortfall": 0.0,
-        "lambda_final": [],
-        "_costs_source": costs_source,
-        "_budgets_source": budgets_source,
-        "_budget_mb": float(np.mean(B_k)) if len(B_k) > 0 else None,
-        "_budget_mb_min": float(np.min(B_k)) if len(B_k) > 0 else None,
-        "_budget_mb_max": float(np.max(B_k)) if len(B_k) > 0 else None,
-        "_budget_mb_per_client": B_k.tolist() if len(B_k) > 0 else None,
-        "_base_memory_mb": g_0,
-        "_scale_memory_costs_mb": scale_memory_costs_mb,
-        "_per_client_scale_counts": [len(s) for s in client_selected],
-        "_min_scales_per_client": min(len(s) for s in client_selected) if client_selected else 0,
-        "_max_scales_per_client": max(len(s) for s in client_selected) if client_selected else 0,
-        "_avg_scales_per_client": (
-            sum(len(s) for s in client_selected) / len(client_selected) if client_selected else 0.0
-        ),
-        "_top_m": top_m,
-        "_topm_candidates": topm_selected,  # per-client top-M lists (before knapsack)
-    }
-    return client_selected, scale_counts, info
-
-
-def _plan_knapsack_lagrangian_client_scales(
-    client_scores,
-    model=None,
-    *,
-    memory_budgets_mb=None,
-    scale_memory_costs_mb=None,
-    base_memory_mb=0.0,
-    coverage_min=None,
-    lambda_lr=0.1,
-    max_iter=50,
-    seed=None,
-    # Calibration extras
-    X_fed=None,
-    device=None,
-    batch_size=32,
-    in_channels=1,
-    num_classes=2,
-    dist_measure="mix",
-    lr=0.01,
-    wd=0.0001,
-    dataset_tag="unknown",
-):
-    """Per-client knapsack under memory budget with global-coverage Lagrangian.
-
-    Memory costs (g_r) resolution order:
-      1. ``scale_memory_costs_mb`` from config (real GPU-profiled MB)
-      2. Round-0 GPU calibration via LearningShapeletsCL (cached to disk)
-      3. ``_scale_system_costs`` from model (unitless proxy)
-
-    Returns (client_selected, scale_counts, info_dict).
-    """
-    num_clients = len(client_scores)
-    num_scales = len(client_scores[0]) if num_clients > 0 else 0
-    if num_scales <= 0:
-        return [[] for _ in range(num_clients)], np.zeros(0, dtype=np.int64), {}
-
-    # ---- Resolve scale memory costs (fallback: system proxy from model) ----
-    costs_source = "config"
-    if scale_memory_costs_mb is None and model is not None:
-        scale_memory_costs_mb = _scale_system_costs(model)
-        costs_source = "system_proxy"
-
-    # ---- Auto budget if not set --------------------------------------------
-    if memory_budgets_mb is not None:
-        budgets_source = os.environ.get("SPILTER_MEMORY_BUDGETS", "") and "env_per_client" or "config"
-    elif scale_memory_costs_mb is not None:
-        if costs_source in ("config", "round0_calibrated"):
-            # Real MB: budget = 60% of total → ~5-6 scales per client
-            memory_budgets_mb = float(np.sum(scale_memory_costs_mb)) * 0.6 + base_memory_mb
-            budgets_source = "auto_60pct"
-        else:
-            # System proxy (unitless)
-            memory_budgets_mb = float(np.sum(scale_memory_costs_mb)) * 0.5
-            budgets_source = "auto_50pct"
-        print(
-            f"[spilter] knapsack_lagrangian: auto budget = {memory_budgets_mb:.1f} "
-            f"({'MB' if costs_source != 'system_proxy' else 'units'}) "
-            f"(source={budgets_source}, costs={costs_source})",
-            flush=True,
-        )
-    else:
-        budgets_source = "unconstrained"
-
-    selected, counts, info = knapsack_lagrangian_assign(
-        client_scores,
-        memory_budgets_mb=memory_budgets_mb,
-        scale_memory_costs_mb=scale_memory_costs_mb,
-        base_memory_mb=base_memory_mb,
-        coverage_min=coverage_min,
-        lambda_lr=lambda_lr,
-        max_iter=max_iter,
-        seed=seed,
-    )
-
-    # Log diagnostics (stdout + returned info dict for log file enrichment)
-    print(
-        f"[spilter] knapsack_lagrangian: {info['iterations']} iters, "
-        f"converged={info['converged']}, "
-        f"coverage={info['coverage_final']} "
-        f"(target={info['coverage_target']}), "
-        f"λ_final={[round(v, 4) for v in info['lambda_final']]}",
-        flush=True,
-    )
-
-    # Extra convenience fields for log messages
-    info["_costs_source"] = costs_source
-    info["_budgets_source"] = budgets_source
-    # Store budget summary: if per-client list, store mean; else store the scalar.
-    if isinstance(memory_budgets_mb, (list, tuple)):
-        mb_arr = np.asarray(memory_budgets_mb, dtype=np.float64)
-        info["_budget_mb"] = float(np.mean(mb_arr))
-        info["_budget_mb_min"] = float(np.min(mb_arr))
-        info["_budget_mb_max"] = float(np.max(mb_arr))
-        info["_budget_mb_per_client"] = mb_arr.tolist()
-    else:
-        info["_budget_mb"] = float(memory_budgets_mb) if memory_budgets_mb is not None else None
-    info["_base_memory_mb"] = base_memory_mb
-    info["_scale_memory_costs_mb"] = (
-        scale_memory_costs_mb.tolist() if hasattr(scale_memory_costs_mb, 'tolist')
-        else list(scale_memory_costs_mb) if scale_memory_costs_mb is not None else None
-    )
-    info["_per_client_scale_counts"] = [len(s) for s in selected]
-    info["_min_scales_per_client"] = min(len(s) for s in selected) if selected else 0
-    info["_max_scales_per_client"] = max(len(s) for s in selected) if selected else 0
-    info["_avg_scales_per_client"] = (
-        sum(len(s) for s in selected) / len(selected) if selected else 0.0
-    )
-
-    return selected, counts, info
-
-
-def _spilter_allocation_mode(config):
-    spilter_cfg = config.get("spilter", {}) or {}
-    mode = str(spilter_cfg.get("allocation_mode", "efficiency_aware")).strip().lower()
-    aliases = {
-        "uniform": "uniform_single",
-        "single": "uniform_single",
-        "uniform-single": "uniform_single",
-        "uniform_single_scale": "uniform_single",
-        "global": "global_score_random_single",
-        "global-score": "global_score_random_single",
-        "global_score": "global_score_random_single",
-        "score_random": "global_score_random_single",
-        "period_random": "global_score_random_single",
-        "local": "local_score_topm",
-        "local_topm": "local_score_topm",
-        "local-topm": "local_score_topm",
-        "local-score-topm": "local_score_topm",
-        "local_period_topm": "local_score_topm",
-        "period_topm": "local_score_topm",
-        "period-aware-topm": "local_score_topm",
-        "local_random_topm": "local_score_random_topm",
-        "random_topm": "local_score_random_topm",
-        "local-random-topm": "local_score_random_topm",
-        "random-local-topm": "local_score_random_topm",
-        "efficiency": "efficiency_aware",
-        "efficiency-aware": "efficiency_aware",
-        "knapsack": "knapsack_lagrangian",
-        "knapsack-lagrangian": "knapsack_lagrangian",
-        "knapsack_lagrangian": "knapsack_lagrangian",
-        "lagrangian": "knapsack_lagrangian",
-        "lagrange": "knapsack_lagrangian",
-        "length_ig": "length_ig_topm",
-        "length-ig": "length_ig_topm",
-        "length_ig_topm": "length_ig_topm",
-        "ig_length": "length_ig_topm",
-    }
-    return aliases.get(mode, mode)
-
-
-def _spilter_local_top_m(config, default=8):
-    """读取 Spilter 的 local_top_m 参数，支持 int 或 list（per-client m 值）。"""
-    spilter_cfg = config.get("spilter", {}) or {}
-    for key in ("local_top_m", "top_m", "num_selected_scales"):
-        if key in spilter_cfg:
-            val = spilter_cfg[key]
-            if isinstance(val, (list, tuple)):
-                return [max(1, int(v)) for v in val]
-            return max(1, int(val))
-    return max(1, int(default))
-
-
-def _spilter_system_extra_scale_count(config, default=2):
-    """读取 Spilter 系统效率补发尺度数。"""
-    spilter_cfg = config.get("spilter", {}) or {}
-    if "system_extra_scale_count" in spilter_cfg:
-        return max(0, int(spilter_cfg["system_extra_scale_count"]))
-    return max(0, int(default))
-
-
 _BRANCH_IDX = {"eu": 0, "co": 1, "cc": 2}
 
 
@@ -2334,12 +919,22 @@ def _capacity_slot_spec(key):
     return None
 
 
-def _aggregate_scale_updates(server_state, client_scale_states, y_fed, capacity_slot_masks=None):
+def _aggregate_scale_updates(server_state, client_scale_states, y_fed, capacity_slot_masks=None,
+                             agg_weights="fedavg"):
     """仅聚合每个尺度被上传的参数，其它参数保持 server 原值。
 
     capacity_slot_masks（可选，容量模式）：per-client {尺度索引: (eu,co,cc) 活跃槽宽}。
     提供时对槽位张量做逐槽掩码加权平均——槽 j 只对被 m 覆盖到 j 的客户端按样本量加权，
     无贡献槽保留服务器原值；非槽张量（prodictor 等）仍走整尺度平均。None 时行为与原实现一致。
+
+    agg_weights（可选）:
+      * "fedavg"             —— 按样本数加权（默认，原行为）
+      * "balance_relative"   —— 权重 ∝ 1/‖Δ_k‖，使各客户端加权更新的相对变化率
+                                （范数）均衡，而不是按样本数量加权平均。
+      * "fedu2_eua"          —— 直接用 FedU2 的 EUA 聚合（divergence-aware）：
+                                sharpen(样本权重) + MinNorm 求分歧方向最优组合，
+                                服务器沿该方向做一步梯度式更新（server_lr=0.1）。
+                                容量模式下仍按样本量加权。
     """
     out = {k: v.detach().cpu().clone() for k, v in server_state.items()}
     scale_to_clients = {}
@@ -2354,15 +949,84 @@ def _aggregate_scale_updates(server_state, client_scale_states, y_fed, capacity_
                 scale_to_clients.setdefault(int(scale_idx), []).append((cid, state))
 
     for scale_idx, client_items in scale_to_clients.items():
-        total = sum(len(y_fed[cid]) for cid, _ in client_items)
-        if total <= 0:
-            continue
         keys = list(client_items[0][1].keys())
+        if capacity_slot_masks is None and agg_weights == "fedu2_eua":
+            # ---- FedU2 EUA：sharpen(样本权重) + MinNorm 方向求解 + 服务器梯度步 ----
+            from algo.fedu2_utils import MinNormSolver, sharpen_weights
+            sw = torch.tensor(
+                [float(len(y_fed[cid])) for cid, _ in client_items],
+                dtype=torch.float32,
+            )
+            sw = sharpen_weights(sw, 0.1)
+            vecs = []
+            for cid, state in client_items:
+                diff = torch.cat(
+                    [
+                        (server_state[k].detach().cpu().float()
+                         - state[k].detach().cpu().float()).reshape(-1)
+                        for k in keys
+                    ],
+                    dim=0,
+                )
+                norm = diff.norm().clamp(min=1e-12)
+                vecs.append((2.0 * diff / norm).cpu().numpy())
+            try:
+                alpha, _ = MinNormSolver.find_min_norm_element(
+                    vecs, sample_weights=sw.cpu().numpy()
+                )
+                alpha_t = torch.as_tensor(alpha, dtype=torch.float32)
+                if not torch.isfinite(alpha_t).all():
+                    raise RuntimeError("non-finite alpha")
+                alpha_t = alpha_t / alpha_t.sum().clamp(min=1e-12)
+            except Exception:
+                # MinNorm 失败时回退为按样本数加权平均
+                total = sum(len(y_fed[cid]) for cid, _ in client_items)
+                if total <= 0:
+                    continue
+                weights = [len(y_fed[cid]) / total for cid, _ in client_items]
+                for key in keys:
+                    agg = None
+                    for (cid, state), weight in zip(client_items, weights):
+                        value = state[key].detach().cpu()
+                        agg = value * weight if agg is None else agg + value * weight
+                    out[key] = agg
+                continue
+            combined = None
+            for idx, vec in enumerate(vecs):
+                piece = torch.from_numpy(vec).float() * float(alpha_t[idx])
+                combined = piece if combined is None else combined + piece
+            offset = 0
+            for key in keys:
+                ref = server_state[key].detach().cpu()
+                numel = ref.numel()
+                grad = combined[offset:offset + numel].view_as(ref.float())
+                out[key] = (ref.float() - 0.1 * grad).to(ref.dtype)
+                offset += numel
+            continue
+        # ---- 客户端权重：fedavg 按样本数；balance_relative 按更新范数均衡 ----
+        if agg_weights == "balance_relative" and capacity_slot_masks is None:
+            deltas = []
+            for cid, state in client_items:
+                d2 = 0.0
+                for key, val in state.items():
+                    sv = server_state.get(key)
+                    if sv is None:
+                        continue
+                    d = val.detach().cpu().float() - sv.detach().cpu().float()
+                    d2 += float((d * d).sum().item())
+                deltas.append(float(np.sqrt(d2)))
+            inv = [1.0 / max(d, 1e-12) for d in deltas]
+            s = sum(inv)
+            weights = [w / s if s > 0 else 1.0 / len(inv) for w in inv]
+        else:
+            total = sum(len(y_fed[cid]) for cid, _ in client_items)
+            if total <= 0:
+                continue
+            weights = [len(y_fed[cid]) / total for cid, _ in client_items]
         if capacity_slot_masks is None:
             for key in keys:
                 agg = None
-                for cid, state in client_items:
-                    weight = len(y_fed[cid]) / total
+                for (cid, state), weight in zip(client_items, weights):
                     value = state[key].detach().cpu()
                     agg = value * weight if agg is None else agg + value * weight
                 out[key] = agg
@@ -2435,9 +1099,26 @@ def _train_client_worker(
     client_scale_scores,
     capacity_slot_masks=None,
     sync_global_each_round=False,
+    global_prototypes=None,
+    global_relation=None,
 ):
     if device.type == "cuda":
         torch.cuda.set_device(device)
+
+    # 方案二验证：全局原型/关系矩阵搬到本 worker 的设备（CPU 张量入参）
+    gp_dev = None
+    gr_dev = None
+    if round_idx != 0 and global_prototypes is not None:
+        gp_dev = {
+            "scales": {
+                int(r): t.to(device) for r, t in (global_prototypes.get("scales") or {}).items()
+            },
+            "joint": global_prototypes.get("joint"),
+        }
+        if gp_dev["joint"] is not None:
+            gp_dev["joint"] = gp_dev["joint"].to(device)
+    if round_idx != 0 and global_relation is not None:
+        gr_dev = tuple(t.to(device) for t in global_relation)
 
     teacher = None
     algo_name = str(shared_kwargs.get("config", {}).get("algo", "fedcsl")).lower()
@@ -2446,7 +1127,7 @@ def _train_client_worker(
     demo_loss = os.environ.get("FEDCSL_DEMO_MS_SCL_LOSS", "").strip().lower()
     demo_needs_teacher = demo_loss in ("fpdc", "fcsc")
     need_teacher = (
-        algo_name in ("fedcsl", "spilter", "fedcsl-spilter", "fedprox", "moon")
+        algo_name in ("fedcsl", "fedprox", "moon")
         or is_scale_transfer_enabled(config_for_teacher)
         or demo_needs_teacher
         or bool((config_for_teacher.get("scale_reg") or {}).get("global_direction_diversity", False))
@@ -2487,7 +1168,10 @@ def _train_client_worker(
         c.set_device(device)
         if algo_name == "moon":
             _load_state_to_model(c.model, server_state_cpu)
-        if algo_name == "fedavg" and sync_global_each_round:
+        _csl_official_sync = bool(
+            (config_for_teacher.get("model", {}).get("params", {}) or {}).get("csl_official", False)
+        )
+        if sync_global_each_round and (algo_name == "fedavg" or _csl_official_sync):
             # Standard FedAvg synchronizes every participant to the current
             # global model before local work.  The aggregate server model is
             # not merely an evaluation artifact.  Reset momentum as well so a
@@ -2502,6 +1186,8 @@ def _train_client_worker(
 
         c.Q = len(y_fed[idx]) / total_samples if total_samples > 0 else 0.0
         c.Global_Model = teacher.model if round_idx != 0 and teacher is not None else None
+        c.Global_Prototypes = gp_dev
+        c.Global_Relation = gr_dev
         previous_model = None
         if algo_name == "moon" and round_idx != 0 and previous_client_states is not None:
             previous_state = previous_client_states[idx] if idx < len(previous_client_states) else None
@@ -2536,6 +1222,7 @@ def _train_client_worker(
             "worker_id": worker_id,
             "device": str(device),
             "skipped": False,
+            "proto_upload": None,
         }
 
         if len(X_fed[idx]) == 0 or len(y_fed[idx]) == 0:
@@ -2551,35 +1238,8 @@ def _train_client_worker(
             continue
 
         if use_scale_split_comm:
-            # Spilter 架构：客户端本地模型持续训练，不被服务端参数覆盖。
-            # 服务端聚合模型（Global_Model / teacher）仅作为对比蒸馏参考，
-            # 梯度不回传给 teacher，全局聚合使用客户端自身训练后的尺度参数。
-            selected_scale_indices = selected_scales or [
-                _client_scale_score_batch(
-                    X_fed[idx],
-                    teacher.model if teacher is not None else c.model,
-                    beta=beta,
-                    device=device,
-                )
-            ]
-            if _SPILTER_DEBUG:
-                _pre_norms = {
-                    si: _dbg_param_norm(c.model, c.model._scale_state_prefixes(si))
-                    for si in selected_scale_indices
-                }
-                print(
-                    f"[spilter_dbg] round={round_idx} client={idx} "
-                    f"selected_scales={selected_scale_indices} "
-                    f"pre_train_norms={ {si: f'{_pre_norms[si]:.3f}' for si in selected_scale_indices} }",
-                    flush=True,
-                )
-            result["scale_indices"] = [int(scale_idx) for scale_idx in selected_scale_indices]
-
-        if _SPILTER_DEBUG and use_scale_split_comm:
-            _pre_train_norms = {
-                si: _dbg_param_norm(c.model, c.model._scale_state_prefixes(si))
-                for si in (result.get("scale_indices") or [])
-            }
+            # 容量模式：按计划的全尺度集上传（槽位掩码在 train.py 内生效）
+            result["scale_indices"] = [int(s) for s in selected_scales] if selected_scales else list(range(len(c.model.shapelets_size_and_len)))
 
         # ---- actual GPU peak memory during training ----
         if device is not None and device.type == "cuda":
@@ -2589,6 +1249,9 @@ def _train_client_worker(
         losses = c.train(X_fed[idx], epochs=numEpoch, batch_size=batch_size,
                          epoch_idx=-1, lr=lr)
         result["train_sec"] = time.perf_counter() - _train_t0
+        result["proto_upload"] = c._proto_upload
+        c.Global_Prototypes = None
+        c.Global_Relation = None
         actual_peak_mem_mb = None
         if device is not None and device.type == "cuda":
             torch.cuda.synchronize(device)
@@ -2606,49 +1269,6 @@ def _train_client_worker(
 
         # 显存采集改为服务端集中式（_collect_scale_memory_table），客户端不再采集。
         memory_summary = None
-
-        if _SPILTER_DEBUG and use_scale_split_comm:
-            scale_ids = result.get("scale_indices") or []
-            all_prefixes = []
-            for si in scale_ids:
-                all_prefixes.extend(c.model._scale_state_prefixes(si))
-
-            # ① param norm change after local training
-            post_norms = {
-                si: _dbg_param_norm(c.model, c.model._scale_state_prefixes(si))
-                for si in scale_ids
-            }
-            norm_delta = " ".join(
-                f"s{si}:{_pre_train_norms.get(si, 0.):.3f}->{post_norms.get(si, 0.):.3f}"
-                for si in scale_ids
-            )
-
-            # ② gradient norm from the last batch (grad still in param.grad after step)
-            grad_norm = _dbg_grad_norm(c.model, all_prefixes)
-
-            # ③ within-epoch loss trend: first 3 vs last 3 batches
-            if losses:
-                n = len(losses)
-                K = min(3, n)
-                def _fmt(bd):
-                    return f"{bd['total']:.4f}(b:{bd['base']:.4f})"
-                first_k = [_fmt(bd) for bd in losses[:K]]
-                last_k  = [_fmt(bd) for bd in losses[-K:]]
-                avg_base = float(np.mean([bd['base'] for bd in losses]))
-                trend_str = (
-                    f"batches={n} first{K}={first_k} last{K}={last_k} "
-                    f"avg_base={avg_base:.4f}"
-                )
-            else:
-                trend_str = "batches=0"
-
-            print(
-                f"[spilter_dbg] round={round_idx} client={idx} "
-                f"{trend_str} "
-                f"grad_norm(last_batch)={grad_norm:.4f} "
-                f"param_norm_delta({norm_delta})",
-                flush=True,
-            )
 
         result["loss"] = loss_all
         result["loss_breakdown"] = loss_breakdown
@@ -2802,11 +1422,13 @@ def _train_linear_head(
     y_val_enc=None,
     num_classes=None,
     params=None,
+    return_model=False,
 ):
     """训练单层线性分类头（冻结表征之上），返回 (train_acc, test_acc)。
 
     与下游微调消融协议 A 共用同一训练循环，保证口径一致。
     早停口径：有验证集时在验证集上取 best；否则在训练集上取 best。
+    return_model=True 时额外返回训练好的 probe（已移至 CPU）。
     """
     params = params or {}
     lr = float(params.get("lr", 1e-3))
@@ -2895,6 +1517,8 @@ def _train_linear_head(
     probe.load_state_dict(best_state)
     train_acc = _accuracy(x_train, y_train_enc)
     test_acc = _accuracy(x_test, y_test_enc)
+    if return_model:
+        return train_acc, test_acc, probe.cpu()
     return train_acc, test_acc
 
 
@@ -3014,20 +1638,15 @@ def _ft_sampling_plan(y_np, ratios, min_per_class=1):
         )
         legacy_counts[ratio] = per_class
         legacy_sizes[ratio] = int(sum(per_class))
+    # 还原为原始分层采样（2026-12-20 用户决策）：不做塌缩检测、不做 quota 回退，
+    # 1% 与 5% 在小数据集上可能塌缩成同一子集（与论文表口径一致）。
     collisions = []
     for i, r1 in enumerate(sorted_ratios):
         for r2 in sorted_ratios[i + 1:]:
             if legacy_counts[r1] == legacy_counts[r2]:
                 collisions.append((r1, r2))
-    if collisions:
-        mode = "quota"
-        subset_sizes = {
-            ratio: (n_total if ratio >= 1.0 else max(1, min(n_total, int(round(n_total * ratio)))))
-            for ratio in sorted_ratios
-        }
-    else:
-        mode = "legacy_min1"
-        subset_sizes = legacy_sizes
+    mode = "legacy_min1"
+    subset_sizes = legacy_sizes
     return {
         "mode": mode,
         "collisions": collisions,
@@ -3735,148 +2354,32 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
 
     use_distribution = config['ablation'].get('UseDistribution', True)
     total_samples = len(X_all)
-    use_scale_split_comm = _uses_scale_split_algo(algo)
+    use_scale_split_comm = bool(args.capacity_csv and not bool(args.capacity_arch_plug))
     if not w_locals:
         w_locals = [_state_dict_to_cpu(c.model.state_dict()) for c in clientList]
 
     # ── Phase 2: loss tracking for scale weighting ──
     client_cum_loss = np.zeros(numClient, dtype=np.float64)
     client_cum_total = np.zeros(numClient, dtype=np.float64)
-    _nsv_scores = None  # stored for Phase 1 Step 2 (greedy swap)
     cached_client_scale_scores = None
     cached_client_scale_plans = None
     cached_scale_hist = None
     cached_capacity_slot_masks = None
-    cached_global_scale_probs = None
-    cached_knapsack_info = None
-    coverage_topm_info = None
-    mi_nsv_diagnostics = None
     scale_score_prep_sec = 0.0
-    spilter_allocation_mode = _spilter_allocation_mode(config) if _uses_scale_split_algo(algo) else None
-    if spilter_allocation_mode and args.spilter_random:
-        spilter_allocation_mode = "local_score_random_topm"
-        if args.description:
-            config['description'] = args.description + "_random"
-    # knapsack-lagrangian override: CLI flag OR env var
-    _spilter_knapsack_env = os.environ.get("SPILTER_KNAPSACK", "").strip()
-    if spilter_allocation_mode and (args.spilter_knapsack or _spilter_knapsack_env == "1"):
-        spilter_allocation_mode = "knapsack_lagrangian"
-        if args.description:
-            config['description'] = args.description + "_knapsack"
-    # capacity-csv override: discovery-based per-client capacity plan
-    # (--capacity-arch-plug already shrank the architecture; skip slot-mask mode)
+    # capacity-csv：发现式每客户端容量计划（槽位掩码模式；
+    # --capacity-arch-plug 已在初始化阶段收缩架构，走非槽位路径）
     capacity_csv_path = args.capacity_csv
     if capacity_csv_path and not bool(args.capacity_arch_plug):
-        if not _uses_scale_split_algo(algo):
-            raise SystemExit("[capacity] --capacity-csv requires algo=spilter/fedcsl-spilter")
         if str(dist_measure).lower() != "mix":
             raise SystemExit("[capacity] --capacity-csv requires dist_measure=mix")
-        if args.spilter_random or args.spilter_knapsack:
-            raise SystemExit(
-                "[capacity] --capacity-csv is incompatible with --spilter-random/--spilter-knapsack"
-            )
-        if (
-            args.spilter_length_ig
-            or args.spilter_mi_nsv
-            or args.spilter_coverage_topm
-            or os.environ.get("SPILTER_LENGTH_IG", "").strip() == "1"
-            or os.environ.get("SPILTER_MI_NSV", "").strip() == "1"
-            or os.environ.get("SPILTER_COVERAGE_TOPM", "").strip() == "1"
-        ):
-            raise SystemExit(
-                "[capacity] --capacity-csv is incompatible with "
-                "--spilter-length-ig/--spilter-mi-nsv/--spilter-coverage-topm"
-            )
-        spilter_allocation_mode = "capacity_csv"
-        _sp_cfg = config.setdefault("spilter", {})
-        _sp_cfg["allocation_mode"] = "capacity_csv"
-        _sp_cfg["selected_scale_training"] = "stitched"
-        _sp_cfg["stitched_feature_source"] = "selected_scales_only"
+        _cap_cfg = config.setdefault("capacity", {})
+        _cap_cfg["allocation_mode"] = "capacity_csv"
+        _cap_cfg["selected_scale_training"] = "stitched"
+        _cap_cfg["stitched_feature_source"] = "selected_scales_only"
         if args.description:
             config['description'] = args.description + "_capacity"
-    _spilter_lig_env = os.environ.get("SPILTER_LENGTH_IG", "").strip()
-    if spilter_allocation_mode and (args.spilter_length_ig or _spilter_lig_env == "1"):
-        spilter_allocation_mode = "length_ig_topm"
-        config.setdefault("spilter", {})["allocation_mode"] = "length_ig_topm"
-        if args.description:
-            config['description'] = args.description + "_lenig"
-    _spilter_mi_nsv_env = os.environ.get("SPILTER_MI_NSV", "").strip()
-    mi_nsv_enabled = bool(args.spilter_mi_nsv or _spilter_mi_nsv_env == "1")
-    if spilter_allocation_mode and mi_nsv_enabled:
-        spilter_allocation_mode = "local_score_topm"
-        config.setdefault("spilter", {})["allocation_mode"] = "local_score_topm"
-        config.setdefault("spilter", {})["mi_nsv"] = dict(_mi_nsv_params(config, args))
-        if args.description and not args.description.endswith("_minsv"):
-            config['description'] = args.description + "_minsv"
-    _spilter_cov_topm_env = os.environ.get("SPILTER_COVERAGE_TOPM", "").strip()
-    coverage_topm_enabled = bool(args.spilter_coverage_topm or _spilter_cov_topm_env == "1")
-    coverage_topm_strength = 0.5
-    if coverage_topm_enabled:
-        _cov_strength = args.coverage_strength
-        if _cov_strength is None:
-            _env_cov_strength = os.environ.get("COVERAGE_STRENGTH", "").strip()
-            if _env_cov_strength:
-                _cov_strength = float(_env_cov_strength)
-            else:
-                _cov_strength = (config.get("spilter", {}) or {}).get("coverage_strength", 0.5)
-        coverage_topm_strength = max(0.0, min(1.0, float(_cov_strength)))
-    if spilter_allocation_mode and coverage_topm_enabled:
-        spilter_allocation_mode = "local_score_topm"
-        config.setdefault("spilter", {})["allocation_mode"] = "local_score_topm"
-        config.setdefault("spilter", {})["coverage_topm"] = True
-        config.setdefault("spilter", {})["coverage_strength"] = coverage_topm_strength
-        if args.description and not str(config.get('description', '')).endswith("_covtopm"):
-            _desc_base = str(config.get('description') or args.description)
-            config['description'] = _desc_base + "_covtopm"
 
-    # ----- 显存采集：优先从缓存加载；否则实时采集并持久化 -----
-    scale_costs = None
-    scale_communication_costs_bytes = None
-    overhead_base_mb = 0.0
-    scale_mem_table = []
-    _use_cache = args.scale_memory_cache or os.environ.get("SCALE_MEMORY_CACHE", "").strip() == "1"
-    if _uses_scale_split_algo(algo) and server_device.type == "cuda":
-        if _use_cache:
-            # 从数据文件加载，避免并行时 GPU 采集冲突
-            _cached_oh, _cached_sc = _load_scale_memory_cache(dataset)
-            if _cached_sc is not None:
-                overhead_base_mb = _cached_oh
-                scale_costs = _cached_sc
-        if scale_costs is None:
-            # 实时采集
-            _sample = None
-            for _cx in X_fed:
-                if len(_cx) >= batch_size:
-                    _sample = _cx[:batch_size]
-                    break
-            if _sample is not None:
-                _overhead, scale_costs, scale_mem_table = _collect_scale_memory_table(
-                    server.model, _sample, server_device,
-                )
-                if scale_costs is not None:
-                    overhead_base_mb = float(_overhead)
-                    # 持久化供后续并行实验复用
-                    _save_scale_memory_cache(
-                        dataset, overhead_base_mb, scale_costs,
-                        len(server.model.shapelets_size_and_len),
-                        list(server.model.shapelets_size_and_len.keys()),
-                        server_device, batch_size,
-                    )
-        if scale_costs is not None:
-            _sp_cfg = config.setdefault("spilter", {})
-            _sp_cfg["scale_memory_costs_mb"] = scale_costs
-            _sp_cfg["base_memory_mb"] = overhead_base_mb
-    # Inject TopM into config (CLI > env > default 8)
-    _top_m_val = args.spilter_top_m
-    if _top_m_val is None:
-        _env_top_m = os.environ.get("SPILTER_TOP_M", "").strip()
-        if _env_top_m:
-            _top_m_val = int(_env_top_m)
-    if _top_m_val is not None:
-        _sp_cfg = config.setdefault("spilter", {})
-        _sp_cfg["local_top_m"] = _top_m_val
-
-    if spilter_allocation_mode == "capacity_csv":
+    if use_scale_split_comm:
         _cap_t0 = time.perf_counter()
         cached_client_scale_plans, cached_scale_hist, cached_capacity_slot_masks = \
             _plan_capacity_csv_client_scales(capacity_csv_path, server.model, y_fed)
@@ -3897,254 +2400,9 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
         for cid, masks in enumerate(cached_capacity_slot_masks):
             detail = ", ".join(f"s{_scale_lens[si]}:{tri}" for si, tri in sorted(masks.items()))
             _append_text_to_log(logTxt, f"[capacity] client {cid} n={len(y_fed[cid])} slots: {detail}")
-    if _uses_fedcsl_scale_scores(algo) and spilter_allocation_mode != "capacity_csv":
-        scale_prep_t0 = time.perf_counter()
-        if _uses_scale_split_algo(algo):
-            scale_communication_costs_bytes = _scale_communication_costs_bytes(server.model)
-        if _uses_scale_split_algo(algo) and spilter_allocation_mode == "uniform_single":
-            cached_client_scale_plans, cached_scale_hist = _plan_uniform_single_client_scales(
-                len(X_fed),
-                server.model,
-            )
-        else:
-            if mi_nsv_enabled:
-                cached_client_scale_scores, mi_nsv_diagnostics = _precompute_mi_nsv_client_scores(
-                    X_fed,
-                    server.model,
-                    server_device,
-                    config,
-                    args,
-                )
-            elif spilter_allocation_mode == "length_ig_topm":
-                cached_client_scale_scores = _precompute_length_ig_client_scores(
-                    X_fed,
-                    y_fed,
-                    server.model,
-                    config,
-                    args,
-                )
-            else:
-                cached_client_scale_scores = _precompute_client_scale_scores(
-                    X_fed,
-                    server.model,
-                    beta=beta,
-                    device=server_device,
-                    batch_size=batch_size,
-                )
-            # ── Phase 1: NSV scores → unified MILP (or two-phase fallback) ──
-            _unified_used = False
-            if (scale_costs is not None and _uses_scale_split_algo(algo)
-                    and spilter_allocation_mode != "length_ig_topm" and not mi_nsv_enabled):
-                _nsv_scores = _compute_nsv_scores(cached_client_scale_scores, scale_costs)
-                cached_client_scale_scores = _nsv_scores
-                _cov_target = args.coverage_target
-                if _cov_target is None:
-                    _env_ct = os.environ.get("COVERAGE_TARGET", "").strip()
-                    if _env_ct:
-                        _cov_target = int(_env_ct)
-                _strength = args.coverage_strength
-                if _strength is None:
-                    _env_cs = os.environ.get("COVERAGE_STRENGTH", "").strip()
-                    _strength = float(_env_cs) if _env_cs else 0.5
-                _strength = max(0.0, min(1.0, float(_strength)))
-                if _strength > 1e-6 and spilter_allocation_mode == "knapsack_lagrangian":
-                    _comm_penalty = _communication_penalty_from_config(
-                        config, args.communication_penalty
-                    )
-                    knap_params = _spilter_knapsack_lagrangian_params(
-                        config, override_memory_budget=args.spilter_memory_budget
-                    )
-                    _budgets = knap_params.get("memory_budgets_mb")
-                    if _budgets is None:
-                        _budgets = np.full(numClient, 1e9)
-                    elif isinstance(_budgets, (int, float)):
-                        _budgets = np.full(numClient, float(_budgets))
-                    _umilp = _plan_unified_milp(
-                        _nsv_scores, scale_costs, _budgets,
-                        coverage_target=_cov_target,
-                        strength=_strength,
-                        communication_costs_bytes=scale_communication_costs_bytes,
-                        communication_penalty=_comm_penalty,
-                    )
-                    if _umilp is not None:
-                        _balanced, _bal_cov, _milp_log = _umilp
-                        cached_client_scale_plans = _balanced
-                        cached_scale_hist = _bal_cov
-                        _unified_used = True
-                        _format_phase1_result(
-                            _nsv_scores, scale_costs, _balanced, _bal_cov, _milp_log, logTxt,
-                            communication_costs_bytes=scale_communication_costs_bytes,
-                        )
+    train_client_scale_scores = cached_client_scale_scores
 
-            if _uses_scale_split_algo(algo) and spilter_allocation_mode == "global_score_random_single":
-                cached_client_scale_plans, cached_scale_hist, cached_global_scale_probs = (
-                    _plan_global_score_random_single_client_scales(
-                        cached_client_scale_scores,
-                        y_fed,
-                        seed=original_seed or 42,
-                    )
-                )
-            elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "local_score_topm":
-                local_top_m = _spilter_local_top_m(config, default=8)
-                cached_client_scale_plans, cached_scale_hist = _plan_local_score_topm_client_scales(
-                    cached_client_scale_scores,
-                    top_m=local_top_m,
-                )
-                if coverage_topm_enabled:
-                    from algo.scale_allocation.coverage_topm import plan_fixed_m_coverage_topm
-                    cached_client_scale_plans, cached_scale_hist, coverage_topm_info = (
-                        plan_fixed_m_coverage_topm(
-                            cached_client_scale_scores,
-                            top_m=local_top_m,
-                            strength=coverage_topm_strength,
-                        )
-                    )
-            elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "length_ig_topm":
-                local_top_m = _spilter_local_top_m(config, default=8)
-                cached_client_scale_plans, cached_scale_hist = _plan_local_score_topm_client_scales(
-                    cached_client_scale_scores,
-                    top_m=local_top_m,
-                )
-            elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "local_score_random_topm":
-                local_top_m = _spilter_local_top_m(config, default=8)
-                cached_client_scale_plans, cached_scale_hist = _plan_local_score_random_topm_client_scales(
-                    cached_client_scale_scores,
-                    top_m=local_top_m,
-                    seed=original_seed or 42,
-                )
-            elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "knapsack_lagrangian" and not _unified_used:
-                knap_params = _spilter_knapsack_lagrangian_params(config, override_memory_budget=args.spilter_memory_budget)
-                # knapsack top-m from CLI --spilter-top-m or config spilter.local_top_m (default 8)
-                _knap_top_m = _spilter_local_top_m(config, default=8)
-                cached_client_scale_plans, cached_scale_hist, cached_knapsack_info = (
-                    _plan_topm_then_local_knapsack_client_scales(
-                        cached_client_scale_scores,
-                        server_model=server.model,
-                        top_m=_knap_top_m,
-                        X_fed=X_fed,
-                        device=server_device,
-                        batch_size=batch_size,
-                        seed=original_seed or 42,
-                        in_channels=n_channels,
-                        num_classes=num_classes,
-                        dist_measure=dist_measure,
-                        lr=lr,
-                        wd=wd,
-                        dataset_tag=dataset,
-                        **knap_params,
-                    )
-                )
-        if _uses_scale_split_algo(algo) and spilter_allocation_mode not in (
-            "uniform_single",
-            "global_score_random_single",
-            "local_score_topm",
-            "local_score_random_topm",
-            "knapsack_lagrangian",
-            "length_ig_topm",
-        ):
-            system_extra_scale_count = _spilter_system_extra_scale_count(config, default=2)
-            cached_client_scale_plans, cached_scale_hist = _plan_efficiency_aware_client_scales_from_scores(
-                cached_client_scale_scores,
-                server.model,
-                extra_scale_count=system_extra_scale_count,
-            )
-        scale_score_prep_sec = time.perf_counter() - scale_prep_t0
-        if _uses_scale_split_algo(algo) and spilter_allocation_mode == "uniform_single":
-            prep_msg = f"[spilter] planned uniform single-scale clients in {scale_score_prep_sec:.3f}s"
-        elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "global_score_random_single":
-            prep_msg = f"[spilter] planned global-score random single-scale clients in {scale_score_prep_sec:.3f}s"
-        elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "local_score_topm":
-            if coverage_topm_enabled:
-                prep_msg = f"[spilter] planned fixed-m NSV top-m with adjustable coverage envelope in {scale_score_prep_sec:.3f}s"
-            else:
-                prep_msg = f"[spilter] planned local-score top-m stitched clients in {scale_score_prep_sec:.3f}s"
-        elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "length_ig_topm":
-            prep_msg = f"[spilter] planned length-only calibrated-IG top-m stitched clients in {scale_score_prep_sec:.3f}s"
-        elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "local_score_random_topm":
-            prep_msg = f"[spilter] planned local-score RANDOM top-m stitched clients in {scale_score_prep_sec:.3f}s"
-        elif _uses_scale_split_algo(algo) and spilter_allocation_mode == "knapsack_lagrangian":
-            prep_msg = f"[spilter] planned knapsack-lagrangian global-coverage scales in {scale_score_prep_sec:.3f}s"
-        else:
-            prep_msg = f"[fedcsl] precomputed client scale scores once in {scale_score_prep_sec:.3f}s"
-        if cached_scale_hist is not None:
-            prep_msg += f"; spilter_allocation_mode={spilter_allocation_mode}"
-            if spilter_allocation_mode not in (
-                "uniform_single",
-                "global_score_random_single",
-                "local_score_topm",
-                "local_score_random_topm",
-                "knapsack_lagrangian",
-                "length_ig_topm",
-            ):
-                prep_msg += f"; system_extra_scale_count={system_extra_scale_count}"
-            if spilter_allocation_mode in ("local_score_topm", "local_score_random_topm"):
-                prep_msg += f"; local_top_m={local_top_m}"
-            if mi_nsv_enabled:
-                prep_msg += "; score_selector=mi_nsv_null_calibrated"
-            if coverage_topm_info is not None:
-                _cov_info = coverage_topm_info
-                prep_msg += (
-                    f"; coverage_topm=fixed_m_envelope"
-                    f" strength={_cov_info['coverage_strength']:.2f}"
-                    f" bounds={_cov_info['coverage_bounds']}"
-                    f" fair_bounds={_cov_info['fair_coverage_bounds']}"
-                    f" total_selections={_cov_info['total_selections']}"
-                    f" before={_cov_info['before_coverage'].tolist()}"
-                    f" local_objective={_cov_info['local_objective']:.4f}"
-                    f" coverage_objective={_cov_info['objective']:.4f}"
-                )
-            if spilter_allocation_mode == "length_ig_topm":
-                prep_msg += f"; local_top_m={local_top_m}; len_ig_params={_length_ig_params(config, args)}"
-            if cached_global_scale_probs is not None:
-                prep_msg += f"; global_scale_probs={np.round(cached_global_scale_probs, 4).tolist()}"
-            prep_msg += f"; planned scale coverage: {cached_scale_hist.tolist()}"
-            if cached_knapsack_info:
-                ki = cached_knapsack_info
-                prep_msg += (
-                    f"; top_m={ki.get('_top_m', '?')}"
-                    f" budget={_fmt_knap_budget(ki)}"
-                    f" budgets_src={ki.get('_budgets_source', '?')}"
-                    f" scales_per_client=[{ki.get('_min_scales_per_client', '?')}"
-                    f",{ki.get('_avg_scales_per_client', 0):.1f}"
-                    f",{ki.get('_max_scales_per_client', '?')}]"
-                )
-        print(prep_msg, flush=True)
-        with open(logTxt, mode="a+", encoding="utf-8") as f:
-            f.write(prep_msg + "\n")
-        if mi_nsv_enabled and mi_nsv_diagnostics is not None:
-            _mi_parts = []
-            for _cid, _scales in enumerate(cached_client_scale_plans or []):
-                _diag = mi_nsv_diagnostics[_cid] if _cid < len(mi_nsv_diagnostics) else {}
-                _lb = np.asarray(_diag.get("mi_lower_bound", []), dtype=np.float32)
-                _z = np.asarray(_diag.get("z_score", []), dtype=np.float32)
-                _mi_parts.append(
-                    f"c{_cid}:selected={sorted(_scales)} "
-                    f"mi_lb={np.round(_lb, 3).tolist()} "
-                    f"null_z={np.round(_z, 3).tolist()}"
-                )
-            _mi_msg = "[mi-nsv] client selections: " + " | ".join(_mi_parts)
-            print(_mi_msg, flush=True)
-            with open(logTxt, mode="a+", encoding="utf-8") as f:
-                f.write(_mi_msg + "\n")
-
-        # ── Phase 1 Step 2: coverage balancing (skip when strength=0 or MILP used) ──
-        if (cached_client_scale_plans is not None and cached_scale_hist is not None
-                and _uses_scale_split_algo(algo) and _nsv_scores is not None
-                and not _unified_used and not (coverage_topm_enabled and coverage_topm_info is not None)):
-            _strength = args.coverage_strength
-            if _strength is None:
-                _env_cs = os.environ.get("COVERAGE_STRENGTH", "").strip()
-                _strength = float(_env_cs) if _env_cs else 0.5
-            _strength = max(0.0, min(1.0, float(_strength)))
-            if _strength < 1e-6:
-                print(f"[nsv-score] strength=0: skipping coverage balancing, keep knapsack result", flush=True)
-            else:
-                # Only reached if MILP was not available (gurobipy missing)
-                # with strength>0 — keep knapsack result unchanged
-                print(f"[nsv-score] Warning: coverage balancing skipped (gurobipy not available). "
-                      f"Keeping knapsack-only result.", flush=True)
-
-    train_client_scale_scores = None if mi_nsv_enabled else cached_client_scale_scores
+    train_client_scale_scores = cached_client_scale_scores
     for round in range(start_round, numRound):
         round_t0 = time.perf_counter()
         avg_loss = 0.0
@@ -4186,46 +2444,31 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 )
 
         server_state_cpu = _state_dict_to_cpu(server.model.state_dict())
+        # —— 方案二验证：下发全局原型 / 尺度关系矩阵（round 0 无全局知识）——
+        _mp_verify = config.get("model", {}).get("params", {}) or {}
+        _csl_verify_enabled = bool(_mp_verify.get("csl_official", False)) and (
+            float(_mp_verify.get("proto_weight", 0.0)) > 0
+            or float(_mp_verify.get("relation_weight", 0.0)) > 0
+        )
+        proto_payload = None
+        relation_payload = None
+        if _csl_verify_enabled and round != 0 and server.Global_Prototypes is not None:
+            proto_payload = {
+                "scales": {
+                    int(r): t.detach().cpu()
+                    for r, t in (server.Global_Prototypes.get("scales") or {}).items()
+                },
+                "joint": None,
+            }
+            if server.Global_Prototypes.get("joint") is not None:
+                proto_payload["joint"] = server.Global_Prototypes["joint"].detach().cpu()
+            if server.Global_Relation is not None:
+                relation_payload = tuple(t.detach().cpu() for t in server.Global_Relation)
         client_scale_plans = cached_client_scale_plans
-        round_scale_hist = cached_scale_hist
-        if round_scale_hist is not None:
-            mem_info = ""
-            if cached_knapsack_info:
-                ki = cached_knapsack_info
-                budget_val = ki.get('_budget_mb')
-                if budget_val is not None:
-                    bmin = ki.get('_budget_mb_min')
-                    bmax = ki.get('_budget_mb_max')
-                    if bmin is not None and bmax is not None and bmin != bmax:
-                        budget_str = f"{budget_val:.0f}MB [{bmin:.0f}..{bmax:.0f}]"
-                    else:
-                        budget_str = f"{budget_val:.0f}MB"
-                else:
-                    budget_str = "unconstrained"
-                mem_info = (
-                    f" | budget={budget_str}"
-                    f" scales/client=[{ki.get('_min_scales_per_client','?')}"
-                    f"..{ki.get('_max_scales_per_client','?')}]"
-                )
-            print(f"[round {round}] planned scale coverage: {round_scale_hist.tolist()}{mem_info}", flush=True)
-            if client_scale_plans is not None:
-                topm_candidates = cached_knapsack_info.get("_topm_candidates") if cached_knapsack_info else None
-                per_client_budgets = cached_knapsack_info.get("_budget_mb_per_client") if cached_knapsack_info else None
-                per_client_acc = cached_knapsack_info.get("_per_client_acc_mem_mb") if cached_knapsack_info else None
-                plan_lines = []
-                for cid, scales in enumerate(client_scale_plans):
-                    topm = topm_candidates[cid] if topm_candidates and cid < len(topm_candidates) else []
-                    c_budget = per_client_budgets[cid] if per_client_budgets and cid < len(per_client_budgets) else None
-                    c_acc = per_client_acc.get(cid) if per_client_acc else None
-                    budget_tag = f" 预算={c_budget:.0f}MB" if c_budget is not None else ""
-                    acc_tag = f" 累加={c_acc:.0f}MB" if c_acc is not None else ""
-                    topm_str = f"top{len(topm)}={sorted(topm)}" if topm else ""
-                    sel_str = f" → {sorted(scales)}" if sorted(scales) != sorted(topm) else ""
-                    plan_lines.append(f"c{cid}:{topm_str}{sel_str}{budget_tag}{acc_tag}")
-                print(f"[round {round}] per-client scales: {' | '.join(plan_lines)}", flush=True)
 
         # ----- 本地训练阶段：多个 client worker 并行训练，client 按 round-robin 均分到 worker -----
         train_stage_t0 = time.perf_counter()
+        client_uploads = [None] * numClient
         with ThreadPoolExecutor(max_workers=client_workers) as executor:
             futures = []
             for worker_id, indices in enumerate(round_client_groups):
@@ -4255,6 +2498,8 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                     train_client_scale_scores,
                     cached_capacity_slot_masks,
                     bool(args.sync_global_each_round),
+                    proto_payload,
+                    relation_payload,
                 ))
             for future in as_completed(futures):
                 for result in future.result():
@@ -4266,6 +2511,8 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                     for key in _LOSS_KEYS:
                         avg_loss_terms[key] += float(breakdown.get(key, 0.0) or 0.0) * sample_weight
                     w_locals[idx] = result["state"]
+                    if _csl_verify_enabled and result.get("proto_upload") is not None:
+                        client_uploads[idx] = result["proto_upload"]
                     if result.get("scale_indices"):
                         client_scale_indices[idx] = list(result["scale_indices"])
                     if use_scale_split_comm and result.get("scale_states"):
@@ -4279,6 +2526,17 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                     if result.get("train_sec") is not None:
                         client_train_secs[idx] = result["train_sec"]
         train_stage_sec = time.perf_counter() - train_stage_t0
+
+        # —— 方案二验证：服务端聚合全局原型 + 尺度关系矩阵（下一轮下发）——
+        if _csl_verify_enabled:
+            gp, gr = aggregate_global_prototypes(
+                client_uploads,
+                [int(v) for v in shapelets_size_and_len.values()],
+                int(_mp_verify.get("proto_num", 8)),
+                seed=42,
+            )
+            server.Global_Prototypes = gp
+            server.Global_Relation = gr
 
         # ----- per-client 实际训练时长（供演示系统流水线时空图使用） -----
         if any(v is not None for v in client_train_secs.values()):
@@ -4308,40 +2566,6 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
             print(mem_line, flush=True)
             with open(logTxt, mode="a+", encoding="utf-8") as f:
                 f.write(mem_line + "\n")
-
-        # ----- round-0: per-client 显存累加（基于 MAST 采集结果） -----
-        if round == 0 and use_scale_split_comm:
-            per_client_budgets = cached_knapsack_info.get("_budget_mb_per_client") if cached_knapsack_info else None
-
-            if scale_costs is not None and client_scale_plans is not None:
-                _per_client_acc = {}
-                per_client_lines = []
-                for cid, scales in enumerate(client_scale_plans):
-                    c_budget = per_client_budgets[cid] if per_client_budgets and cid < len(per_client_budgets) else None
-                    acc = overhead_base_mb + sum(
-                        scale_costs[s] for s in scales if 0 <= s < len(scale_costs)
-                    )
-                    _per_client_acc[cid] = acc
-                    budget_tag = f"预算={c_budget:.0f}MB" if c_budget is not None and c_budget > 0 else "预算=无"
-                    acc_tag = f"累加={acc:.1f}MB"
-                    acc_vs_budget = ""
-                    if c_budget is not None and c_budget > 0:
-                        acc_vs_budget = f" (累加/预算={acc/c_budget*100:.0f}%)"
-                    per_client_lines.append(
-                        f"c{cid}: scales={sorted(scales)} | {acc_tag} | {budget_tag}{acc_vs_budget}"
-                    )
-                cov_line = (
-                    "\n[spilter-memory-budget] per-client 显存累加（基于服务端采集数据）:\n  "
-                    + "\n  ".join(per_client_lines)
-                    + "\n"
-                )
-                print(cov_line, flush=True)
-                with open(logTxt, mode="a+", encoding="utf-8") as f:
-                    f.write(cov_line + "\n")
-
-                if cached_knapsack_info is None:
-                    cached_knapsack_info = {}
-                cached_knapsack_info["_per_client_acc_mem_mb"] = _per_client_acc
 
         # ----- 分布打分：cal_score(predict) + normalize（UseDistribution=False 时退化为全 1） -----
         dist_stage_t0 = time.perf_counter()
@@ -4380,6 +2604,7 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 w_global = _aggregate_scale_updates(
                     server_state_cpu, filtered_payloads, y_fed,
                     capacity_slot_masks=cached_capacity_slot_masks,
+                    agg_weights=args.agg_weights,
                 )
                 _load_state_to_model(server.model, w_global)
                 selector.on_round_end(
@@ -4392,28 +2617,9 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 w_global = _aggregate_scale_updates(
                     server_state_cpu, filtered_payloads, y_fed,
                     capacity_slot_masks=cached_capacity_slot_masks,
+                    agg_weights=args.agg_weights,
                 )
                 _load_state_to_model(server.model, w_global)
-
-            if _SPILTER_DEBUG:
-                # 计算本轮聚合后服务端各尺度参数相对上轮的平均变化幅度
-                delta_norms = []
-                for key in w_global:
-                    if key in server_state_cpu:
-                        d = float((w_global[key].float() - server_state_cpu[key].float()).norm().item())
-                        delta_norms.append(d)
-                avg_delta = float(np.mean(delta_norms)) if delta_norms else 0.0
-                max_delta = float(np.max(delta_norms)) if delta_norms else 0.0
-                n_uploaded = sum(
-                    1 for p in filtered_payloads
-                    if p and p.get("states")
-                )
-                print(
-                    f"[spilter_dbg] round={round} AGG "
-                    f"clients_uploaded={n_uploaded} "
-                    f"server_param_delta avg={avg_delta:.5f} max={max_delta:.5f}",
-                    flush=True,
-                )
 
         elif use_client_selection and selector is not None:
             select_mask = (
@@ -4662,6 +2868,61 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
             block = "\n".join(lines) + "\n"
             print(block, flush=True)
             _append_text_to_log(logTxt, block)
+            # —— 方案二验证：客户端级精度（全局模型在每客户端本地数据上的 acc）——
+            clientwise_cfg = (config.get("evaluation") or {}).get("clientwise") or {}
+            if clientwise_cfg.get("enabled", False):
+                try:
+                    # 与 FT 阶段同口径：seed 0 的分层子集 + 同一 class_to_idx 编码
+                    _y_all_np = _to_numpy_labels(y_all)
+                    _cw_classes = np.unique(_y_all_np)
+                    _cw_map = {c: i for i, c in enumerate(_cw_classes.tolist())}
+                    _y_all_enc = np.asarray(
+                        [_cw_map[c] for c in _y_all_np.tolist()], dtype=np.int64
+                    )
+                    _cw_ratio = float(clientwise_cfg.get("ft_ratio", 0.01))
+                    _cw_rng = np.random.default_rng(0)  # FT seed 0
+                    _cw_idx = _stratified_subset_indices(_y_all_np, _cw_ratio, _cw_rng)
+                    _y_test_enc = np.asarray(
+                        [_cw_map[c] for c in _to_numpy_labels(y_test).tolist()],
+                        dtype=np.int64,
+                    )
+                    _, _, _cw_probe = _train_linear_head(
+                        transformation_ft[_cw_idx], _y_all_enc[_cw_idx],
+                        transformation_test_ft, _y_test_enc,
+                        num_classes=len(_cw_classes),
+                        params=ft_lp_params, return_model=True,
+                    )
+                    _client_accs = []
+                    for _k in range(numClient):
+                        # y_fed 已是 y_train 的 LabelEncoder 整数编码（与 FT 的
+                        # class_to_idx 排序一致，见 dataset_utils.LoadDataset_UEA）
+                        _yk = np.asarray(_to_numpy_labels(y_fed[_k]), dtype=np.int64)
+                        if len(_yk) == 0:
+                            _client_accs.append(float("nan"))
+                            continue
+                        _zk = server.transform(
+                            np.asarray(X_fed[_k]), result_type="numpy",
+                            normalize=True, batch_size=batch_size,
+                        )
+                        _zk = scaler_ft.transform(_zk)
+                        _cw_probe.eval()
+                        with torch.no_grad():
+                            _pred = _cw_probe(
+                                torch.as_tensor(_zk, dtype=torch.float32)
+                            ).argmax(dim=1).numpy()
+                        _client_accs.append(float(np.mean(_pred == _yk)))
+                    _valid = [a for a in _client_accs if np.isfinite(a)]
+                    _cw_line = (
+                        "clientACC:" + ",".join(f"{a:.4f}" for a in _client_accs)
+                        + f" | mean={np.mean(_valid):.4f} ± {np.std(_valid):.4f}"
+                    )
+                    print(_cw_line, flush=True)
+                    _append_text_to_log(logTxt, _cw_line + "\n")
+                except Exception as _cw_e:
+                    import traceback as _tb
+                    _cw_warn = f"[clientwise-eval] failed: {_cw_e!r}\n" + _tb.format_exc()
+                    print(_cw_warn, flush=True)
+                    _append_text_to_log(logTxt, _cw_warn + "\n")
             _emit_obs_progress({
                 "dataset": dataset,
                 "algo": algo,

@@ -38,6 +38,7 @@ POSTFIX_PREFIXES = (
     "cos_v1",
     "top3_v1",
     "abl_v1",
+    "branchfuse_v1",
 )
 
 

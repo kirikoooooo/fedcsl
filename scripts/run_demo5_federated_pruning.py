@@ -1102,7 +1102,7 @@ def _compute_variant_result(
         equal_mix = variant.endswith("_eq")
         family_name = variant[len("fed_hybrid_branch_") :].split("_mag", 1)[0]
         sax_base = {
-            "freq": "fed_sax_channel_freq" if "fed_sax_channel_freq" in _NEW_SAX_VARIANTS else "fed_sax_freq",
+            "freq": "fed_sax_channel_freq",
             "ig": "fed_sax_channel_ig",
             "cig": "fed_sax_channel_cig",
             "mig": "fed_sax_channel_mig",

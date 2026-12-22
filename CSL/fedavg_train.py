@@ -1,0 +1,1020 @@
+"""Pure FedAvg training entry for the standalone CSL implementation.
+
+This script wraps the official standalone CSL (Contrastive Shapelet Learning)
+code in this directory with standard federated averaging:
+
+* Local objective: unchanged CSL self-supervised objective implemented in
+  ``train.py`` (local InfoNCE at full / multi-scale + CCA + SDL).  Each client
+  trains only on its own local data.
+* Server: sample-count-weighted average of client model state_dicts (standard
+  FedAvg, McMahan et al. 2017).  Nothing else is shared or aggregated: no
+  server teacher, no global contrastive loss, no server momentum / optimizer,
+  no covariance-buffer sharing, no Extra FedCSL modules.
+* Optimizer defaults: SGD with ``momentum=0`` and ``weight_decay=0``, matching
+  the pure-FedAvg baseline protocol of the parent project.
+* Optional local pruning: distance-module peak memory is profiled once on
+  CUDA; each round the server decides each client's pruned submodel from its
+  ``--memory-budget`` (GB) and an extensible module-value algorithm
+  (currently ``large_scale_first``), dispatches active module slot indices to
+  the client, and FedAvg aggregates each module slot 1-to-1 by index.
+  Pruned modules keep the feature layout (zero slice) and are excluded from
+  that client's FedAvg contribution.
+"""
+
+import argparse
+import csv
+import json
+import os
+import random
+
+import numpy as np
+import torch
+from torch import nn, optim
+
+from sklearn.metrics import accuracy_score
+from sklearn.model_selection import cross_val_score
+from sklearn.preprocessing import RobustScaler
+from sklearn.svm import SVC
+
+import tsaug
+
+from train import LearningShapeletsCL
+from utils import TSC_multivariate_data_loader, z_normalize
+from distance_module import (
+    MB,
+    MODULE_VALUE_ALGORITHMS,
+    ModuleMemoryProfile,
+    apply_active_modules,
+    module_param_owner_map,
+    preserve_rng_state,
+    profile_distance_module_memory,
+    select_active_modules,
+)
+from knapsack_pruning import PRUNING_ALGORITHMS as STATEFUL_PRUNING_ALGORITHMS
+
+ALL_PRUNING_ALGORITHMS = sorted(
+    set(MODULE_VALUE_ALGORITHMS) | set(STATEFUL_PRUNING_ALGORITHMS)
+)
+
+
+# ---------------------------------------------------------------------------
+# Reproducibility and data partitioning
+# ---------------------------------------------------------------------------
+
+def set_seed(seed):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+
+def dirichlet_partition(labels, num_clients, alpha, rng, min_size=2, max_retries=100):
+    """Label-skew non-IID partition via Dirichlet allocation per class.
+
+    Every training sample is assigned to exactly one client (no duplication).
+    Undersized clients are repaired by transferring samples from the largest
+    client.
+    """
+    labels = np.asarray(labels)
+    n_samples = len(labels)
+    classes = np.unique(labels)
+
+    client_indices = None
+    for _ in range(max_retries):
+        proportions = rng.dirichlet(
+            np.full(num_clients, float(alpha)), size=len(classes)
+        )
+        buckets = [[] for _ in range(num_clients)]
+        for cls, props in zip(classes, proportions):
+            cls_idx = rng.permutation(np.flatnonzero(labels == cls))
+            cuts = (np.cumsum(props)[:-1] * len(cls_idx)).astype(int)
+            for cid, part in enumerate(np.split(cls_idx, cuts)):
+                if len(part) > 0:
+                    buckets[cid].append(part.astype(np.int64))
+        client_indices = [
+            np.concatenate(parts) if parts else np.empty(0, dtype=np.int64)
+            for parts in buckets
+        ]
+        if all(len(idcs) >= min_size for idcs in client_indices):
+            break
+
+    # Repair undersized clients by moving samples from the largest client.
+    while True:
+        receivers = [c for c in range(num_clients) if len(client_indices[c]) < min_size]
+        if not receivers:
+            break
+        donors = [c for c in range(num_clients) if len(client_indices[c]) > min_size]
+        if not donors:
+            break
+        receiver = min(receivers, key=lambda c: len(client_indices[c]))
+        donor = max(donors, key=lambda c: len(client_indices[c]))
+        pos = int(rng.integers(0, len(client_indices[donor])))
+        moved = int(client_indices[donor][pos])
+        client_indices[donor] = np.delete(client_indices[donor], pos)
+        client_indices[receiver] = np.append(client_indices[receiver], moved)
+
+    client_indices = [np.sort(idcs).astype(np.int64) for idcs in client_indices]
+
+    assigned = np.concatenate(client_indices) if client_indices else np.empty(0, dtype=np.int64)
+    if len(assigned) != n_samples or len(np.unique(assigned)) != n_samples:
+        raise RuntimeError("Dirichlet partition must cover every sample exactly once")
+    if any(len(idcs) < min_size for idcs in client_indices):
+        raise RuntimeError(
+            f"Cannot give every client at least {min_size} samples "
+            f"(n_samples={n_samples}, num_clients={num_clients})"
+        )
+    return client_indices
+
+
+def iid_partition(num_samples, num_clients, rng):
+    """Partition all samples into `num_clients` disjoint balanced shards."""
+    indices = rng.permutation(num_samples)
+    shards = np.array_split(indices, num_clients)
+    return [np.sort(shard).astype(np.int64) for shard in shards]
+
+
+def build_client_partitions(labels, args, rng):
+    n_samples = len(labels)
+    min_size = max(2, int(args.min_client_samples))
+    if min_size * args.num_clients > n_samples:
+        raise ValueError(
+            f"num_clients={args.num_clients} with min_client_samples={min_size} "
+            f"requires at least {min_size * args.num_clients} training samples, "
+            f"but dataset only has {n_samples}"
+        )
+    if args.partition == "iid":
+        return iid_partition(n_samples, args.num_clients, rng)
+    return dirichlet_partition(
+        labels,
+        num_clients=args.num_clients,
+        alpha=args.dirichlet_alpha,
+        rng=rng,
+        min_size=min_size,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Federated client and FedAvg aggregation
+# ---------------------------------------------------------------------------
+
+class FedAvgClient:
+    """One client holding local data; the server sends it the active submodel."""
+
+    def __init__(self, client_id, X, y, csl, lr, momentum, weight_decay):
+        self.client_id = int(client_id)
+        self.X = torch.as_tensor(X, dtype=torch.float32).contiguous()
+        self.y = np.asarray(y)
+        self.n_samples = int(self.X.shape[0])
+        self.csl = csl
+        self.lr = float(lr)
+        self.momentum = float(momentum)
+        self.weight_decay = float(weight_decay)
+        self.param_slot_map = module_param_owner_map(self.csl.model)
+
+    def local_train(
+        self,
+        global_state_dict,
+        active_modules,
+        local_epochs,
+        batch_size,
+        round_idx,
+        *,
+        collect_module_scores=False,
+    ):
+        # Server-dispatched submodel: apply the active slot mask chosen by server.
+        self.csl.model.load_state_dict(global_state_dict)
+        if active_modules is not None:
+            apply_active_modules(self.csl.model, active_modules)
+
+        optimizer = optim.SGD(
+            self.csl.model.parameters(),
+            lr=self.lr,
+            momentum=self.momentum,
+            weight_decay=self.weight_decay,
+        )
+        self.csl.set_optimizer(optimizer)
+
+        # Optional per-module loss-gradient score: accumulate squared gradient
+        # norm per distance-module slot during the local loss backward passes.
+        score_sq = {}
+        handles = []
+        if collect_module_scores:
+            for name, param in self.csl.model.named_parameters():
+                slot = self.param_slot_map.get(name)
+                if slot is None:
+                    continue
+
+                def _accumulate_grad(param, slot=slot):
+                    grad = param.grad
+                    if grad is None:
+                        return
+                    sq = grad.detach().pow(2).sum()
+                    if slot in score_sq:
+                        score_sq[slot].add_(sq)
+                    else:
+                        score_sq[slot] = sq
+
+                handles.append(param.register_post_accumulate_grad_hook(_accumulate_grad))
+
+        # DataLoader in train.py uses drop_last=True and BN needs batch >= 2.
+        effective_batch_size = max(2, min(int(batch_size), self.n_samples))
+        try:
+            losses = self.csl.train(
+                self.X,
+                epochs=int(local_epochs),
+                batch_size=effective_batch_size,
+                epoch_idx=int(round_idx),
+            )
+        finally:
+            for handle in handles:
+                handle.remove()
+
+        mean_loss = (
+            float(np.mean([float(entry[0]) for entry in losses]))
+            if len(losses) > 0
+            else float("nan")
+        )
+        local_scores = {}
+        if score_sq:
+            n_batches = max(1, len(losses))
+            for slot, sq in score_sq.items():
+                local_scores[int(slot)] = float(torch.sqrt(sq / n_batches).item())
+        state_dict = {
+            k: v.detach().clone() for k, v in self.csl.model.state_dict().items()
+        }
+        return state_dict, mean_loss, local_scores
+
+
+def fedavg_aggregate(state_dicts, sample_counts, *, active_modules=None,
+                     module_param_map=None, fallback_state_dict=None):
+    """Slot-matched sample-count-weighted FedAvg over client state dicts.
+
+    Every distance module has a unique slot index.  A parameter owned by slot
+    ``s`` is updated 1-to-1 from those clients whose dispatched submodel
+    contains slot ``s`` (weighted by sample count); shared parameters
+    (BN/projection/etc.) are averaged across all clients.  If no selected
+    client contains slot ``s``, the server keeps its current value from
+    ``fallback_state_dict``.
+    """
+    if not state_dicts:
+        raise ValueError("Need at least one client state dict to aggregate")
+    total = float(sum(sample_counts))
+    if total <= 0:
+        raise ValueError("Total sample count must be positive")
+    n_clients = len(state_dicts)
+
+    aggregated = {}
+    reference = state_dicts[0]
+    for key, ref_tensor in reference.items():
+        owner_slot = module_param_map.get(key) if module_param_map else None
+        if owner_slot is not None and active_modules is not None:
+            participants = [
+                i for i in range(n_clients) if owner_slot in active_modules[i]
+            ]
+            if not participants:
+                if fallback_state_dict is None:
+                    raise ValueError(
+                        f"No active client owns slot {owner_slot} ({key!r}) and no fallback state was given"
+                    )
+                aggregated[key] = fallback_state_dict[key].detach().clone()
+                continue
+        else:
+            participants = list(range(n_clients))
+
+        counts = [float(sample_counts[i]) for i in participants]
+        participant_total = sum(counts)
+        if ref_tensor.is_floating_point():
+            acc = torch.zeros_like(ref_tensor, dtype=torch.float64)
+            for i, count in zip(participants, counts):
+                acc += state_dicts[i][key].detach().to(torch.float64) * (
+                    count / participant_total
+                )
+            aggregated[key] = acc.to(dtype=ref_tensor.dtype)
+        else:
+            dominant = participants[int(np.argmax(counts))]
+            aggregated[key] = state_dicts[dominant][key].detach().clone()
+    return aggregated
+
+
+class FedAvgServer:
+    """Server owning the global model and dispatching per-client submodels.
+
+    Each round the server decides (dynamically) which distance-module slots
+    each client trains, based on the client's memory budget and the registered
+    module-value algorithm, then dispatches that active-slot mask to the client.
+    Client updates are aggregated back slot-by-slot 1-to-1.
+    """
+
+    def __init__(
+        self,
+        csl,
+        memory_profile,
+        client_budgets,
+        value_algorithm,
+        knapsack_threshold=0.0,
+    ):
+        self.csl = csl
+        self.model = csl.model
+        self.profile = memory_profile
+        self.client_budgets = list(client_budgets)
+        self.value_algorithm = value_algorithm
+        self.knapsack_threshold = float(knapsack_threshold)
+        self.module_owner_map = module_param_owner_map(self.model)
+        self.all_module_indices = (
+            frozenset(stat.module.index for stat in memory_profile.stats)
+            if memory_profile is not None
+            else None
+        )
+        self._last_masks = {}
+        self.stateful_pruner = None
+        self.requires_client_scores = False
+        if self.profile is not None and value_algorithm in STATEFUL_PRUNING_ALGORITHMS:
+            pruner_cls = STATEFUL_PRUNING_ALGORITHMS[value_algorithm]
+            kwargs = {}
+            if value_algorithm == "knapsack_loss_dynamic":
+                kwargs["threshold"] = self.knapsack_threshold
+            self.stateful_pruner = pruner_cls(
+                self.profile, self.client_budgets, **kwargs
+            )
+            self.requires_client_scores = bool(
+                getattr(self.stateful_pruner, "requires_client_scores", False)
+            )
+
+    def transform(self, *args, **kwargs):
+        return self.csl.transform(*args, **kwargs)
+
+    def describe_slots(self, active_indices):
+        if active_indices is None or self.profile is None:
+            return "all"
+        stats_by_index = self.profile.stats_by_index
+        return ",".join(
+            f"{idx}:{stats_by_index[idx].module.dist_type}:L{stats_by_index[idx].module.length}"
+            for idx in sorted(active_indices)
+        )
+
+    def plan_submodel(self, client_id, round_idx):
+        """Dynamically choose and log the submodel slots dispatched to a client."""
+        if self.profile is None:
+            return None
+        budget_bytes = self.client_budgets[client_id]
+        if budget_bytes is None:
+            active = self.all_module_indices
+        elif self.stateful_pruner is not None:
+            active = frozenset(
+                self.stateful_pruner.plan_submodel(client_id, round_idx)
+            )
+        else:
+            active = frozenset(
+                select_active_modules(
+                    self.profile,
+                    budget_bytes,
+                    algorithm=self.value_algorithm,
+                    round_idx=round_idx,
+                    client_id=client_id,
+                )
+            )
+        previous = self._last_masks.get(client_id)
+        if previous is None or previous != active:
+            est_peak = self.profile.estimated_peak_bytes(active)
+            if budget_bytes is None:
+                print(
+                    f"[server] round {round_idx} client {client_id}: pruning disabled "
+                    f"(all {len(active)} modules active)",
+                    flush=True,
+                )
+            else:
+                action = "dispatch" if previous is None else "changed"
+                print(
+                    f"[server] round {round_idx} client {client_id}: {action} submodel "
+                    f"kept={len(active)}/{len(self.all_module_indices)} "
+                    f"budget={budget_bytes / MB:.2f} MB "
+                    f"est_peak={est_peak / MB:.2f} MB "
+                    f"kept_slots=[{self.describe_slots(active)}]",
+                    flush=True,
+                )
+        self._last_masks[client_id] = active
+        return active
+
+    def aggregate(self, local_states, local_counts, active_sets, fallback_state_dict):
+        if active_sets is not None and any(s is None for s in active_sets):
+            active_sets = None
+        return fedavg_aggregate(
+            local_states,
+            local_counts,
+            active_modules=active_sets,
+            module_param_map=self.module_owner_map,
+            fallback_state_dict=fallback_state_dict,
+        )
+
+    def observe_round(self, round_idx, client_masks, client_scores, client_counts):
+        """Feed one round's dispatches/scores back to stateful pruning algorithms."""
+        if self.stateful_pruner is not None:
+            self.stateful_pruner.observe_round(
+                round_idx, client_masks, client_scores, client_counts
+            )
+
+
+# ---------------------------------------------------------------------------
+# Downstream evaluation on frozen global representation
+# ---------------------------------------------------------------------------
+
+def _encode_labels(y_train, y_test):
+    y_train = np.asarray(y_train)
+    y_test = np.asarray(y_test)
+    classes = np.unique(y_train)
+    class_to_idx = {int(c): i for i, c in enumerate(classes.tolist())}
+    y_train_enc = np.asarray([class_to_idx[int(c)] for c in y_train.tolist()], dtype=np.int64)
+    y_test_enc = np.asarray([class_to_idx[int(c)] for c in y_test.tolist()], dtype=np.int64)
+    return y_train_enc, y_test_enc, len(classes)
+
+
+def linear_probe_eval(x_train, x_test, y_train, y_test, *, lr=1e-3, wd=1e-4,
+                      batch_size=256, max_epoch=200, seed=42, device="cpu"):
+    """Frozen representation + single linear head (matches parent project)."""
+    torch_rng_state = torch.get_rng_state()
+    try:
+        torch.manual_seed(int(seed))
+        x_train_t = torch.as_tensor(np.asarray(x_train), dtype=torch.float32)
+        x_test_t = torch.as_tensor(np.asarray(x_test), dtype=torch.float32)
+        y_train_enc, y_test_enc, num_classes = _encode_labels(y_train, y_test)
+        y_train_t = torch.as_tensor(y_train_enc, dtype=torch.long)
+        y_test_t = torch.as_tensor(y_test_enc, dtype=torch.long)
+
+        device = torch.device(device)
+        probe = nn.Linear(x_train_t.shape[1], num_classes).to(device)
+        optimizer = optim.Adam(probe.parameters(), lr=float(lr), weight_decay=float(wd))
+        criterion = nn.CrossEntropyLoss()
+        scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode="min", factor=0.5,
+            patience=max(10, int(max_epoch) // 10), min_lr=1e-4,
+        )
+
+        eff_bs = max(4, min(int(batch_size), int(x_train_t.shape[0])))
+        loader = torch.utils.data.DataLoader(
+            torch.utils.data.TensorDataset(x_train_t, y_train_t),
+            batch_size=eff_bs, shuffle=True, drop_last=False,
+        )
+
+        def accuracy(x_tensor, y_tensor):
+            probe.eval()
+            preds = []
+            eval_loader = torch.utils.data.DataLoader(
+                torch.utils.data.TensorDataset(x_tensor, y_tensor),
+                batch_size=max(4, min(int(batch_size), int(x_tensor.shape[0]))),
+                shuffle=False, drop_last=False,
+            )
+            with torch.no_grad():
+                for xb, _ in eval_loader:
+                    logits = probe(xb.to(device))
+                    preds.append(torch.argmax(logits, dim=1).cpu())
+            return float(accuracy_score(y_tensor.numpy(), torch.cat(preds).numpy()))
+
+        best_metric = -1.0
+        best_state = {k: v.detach().clone() for k, v in probe.state_dict().items()}
+        for _ in range(int(max_epoch)):
+            probe.train()
+            epoch_losses = []
+            for xb, yb in loader:
+                xb = xb.to(device)
+                yb = yb.to(device)
+                loss = criterion(probe(xb), yb)
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+                epoch_losses.append(float(loss.detach().cpu()))
+            scheduler.step(float(np.mean(epoch_losses)) if epoch_losses else 0.0)
+            train_acc = accuracy(x_train_t, y_train_t)
+            if train_acc >= best_metric:
+                best_metric = train_acc
+                best_state = {k: v.detach().clone() for k, v in probe.state_dict().items()}
+
+        probe.load_state_dict(best_state)
+        train_acc = accuracy(x_train_t, y_train_t)
+        test_acc = accuracy(x_test_t, y_test_t)
+        return train_acc, test_acc
+    finally:
+        torch.set_rng_state(torch_rng_state)
+
+
+def svm_eval(x_train, x_test, y_train, y_test, c_grid=None):
+    """SVM downstream evaluation (same protocol as standalone UEA.py)."""
+    if c_grid is None:
+        c_grid = [10 ** i for i in range(-4, 5)]
+    y_train = np.asarray(y_train)
+    y_test = np.asarray(y_test)
+
+    _, counts = np.unique(y_train, return_counts=True)
+    cv = int(min(5, counts.min()))
+    best_c = float(c_grid[len(c_grid) // 2])
+    best_score = -1.0
+    if cv >= 2:
+        for C in c_grid:
+            clf = SVC(C=float(C), random_state=42)
+            try:
+                score = float(cross_val_score(clf, x_train, y_train, cv=cv).mean())
+            except Exception:
+                score = -1.0
+            if score > best_score:
+                best_score = score
+                best_c = float(C)
+    clf = SVC(C=best_c, random_state=42)
+    clf.fit(x_train, y_train)
+    return (
+        float(accuracy_score(clf.predict(x_train), y_train)),
+        float(accuracy_score(clf.predict(x_test), y_test)),
+    )
+
+
+def evaluate_global_model(args, server, data, use_cuda):
+    X_train, y_train, X_test, y_test = data
+    transformation = server.transform(
+        X_train, result_type="numpy", normalize=True, batch_size=512
+    )
+    transformation_test = server.transform(
+        X_test, result_type="numpy", normalize=True, batch_size=512
+    )
+
+    # Same preprocessing as CSL UEA.py and the parent project evaluation.
+    scaler = RobustScaler()
+    transformation = scaler.fit_transform(transformation)
+    transformation_test = scaler.transform(transformation_test)
+
+    metrics = {}
+    if args.eval_method in ("linear", "both"):
+        train_acc, test_acc = linear_probe_eval(
+            transformation,
+            transformation_test,
+            y_train,
+            y_test,
+            lr=args.probe_lr,
+            wd=args.probe_wd,
+            batch_size=args.probe_batch_size,
+            max_epoch=args.probe_epochs,
+            seed=42,
+            device="cuda" if use_cuda else "cpu",
+        )
+        metrics["linear_train_acc"] = train_acc
+        metrics["linear_test_acc"] = test_acc
+    if args.eval_method in ("svm", "both"):
+        train_acc, test_acc = svm_eval(
+            transformation, transformation_test, y_train, y_test
+        )
+        metrics["svm_train_acc"] = train_acc
+        metrics["svm_test_acc"] = test_acc
+    return metrics
+
+
+def format_metrics(metrics):
+    if not metrics:
+        return "eval=skipped"
+    parts = []
+    if "linear_test_acc" in metrics:
+        parts.append(
+            f"linear_probe train={metrics['linear_train_acc']:.4f} "
+            f"test={metrics['linear_test_acc']:.4f}"
+        )
+    if "svm_test_acc" in metrics:
+        parts.append(
+            f"svm train={metrics['svm_train_acc']:.4f} "
+            f"test={metrics['svm_test_acc']:.4f}"
+        )
+    return " | ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Distance-module memory profiling & per-client pruning
+# ---------------------------------------------------------------------------
+
+def parse_memory_budgets(spec, num_clients):
+    """Parse scalar or per-client GB budgets into bytes (None disables pruning)."""
+    if spec is None:
+        return [None] * num_clients
+    raw = [part.strip() for part in str(spec).split(",") if part.strip()]
+    if len(raw) not in (1, num_clients):
+        raise ValueError(
+            f"--memory-budget expects 1 value or {num_clients} comma-separated "
+            f"values, got {spec!r}"
+        )
+    values = [float(part) for part in raw]
+    if any(value <= 0 for value in values):
+        raise ValueError("--memory-budget values must be positive (used as GB)")
+    if len(values) == 1:
+        values *= num_clients
+    return [int(round(value * 1024 ** 3)) for value in values]
+
+
+def print_memory_profile(profile: ModuleMemoryProfile, batch_size: int):
+    estimated_full = profile.estimated_peak_bytes(
+        [module.index for module in profile.modules]
+    )
+    print(
+        f"[profile] distance-module peaks on reference batch={batch_size} "
+        f"(measured_full_step_peak={profile.full_step_peak_bytes / MB:.2f} MB, "
+        f"mast_estimated_full_peak={estimated_full / MB:.2f} MB, "
+        f"pre_forward={profile.pre_forward_bytes / MB:.2f} MB)",
+        flush=True,
+    )
+    print(
+        f"{'dist':<10} {'length':>6} {'num_sh':>6} "
+        f"{'fwd_peak_MB':>12} {'bwd_peak_MB':>12} "
+        f"{'retain_MB':>10} {'param_MB':>9}",
+        flush=True,
+    )
+    for stat in profile.stats:
+        module = stat.module
+        print(
+            f"{module.dist_type:<10} {module.length:>6} {module.num_shapelets:>6} "
+            f"{stat.forward_peak_bytes / MB:>12.3f} "
+            f"{stat.backward_peak_bytes / MB:>12.3f} "
+            f"{stat.retained_bytes / MB:>10.2f} "
+            f"{stat.param_bytes / MB:>9.4f}",
+            flush=True,
+        )
+
+
+# ---------------------------------------------------------------------------
+# CLI / main training loop
+# ---------------------------------------------------------------------------
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Pure FedAvg training for standalone CSL (UEA classification)"
+    )
+    parser.add_argument("dataset", help="UEA dataset name")
+    parser.add_argument("--dataset-path", default="./Multivariate_ts")
+    parser.add_argument("-s", "--seed", default=42, type=int, help="random seed")
+
+    # CSL local-objective hyperparameters (same names/defaults as UEA.py).
+    parser.add_argument("-T", "--temperature", default=0.1, type=float, help="InfoNCE temperature")
+    parser.add_argument("-l", "--lmd", default=1e-2, type=float, help="multi-scale alignment weight (CCA)")
+    parser.add_argument("-ls", "--lmd-s", dest="lmd_s", default=1.0, type=float, help="SDL weight")
+    parser.add_argument("-a", "--cov-alpha", dest="cov_alpha", default=0.5, type=float,
+                        help="CSL covariance matrix decay (legacy UEA.py --alpha)")
+    parser.add_argument("-d", "--dist-measure", default="mix", type=str,
+                        choices=["mix", "euclidean", "cosine", "cross-correlation"])
+    parser.add_argument("--num-shapelets", default=40, type=int,
+                        help="number of shapelets per length scale")
+    parser.add_argument("-r", "--resize", default=0, type=int,
+                        help="resize series length (0 = keep original)")
+    parser.add_argument("-b", "--batch-size", default=8, type=int,
+                        help="local client batch size")
+    parser.add_argument("--lr", default=0.01, type=float, help="local SGD learning rate")
+    parser.add_argument("--wd", default=0.0, type=float,
+                        help="local SGD weight decay (pure FedAvg baseline: 0)")
+    parser.add_argument("--momentum", default=0.0, type=float,
+                        help="local SGD momentum (pure FedAvg baseline: 0)")
+
+    # Federated settings.
+    parser.add_argument("--num-clients", default=3, type=int)
+    parser.add_argument("--rounds", default=200, type=int, help="number of FedAvg rounds")
+    parser.add_argument("--local-epochs", default=1, type=int,
+                        help="local CSL epochs per client per round")
+    parser.add_argument("--frac", default=1.0, type=float,
+                        help="fraction of clients sampled each round")
+    parser.add_argument("--partition", default="dirichlet", choices=["dirichlet", "iid"],
+                        help="client data partition (default label-skew Dirichlet)")
+    parser.add_argument("--dirichlet-alpha", dest="dirichlet_alpha", default=0.1, type=float,
+                        help="Dirichlet concentration for non-IID partition")
+    parser.add_argument("--min-client-samples", dest="min_client_samples", default=2, type=int,
+                        help="minimum samples per client (must be >= 2 for BatchNorm)")
+
+    parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
+
+    # Distance-module memory constraint & pruning.
+    parser.add_argument("--memory-budget", default=None,
+                        help="per-client GPU memory budget in GB (scalar, or "
+                             "comma-separated list with one value per client); "
+                             "None disables pruning")
+    parser.add_argument("--value-algorithm", "--prune-strategy", dest="value_algorithm",
+                        default="large_scale_first",
+                        choices=ALL_PRUNING_ALGORITHMS,
+                        help="distance-module pruning algorithm used by the server "
+                             "to choose each client's pruned submodel")
+    parser.add_argument("--knapsack-threshold", type=float, default=0.0,
+                        help="tau threshold for knapsack_loss_dynamic: A-pool slots "
+                             "need global score > tau to be packed")
+
+    # Evaluation settings.
+    parser.add_argument("--eval-method", default="linear",
+                        choices=["linear", "svm", "both", "none"],
+                        help="downstream evaluation protocol (default frozen linear probe)")
+    parser.add_argument("--eval-every", default=10, type=int,
+                        help="evaluate every N rounds (0 = only final round)")
+    parser.add_argument("--probe-lr", default=1e-3, type=float)
+    parser.add_argument("--probe-wd", default=1e-4, type=float)
+    parser.add_argument("--probe-epochs", default=200, type=int)
+    parser.add_argument("--probe-batch-size", default=256, type=int)
+
+    parser.add_argument("--save-dir", default=None,
+                        help="optional directory for metrics.csv / config / final model")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+
+    if args.rounds < 1:
+        raise ValueError("--rounds must be >= 1")
+    if args.local_epochs < 1:
+        raise ValueError("--local-epochs must be >= 1")
+    if args.num_clients < 1:
+        raise ValueError("--num-clients must be >= 1")
+    if not (0.0 < args.frac <= 1.0):
+        raise ValueError("--frac must be in (0, 1]")
+    if args.partition == "dirichlet" and args.dirichlet_alpha <= 0:
+        raise ValueError("--dirichlet-alpha must be > 0")
+    if args.batch_size < 2:
+        raise ValueError("--batch-size must be >= 2 (BatchNorm requires batch size >= 2)")
+    if args.min_client_samples < 2:
+        raise ValueError("--min-client-samples must be >= 2 (BatchNorm requires batch size >= 2)")
+
+    if args.device == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("--device cuda requested but CUDA is not available")
+    if args.device == "cpu":
+        use_cuda = False
+    elif args.device == "cuda":
+        use_cuda = True
+    else:
+        use_cuda = torch.cuda.is_available()
+
+    client_budgets = parse_memory_budgets(args.memory_budget, args.num_clients)
+    if any(budget is not None for budget in client_budgets) and not use_cuda:
+        raise RuntimeError(
+            "--memory-budget requires CUDA: distance-module memory profiling is CUDA-only"
+        )
+
+    if args.wd != 0.0 or args.momentum != 0.0:
+        print(
+            "[warn] Pure FedAvg protocol expects --wd 0 and --momentum 0 "
+            f"(got wd={args.wd}, momentum={args.momentum}).",
+            flush=True,
+        )
+
+    set_seed(args.seed)
+    rng = np.random.default_rng(args.seed)
+
+    X_train, y_train, X_test, y_test = TSC_multivariate_data_loader(
+        args.dataset_path, args.dataset
+    )
+    X_train = z_normalize(X_train).astype(np.float32)
+    X_test = z_normalize(X_test).astype(np.float32)
+
+    if args.resize > 0:
+        reset_seed = args.seed
+        X_train = tsaug.Resize(size=args.resize, seed=reset_seed).augment(
+            X_train.swapaxes(-1, -2)
+        ).swapaxes(-1, -2).astype(np.float32)
+        X_test = tsaug.Resize(size=args.resize, seed=reset_seed).augment(
+            X_test.swapaxes(-1, -2)
+        ).swapaxes(-1, -2).astype(np.float32)
+
+    num_classes = int(len(set(y_train.tolist())))
+    n_ts, n_channels, len_ts = X_train.shape
+    shapelets_size_and_len = {
+        int(i): int(args.num_shapelets)
+        for i in np.linspace(
+            min(128, max(3, int(0.1 * len_ts))), int(0.8 * len_ts), 8, dtype=int
+        )
+    }
+
+    partitions = build_client_partitions(y_train, args, rng)
+
+    print(
+        f"[config] dataset={args.dataset} n_train={n_ts} channels={n_channels} "
+        f"len={len_ts} classes={num_classes}",
+        flush=True,
+    )
+    print(
+        f"[config] pure FedAvg: clients={args.num_clients} rounds={args.rounds} "
+        f"local_epochs={args.local_epochs} frac={args.frac} "
+        f"partition={args.partition}"
+        + (f"(alpha={args.dirichlet_alpha})" if args.partition == "dirichlet" else "")
+        + f" lr={args.lr} wd={args.wd} momentum={args.momentum} "
+        f"batch_size={args.batch_size} dist_measure={args.dist_measure} "
+        f"value_algorithm={args.value_algorithm}",
+        flush=True,
+    )
+    print(
+        f"[config] CSL local objective: T={args.temperature} lmd={args.lmd} "
+        f"lmd_s={args.lmd_s} cov_alpha={args.cov_alpha} "
+        f"shapelets={shapelets_size_and_len}",
+        flush=True,
+    )
+    for cid, idcs in enumerate(partitions):
+        counts = np.bincount(y_train[idcs].astype(np.int64), minlength=num_classes)
+        print(
+            f"[data] client {cid}: n={len(idcs)} class_counts={counts.tolist()}",
+            flush=True,
+        )
+
+    def make_csl():
+        return LearningShapeletsCL(
+            shapelets_size_and_len=shapelets_size_and_len,
+            in_channels=n_channels,
+            num_classes=num_classes,
+            loss_func=nn.CrossEntropyLoss(),
+            to_cuda=use_cuda,
+            verbose=0,
+            dist_measure=args.dist_measure,
+            l3=args.lmd,
+            l4=args.lmd_s,
+            T=args.temperature,
+            alpha=args.cov_alpha,
+            is_ddp=False,
+            checkpoint=False,
+            seed=args.seed,
+        )
+
+    memory_profile = None
+    if use_cuda:
+        profile_batch_size = min(args.batch_size, len(X_train))
+        with preserve_rng_state():
+            profile_csl = make_csl()
+            profile_batch = torch.as_tensor(
+                X_train[:profile_batch_size], dtype=torch.float32
+            )
+            memory_profile = profile_distance_module_memory(profile_csl, profile_batch)
+            del profile_csl
+            torch.cuda.empty_cache()
+        print_memory_profile(memory_profile, profile_batch_size)
+    else:
+        print(
+            "[profile] CUDA unavailable; distance-module memory profiling skipped",
+            flush=True,
+        )
+
+    server = FedAvgServer(
+        make_csl(),
+        memory_profile=memory_profile,
+        client_budgets=client_budgets,
+        value_algorithm=args.value_algorithm,
+        knapsack_threshold=args.knapsack_threshold,
+    )
+    clients = [
+        FedAvgClient(
+            client_id=cid,
+            X=X_train[idcs],
+            y=y_train[idcs],
+            csl=make_csl(),
+            lr=args.lr,
+            momentum=args.momentum,
+            weight_decay=args.wd,
+        )
+        for cid, idcs in enumerate(partitions)
+    ]
+
+    save_dir = args.save_dir
+    metrics_fh = None
+    metrics_writer = None
+    fieldnames = [
+        "round",
+        "avg_loss",
+        "linear_train_acc",
+        "linear_test_acc",
+        "svm_train_acc",
+        "svm_test_acc",
+    ]
+    if save_dir:
+        os.makedirs(save_dir, exist_ok=True)
+        with open(os.path.join(save_dir, "config.json"), "w", encoding="utf-8") as fh:
+            json.dump(vars(args), fh, indent=2)
+        metrics_fh = open(os.path.join(save_dir, "metrics.csv"), "w", newline="", encoding="utf-8")
+        metrics_writer = csv.DictWriter(metrics_fh, fieldnames=fieldnames)
+        metrics_writer.writeheader()
+        metrics_fh.flush()
+
+    def record_metrics(round_idx, avg_loss, metrics):
+        row = {"round": round_idx, "avg_loss": avg_loss}
+        for key in fieldnames[2:]:
+            row[key] = metrics.get(key, "")
+        if metrics_writer is not None:
+            metrics_writer.writerow(row)
+            metrics_fh.flush()
+
+    data = (X_train, y_train, X_test, y_test)
+    last_metrics = {}
+    last_loss = float("nan")
+    try:
+        # Initial evaluation (round 0), mirroring standalone UEA.py epoch 0.
+        if args.eval_method != "none":
+            last_metrics = evaluate_global_model(args, server, data, use_cuda)
+            print(f"[eval round 0] {format_metrics(last_metrics)}", flush=True)
+            record_metrics(0, "", last_metrics)
+
+        num_selected = max(1, int(round(args.frac * args.num_clients)))
+        num_selected = min(num_selected, args.num_clients)
+
+        for round_idx in range(1, args.rounds + 1):
+            if args.frac >= 1.0:
+                selected = list(range(args.num_clients))
+            else:
+                selected = sorted(
+                    int(c) for c in rng.choice(args.num_clients, size=num_selected, replace=False)
+                )
+
+            global_state = {
+                k: v.detach().clone() for k, v in server.model.state_dict().items()
+            }
+
+            # Server dynamically decides each client's pruned submodel slots
+            # for this round and dispatches them.
+            dispatch_masks = {
+                cid: server.plan_submodel(cid, round_idx) for cid in selected
+            }
+
+            local_states = []
+            local_counts = []
+            local_losses = []
+            local_scores = []
+            for cid in selected:
+                client = clients[cid]
+                state, loss, scores = client.local_train(
+                    global_state,
+                    dispatch_masks[cid],
+                    local_epochs=args.local_epochs,
+                    batch_size=args.batch_size,
+                    round_idx=round_idx,
+                    collect_module_scores=server.requires_client_scores,
+                )
+                local_states.append(state)
+                local_counts.append(client.n_samples)
+                local_losses.append(loss)
+                local_scores.append(scores)
+
+            server.observe_round(
+                round_idx,
+                [dispatch_masks[cid] for cid in selected],
+                local_scores,
+                local_counts,
+            )
+
+            # Pure FedAvg server step: weighted averaging matched slot-by-slot
+            # 1-to-1 to each distance module's index.
+            aggregated = server.aggregate(
+                local_states,
+                local_counts,
+                [dispatch_masks[cid] for cid in selected],
+                global_state,
+            )
+            server.model.load_state_dict(aggregated)
+
+            total_count = float(sum(local_counts))
+            last_loss = float(
+                sum(l * n for l, n in zip(local_losses, local_counts)) / total_count
+            )
+
+            should_eval = (
+                args.eval_method != "none"
+                and (
+                    round_idx == args.rounds
+                    or (args.eval_every > 0 and round_idx % args.eval_every == 0)
+                )
+            )
+            round_metrics = {}
+            if should_eval:
+                round_metrics = evaluate_global_model(args, server, data, use_cuda)
+                last_metrics = round_metrics
+                print(
+                    f"[round {round_idx}/{args.rounds}] avg_loss={last_loss:.4f} "
+                    f"selected={selected} | {format_metrics(round_metrics)}",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[round {round_idx}/{args.rounds}] avg_loss={last_loss:.4f} "
+                    f"selected={selected}",
+                    flush=True,
+                )
+            record_metrics(round_idx, last_loss, round_metrics)
+
+        if save_dir:
+            final_state = {
+                k: v.detach().cpu() for k, v in server.model.state_dict().items()
+            }
+            checkpoint = {
+                "state_dict": final_state,
+                "shapelets_size_and_len": shapelets_size_and_len,
+                "in_channels": int(n_channels),
+                "num_classes": int(num_classes),
+                "args": vars(args),
+            }
+            torch.save(checkpoint, os.path.join(save_dir, "fedavg_model.pt"))
+            print(f"[save] wrote {os.path.join(save_dir, 'fedavg_model.pt')}", flush=True)
+
+        print(
+            f"[done] rounds={args.rounds} final_avg_loss={last_loss:.4f} "
+            f"{format_metrics(last_metrics)}",
+            flush=True,
+        )
+    finally:
+        if metrics_fh is not None:
+            metrics_fh.close()
+
+    return server, clients, last_metrics
+
+
+if __name__ == "__main__":
+    main()

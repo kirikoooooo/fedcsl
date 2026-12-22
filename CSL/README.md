@@ -1,0 +1,103 @@
+# Official Implementation of the Contrastive Shapelet Learning (CSL) Approach for General-purpose Unsupervised (Self-supervised) Multivariate Time Series Representation Learning
+
+## Requirements
+* Python3.x
+* Pytorch
+* Numpy
+* Sklearn
+* tslearn
+* tsaug
+
+## Datasets
+We use the 30 datasets from UEA archive and four anomaly detection datasets in this study.
+
+* [UEA Archive](http://www.timeseriesclassification.com/)
+
+* [Soil Moisture Active Passive satellite (SMAP)
+and Mars Science Laboratory rover (SML) datasets](https://dl.acm.org/doi/10.1145/3219819.3219845)
+
+* [Server Machine
+Dataset, SMD](https://dl.acm.org/doi/10.1145/3292500.3330672)
+
+* [Application Server Dataset, ASD](https://dl.acm.org/doi/10.1145/3447548.3467075)
+
+The UEA datasets should be in the "Multivariate_ts/" folder with the structure `Multivariate_ts/[dataset_name]/[dataset_name]_TRAIN.ts` and `Multivariate_ts/[dataset_name]/[dataset_name]_TEST.ts`.
+
+For SMAP and MSL datasets, create a folder named `SMAP&MSL` under 'AD_data/', and put the `.npy` data files into `AD_data/SMAP&MSL/`.
+
+Similarly, to test SMD and ASD datasets, create a folder named `SMD&ASD` under 'AD_data/' then put the data files of `.pkl` into the folder `AD_data/SMD&ASD/`.
+
+
+## Usage
+
+### Commands for CSL
+
+To evaluate the UEA datasets using the commands:
+
+Classification:
+
+`python UEA.py [dataset_name]`
+
+Clustering:
+
+`python UEA.py [dataset_name] --task clustering`
+
+For anomaly detection, use the following command:
+
+`python CSL_AD.py [dataset_name] --window-size [window-size]`
+
+Use `-h` or `--help` option for the detailed messages of the other options, such as the hyper-parameters and the random seed.
+
+### Pure FedAvg training: `fedavg_train.py`
+
+`python fedavg_train.py [dataset_name]` trains CSL with plain federated averaging:
+
+* The local objective is the unchanged CSL self-supervised loss in `train.py`
+  (local InfoNCE + CCA + SDL). Each client trains only on its own partition.
+* The server only performs sample-count-weighted averaging of client model
+  parameters / BatchNorm buffers. There is no server teacher, global
+  contrastive loss, server optimizer/momentum, or covariance-buffer sharing.
+* Defaults: `--num-clients 3 --rounds 200 --local-epochs 1 --frac 1.0
+  --partition dirichlet --dirichlet-alpha 0.1`, SGD `--lr 0.01` with
+  `--wd 0 --momentum 0`.
+* Default downstream evaluation is a frozen linear probe
+  (`--eval-method linear`, evaluated every `--eval-every 10` rounds plus the
+  final round; `svm`/`both` available, `none` skips evaluation).
+* Distance-module memory profiling (CUDA): on startup, each
+  `(distance type, shapelet length)` block's peak memory is measured
+  MAST-style on a reference batch and printed as a table (forward/backward
+  peaks and parameter memory).
+* Optional per-client local pruning (`--memory-budget` in GB; scalar or
+  comma-separated per-client budgets): the **server** decides each client's
+  pruned submodel from its memory budget and a registered module-value
+  algorithm (`--value-algorithm`, alias `--prune-strategy`; default
+  `large_scale_first`, also `small_scale_first` and stateful
+  `knapsack_loss_dynamic` with `--knapsack-threshold` tau), dynamically re-planning every round and dispatching the
+  active distance-module slot indices to the client.  Every distance module
+  has a unique slot index; FedAvg aggregates each module's parameters back to
+  the same slot 1-to-1 across clients whose submodel contains it.  New value
+  algorithms plug in via `register_module_value_algorithm` in
+  `distance_module.py`.  Peak memory for any active module subset is predicted
+  with MAST's retained-activation formulas (`M_e/M_c/M_x`) plus a lifetime
+  simulation over the two-view q/k forward and backward passes; pruned modules
+  are skipped in the local forward and excluded from that client's FedAvg
+  contribution, while shared parameters (BN/projection) are averaged normally.
+* Use `--save-dir DIR` to write `config.json`, per-round `metrics.csv`, and the
+  final `fedavg_model.pt`.
+
+Examples:
+
+```bash
+python fedavg_train.py BasicMotions --num-clients 3 --rounds 200
+python fedavg_train.py Cricket --partition iid --eval-method both --save-dir ./log/cricket_fedavg
+python fedavg_train.py BasicMotions --memory-budget 0.026,0.028,0.030
+python fedavg_train.py UWaveGestureLibrary --memory-budget 0.075 \
+  --value-algorithm knapsack_loss_dynamic --knapsack-threshold 0.0
+```
+
+See `fedavg_pruning_experiments.md` for the distance-module pruning experiment log
+(datasets, protocols, accuracy / memory / timing tables, and observations).
+
+### New: Efficient and memory-aware activation checkpointing is now supported using our MAST planner 
+
+* [MAST](https://github.com/real2fish/CSL/tree/main/MAST)

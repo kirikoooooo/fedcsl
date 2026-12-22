@@ -149,98 +149,97 @@ class LearningShapeletsCL:
         num_shapelet_per_length = self.num_shapelets // num_shapelet_lengths
         
         
-        with torch.autograd.set_detect_anomaly(True):
-            q = self.model(x_q, optimize=None, masking=False)
+        q = self.model(x_q, optimize=None, masking=False)
             
            
             
-            k = self.model(x_k, optimize=None, masking=False)
+        k = self.model(x_k, optimize=None, masking=False)
           
             
             
             
             
             
-            q = nn.functional.normalize(q, dim=1)
-            k = nn.functional.normalize(k, dim=1)
-            logits = torch.einsum('nc,ck->nk', [q, k.t()])
+        q = nn.functional.normalize(q, dim=1)
+        k = nn.functional.normalize(k, dim=1)
+        logits = torch.einsum('nc,ck->nk', [q, k.t()])
+        logits /= self.T
+        labels = torch.arange(q.shape[0], dtype=torch.long)
+            
+            
+        if self.to_cuda:
+            labels = labels.cuda()
+            
+            
+        loss = self.loss_func(logits, labels)     
+            
+            
+        q_sum = None
+        q_square_sum = None
+            
+            
+        k_sum = None
+        k_square_sum = None
+            
+        loss_sdl = 0
+        c_normalising_factor_q = self.alpha * c_normalising_factor_q + 1
+            
+        c_normalising_factor_k = self.alpha * c_normalising_factor_k + 1
+        #print(q.shape)
+        for length_i in range(num_shapelet_lengths):
+            qi = q[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
+            ki = k[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
+                
+            logits = torch.einsum('nc,ck->nk', [nn.functional.normalize(qi, dim=1), nn.functional.normalize(ki, dim=1).t()])
             logits /= self.T
-            labels = torch.arange(q.shape[0], dtype=torch.long)
-            
-            
-            if self.to_cuda:
-                labels = labels.cuda()
-            
-            
-            loss = self.loss_func(logits, labels)     
-            
-            
-            q_sum = None
-            q_square_sum = None
-            
-            
-            k_sum = None
-            k_square_sum = None
-            
-            loss_sdl = 0
-            c_normalising_factor_q = self.alpha * c_normalising_factor_q + 1
-            
-            c_normalising_factor_k = self.alpha * c_normalising_factor_k + 1
-            #print(q.shape)
-            for length_i in range(num_shapelet_lengths):
-                qi = q[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
-                ki = k[:, length_i * num_shapelet_per_length: (length_i + 1) * num_shapelet_per_length]
-                
-                logits = torch.einsum('nc,ck->nk', [nn.functional.normalize(qi, dim=1), nn.functional.normalize(ki, dim=1).t()])
-                logits /= self.T
-                #print(logits)
-                loss += self.loss_func(logits, labels)
+            #print(logits)
+            loss += self.loss_func(logits, labels)
                 
                 
-                if q_sum == None:
-                    q_sum = qi
-                    q_square_sum = qi * qi
-                else:
-                    q_sum = q_sum + qi
-                    q_square_sum = q_square_sum + qi * qi
+            if q_sum == None:
+                q_sum = qi
+                q_square_sum = qi * qi
+            else:
+                q_sum = q_sum + qi
+                q_square_sum = q_square_sum + qi * qi
                     
-                C_mini_q = torch.matmul(qi.t(), qi) / (qi.shape[0] - 1)
-                C_accu_t_q = self.alpha * C_accu_q[length_i] + C_mini_q
-                C_appx_q = C_accu_t_q / c_normalising_factor_q
-                loss_sdl += torch.norm(C_appx_q.flatten()[:-1].view(C_appx_q.shape[0] - 1, C_appx_q.shape[0] + 1)[:, 1:], 1).sum()
-                #print(length_i)
-                C_accu_q[length_i] = C_accu_t_q.detach()
+            C_mini_q = torch.matmul(qi.t(), qi) / (qi.shape[0] - 1)
+            C_accu_t_q = self.alpha * C_accu_q[length_i] + C_mini_q
+            C_appx_q = C_accu_t_q / c_normalising_factor_q
+            loss_sdl += torch.norm(C_appx_q.flatten()[:-1].view(C_appx_q.shape[0] - 1, C_appx_q.shape[0] + 1)[:, 1:], 1).sum()
+            #print(length_i)
+            C_accu_q[length_i] = C_accu_t_q.detach()
                 
-                if k_sum == None:
-                    k_sum = ki
-                    k_square_sum = ki * ki
-                else:
-                    k_sum = k_sum + ki
-                    k_square_sum = k_square_sum + ki * ki
+            if k_sum == None:
+                k_sum = ki
+                k_square_sum = ki * ki
+            else:
+                k_sum = k_sum + ki
+                k_square_sum = k_square_sum + ki * ki
                     
-                C_mini_k = torch.matmul(ki.t(), ki) / (ki.shape[0] - 1)
-                C_accu_t_k = self.alpha * C_accu_k[length_i] + C_mini_k
-                C_appx_k = C_accu_t_k / c_normalising_factor_k
-                loss_sdl += torch.norm(C_appx_k.flatten()[:-1].view(C_appx_k.shape[0] - 1, C_appx_k.shape[0] + 1)[:, 1:], 1).sum()
-                #print(length_i)
-                C_accu_k[length_i] = C_accu_t_k.detach()
+            C_mini_k = torch.matmul(ki.t(), ki) / (ki.shape[0] - 1)
+            C_accu_t_k = self.alpha * C_accu_k[length_i] + C_mini_k
+            C_appx_k = C_accu_t_k / c_normalising_factor_k
+            loss_sdl += torch.norm(C_appx_k.flatten()[:-1].view(C_appx_k.shape[0] - 1, C_appx_k.shape[0] + 1)[:, 1:], 1).sum()
+            #print(length_i)
+            C_accu_k[length_i] = C_accu_t_k.detach()
                 
                 
                 
                 
                 
             
-            loss_cca = 0.5 * torch.sum(q_square_sum - q_sum * q_sum / num_shapelet_lengths) + 0.5 * torch.sum(k_square_sum - k_sum * k_sum / num_shapelet_lengths)
+        loss_cca = 0.5 * torch.sum(q_square_sum - q_sum * q_sum / num_shapelet_lengths) + 0.5 * torch.sum(k_square_sum - k_sum * k_sum / num_shapelet_lengths)
             
             
-            loss += self.l3 * (loss_cca + self.l4 * loss_sdl) 
+        loss += self.l3 * (loss_cca + self.l4 * loss_sdl) 
             
               
                     
                     
-            self.optimizer.zero_grad()
-            loss.backward()
-            self.optimizer.step()
+        self.optimizer.zero_grad()
+        loss.backward()
+        self.optimizer.step()
         
         
         return [loss.item(), 0, loss_cca.item(), loss_sdl.item(), 0], C_accu_q, c_normalising_factor_q, C_accu_k, c_normalising_factor_k

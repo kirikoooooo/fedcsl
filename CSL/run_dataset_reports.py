@@ -248,7 +248,7 @@ def format_md(dataset, data_info, dataset_cfg, profile, budgets, results, cache_
         f"--partition {dataset_cfg['partition']} --dirichlet-alpha {dataset_cfg['dirichlet_alpha']} "
         f"--rounds {dataset_cfg['rounds']} --local-epochs {dataset_cfg['local_epochs']} "
         f"--batch-size {dataset_cfg['batch_size']} --memory-budget {b0/1024**3:.4f} "
-        f"--value-algorithm {alg0} --eval-method linear --eval-every 0 --probe-epochs 200 --seed {dataset_cfg['seed']}"
+        f"--value-algorithm {alg0} --eval-method linear --eval-every 10 --probe-epochs 200 --seed {dataset_cfg['seed']}"
     )
     lines.append("```")
     lines.append("")
@@ -322,7 +322,7 @@ def run_dataset(dataset, algorithms, rounds, status_fh):
         "--batch-size", str(cfg["batch_size"]),
         "--seed", str(cfg["seed"]),
         "--eval-method", "linear",
-        "--eval-every", "0",
+        "--eval-every", "10",
         "--probe-epochs", "200",
     ]
 

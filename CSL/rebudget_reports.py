@@ -201,7 +201,7 @@ def rebudget_dataset(dataset):
         "--batch-size", str(cfg["batch_size"]),
         "--seed", str(cfg["seed"]),
         "--eval-method", "linear",
-        "--eval-every", "0",
+        "--eval-every", "10",
         "--probe-epochs", "200",
     ]
 

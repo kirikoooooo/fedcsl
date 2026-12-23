@@ -30,6 +30,9 @@ Similarly, to test SMD and ASD datasets, create a folder named `SMD&ASD` under '
 
 ## Usage
 
+> **Note:** Training must only be run with `lr=0.01` and `bs=8`
+> (`--lr 0.01 --batch-size 8`); do not change these values.
+
 ### Commands for CSL
 
 To evaluate the UEA datasets using the commands:

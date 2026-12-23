@@ -672,6 +672,13 @@ def parse_args(argv=None):
     parser.add_argument("--rounds", default=200, type=int, help="number of FedAvg rounds")
     parser.add_argument("--local-epochs", default=1, type=int,
                         help="local CSL epochs per client per round")
+    parser.add_argument("--early-stop-patience", type=int, default=0,
+                        help="early stop when smoothed round loss has not improved for "
+                             "N rounds; 0 disables early stopping")
+    parser.add_argument("--early-stop-window", type=int, default=10,
+                        help="moving-average window (rounds) for early-stop loss")
+    parser.add_argument("--early-stop-min-delta", type=float, default=1e-4,
+                        help="minimum smoothed-loss improvement to reset early-stop patience")
     parser.add_argument("--frac", default=1.0, type=float,
                         help="fraction of clients sampled each round")
     parser.add_argument("--partition", default="dirichlet", choices=["dirichlet", "iid"],
@@ -703,6 +710,8 @@ def parse_args(argv=None):
                         help="downstream evaluation protocol (default frozen linear probe)")
     parser.add_argument("--eval-every", default=10, type=int,
                         help="evaluate every N rounds (0 = only final round)")
+    parser.add_argument("--eval-first-rounds", type=int, default=0,
+                        help="also evaluate every round <= N (e.g. 5 adds rounds 1..5)")
     parser.add_argument("--probe-lr", default=1e-3, type=float)
     parser.add_argument("--probe-wd", default=1e-4, type=float)
     parser.add_argument("--probe-epochs", default=200, type=int)
@@ -720,6 +729,12 @@ def main(argv=None):
         raise ValueError("--rounds must be >= 1")
     if args.local_epochs < 1:
         raise ValueError("--local-epochs must be >= 1")
+    if args.early_stop_patience < 0:
+        raise ValueError("--early-stop-patience must be >= 0")
+    if args.early_stop_window < 1:
+        raise ValueError("--early-stop-window must be >= 1")
+    if args.eval_first_rounds < 0:
+        raise ValueError("--eval-first-rounds must be >= 0")
     if args.num_clients < 1:
         raise ValueError("--num-clients must be >= 1")
     if not (0.0 < args.frac <= 1.0):
@@ -897,6 +912,10 @@ def main(argv=None):
     data = (X_train, y_train, X_test, y_test)
     last_metrics = {}
     last_loss = float("nan")
+    loss_history = []
+    best_smoothed_loss = float("inf")
+    bad_rounds = 0
+    stopped_round = None
     try:
         # Initial evaluation (round 0), mirroring standalone UEA.py epoch 0.
         if args.eval_method != "none":
@@ -965,30 +984,59 @@ def main(argv=None):
             last_loss = float(
                 sum(l * n for l, n in zip(local_losses, local_counts)) / total_count
             )
+            smoothed_loss = None
+            if args.early_stop_patience > 0:
+                loss_history.append(last_loss)
+                if len(loss_history) >= args.early_stop_window:
+                    smoothed_loss = float(
+                        np.mean(loss_history[-args.early_stop_window:])
+                    )
+                    if smoothed_loss < best_smoothed_loss - args.early_stop_min_delta:
+                        best_smoothed_loss = smoothed_loss
+                        bad_rounds = 0
+                    else:
+                        bad_rounds += 1
+                        if bad_rounds >= args.early_stop_patience:
+                            stopped_round = round_idx
 
             should_eval = (
                 args.eval_method != "none"
                 and (
                     round_idx == args.rounds
+                    or stopped_round is not None
+                    or round_idx <= args.eval_first_rounds
                     or (args.eval_every > 0 and round_idx % args.eval_every == 0)
                 )
             )
             round_metrics = {}
+            smooth_str = (
+                f" smooth_loss={smoothed_loss:.4f}"
+                if smoothed_loss is not None else ""
+            )
             if should_eval:
                 round_metrics = evaluate_global_model(args, server, data, use_cuda)
                 last_metrics = round_metrics
                 print(
-                    f"[round {round_idx}/{args.rounds}] avg_loss={last_loss:.4f} "
-                    f"selected={selected} | {format_metrics(round_metrics)}",
+                    f"[round {round_idx}/{args.rounds}] avg_loss={last_loss:.4f}"
+                    f"{smooth_str} selected={selected} | {format_metrics(round_metrics)}",
                     flush=True,
                 )
             else:
                 print(
-                    f"[round {round_idx}/{args.rounds}] avg_loss={last_loss:.4f} "
-                    f"selected={selected}",
+                    f"[round {round_idx}/{args.rounds}] avg_loss={last_loss:.4f}"
+                    f"{smooth_str} selected={selected}",
                     flush=True,
                 )
             record_metrics(round_idx, last_loss, round_metrics)
+            if stopped_round is not None:
+                print(
+                    f"[early-stop] round {round_idx}: smoothed_loss={smoothed_loss:.4f} "
+                    f"no improvement for {bad_rounds} rounds "
+                    f"(best={best_smoothed_loss:.4f}, window={args.early_stop_window}, "
+                    f"min_delta={args.early_stop_min_delta})",
+                    flush=True,
+                )
+                break
 
         if save_dir:
             final_state = {
@@ -1005,7 +1053,8 @@ def main(argv=None):
             print(f"[save] wrote {os.path.join(save_dir, 'fedavg_model.pt')}", flush=True)
 
         print(
-            f"[done] rounds={args.rounds} final_avg_loss={last_loss:.4f} "
+            f"[done] rounds={args.rounds} stopped_round={stopped_round or args.rounds} "
+            f"final_avg_loss={last_loss:.4f} "
             f"{format_metrics(last_metrics)}",
             flush=True,
         )

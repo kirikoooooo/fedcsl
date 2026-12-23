@@ -25,6 +25,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from blocks import copy_scalar_mask_metadata
+
 from .contrastive.joint_cl import joint_contrastive_loss
 from .contrastive.scale_cl import scale_contrastive_loss
 from .flbench_compat import AttrDict, FedAvgClient, FedAvgServer, SequentialTrainer, TensorBaseDataset
@@ -38,6 +40,13 @@ from .contrastive import (
     get_scale_transfer_config,
     scale_transfer_loss_from_features,
     shapelets_size_and_len_from_model,
+)
+from .shapelet_knapsack import extract_encoder_state, torch_load, unwrap_state_dict
+from .shapelet_scalar_mask import (
+    apply_scalar_masks_to_model,
+    apply_scalar_masks_to_param_mapping,
+    apply_scalar_masks_to_state_dict,
+    coerce_scalar_mask,
 )
 
 
@@ -113,6 +122,7 @@ def _build_args(
             "fur_num_steps": int(ssl_cfg.get("fur_num_steps", 5)),
             "server_lr": float(ssl_cfg.get("server_lr", 0.1)),
             "sharpen_ratio": float(ssl_cfg.get("sharpen_ratio", 0.1)),
+            "update_threshold": float(ssl_cfg.get("update_threshold", 1e-8)),
             "patch_len": int(ssl_cfg.get("patch_len", 16)),
             "stride": int(ssl_cfg.get("stride", 8)),
             "d_model": int(ssl_cfg.get("d_model", 128)),
@@ -198,6 +208,7 @@ class SSLClient(FedAvgClient):
         teacher = _copy.deepcopy(enc).eval()
         for p in teacher.parameters():
             p.requires_grad_(False)
+        copy_scalar_mask_metadata(enc, teacher)
         self._teacher_encoder = teacher
 
     def set_parameters(self, package: dict[str, Any]) -> None:
@@ -794,6 +805,7 @@ class FedU2Server(FedAvgServer):
             weights,
             server_lr=float(getattr(self.args.ssl, "server_lr", 0.1)),
             sharpen_ratio=float(getattr(self.args.ssl, "sharpen_ratio", 0.1)),
+            update_threshold=float(getattr(self.args.ssl, "update_threshold", 1e-8)),
         )
         self.public_model_params = OrderedDict(
             (k, v.detach().cpu().clone()) for k, v in aggregated.items()
@@ -853,6 +865,7 @@ def _save_ssl_round_checkpoint(
     round_number: int,
     round_dir: str,
     desc_safe: str,
+    scalar_mask=None,
 ) -> str:
     os.makedirs(round_dir, exist_ok=True)
     path = os.path.join(round_dir, f"{desc_safe}_round{int(round_number)}.pt")
@@ -862,6 +875,8 @@ def _save_ssl_round_checkpoint(
         key: value.detach().cpu().clone()
         for key, value in source.state_dict().items()
     }
+    if scalar_mask is not None:
+        state_dict = apply_scalar_masks_to_state_dict(state_dict, scalar_mask)
     tmp_path = path + ".tmp"
     torch.save(state_dict, tmp_path)
     os.replace(tmp_path, path)
@@ -917,6 +932,7 @@ def run_ssl_baseline(
     wd: float,
     dist_measure: str,
     to_cuda: bool,
+    checkpoint: bool = False,
     logTxt: str,
     formatted_date: str,
     eval_train_test_fn: Callable,
@@ -928,6 +944,11 @@ def run_ssl_baseline(
     save_rounds: set[int] | None = None,
     round_checkpoint_dir: str | None = None,
     description: str | None = None,
+    mix_branch_counts: dict | None = None,
+    load_state: str | dict | None = None,
+    shapelet_scalar_mask: str | dict | None = None,
+    save_final_checkpoint: bool = False,
+    final_checkpoint_path: str | None = None,
 ) -> None:
     algo = str(algo).lower()
     save_rounds = {int(round_number) for round_number in (save_rounds or set())}
@@ -945,6 +966,13 @@ def run_ssl_baseline(
         "orchestra_specloss": "specloss",
     }
     algo = aliases.get(algo, algo)
+    scalar_mask = None
+    if shapelet_scalar_mask:
+        if isinstance(shapelet_scalar_mask, str) and not os.path.isfile(shapelet_scalar_mask):
+            raise SystemExit(
+                f"[ssl] --shapelet-scalar-mask 文件不存在: {shapelet_scalar_mask}"
+            )
+        scalar_mask = coerce_scalar_mask(shapelet_scalar_mask)
     allowed = {
         "byol",
         "orchestra",
@@ -1016,6 +1044,7 @@ def run_ssl_baseline(
                 temperature=float(ssl_cfg.temperature),
                 deg_num_classes=int(ssl_cfg.deg_num_classes),
                 to_cuda=to_cuda,
+                mix_branch_counts=mix_branch_counts,
             )
         # Map paper algos onto ShapeletSSLModel method heads.
         method_map = {
@@ -1046,9 +1075,13 @@ def run_ssl_baseline(
             queue_size=int(ssl_cfg.queue_size),
             num_prototypes=int(ssl_cfg.num_prototypes),
             to_cuda=to_cuda,
+            checkpoint=bool(checkpoint),
+            mix_branch_counts=mix_branch_counts,
         )
 
     server_model = _mk_model()
+    if scalar_mask is not None:
+        apply_scalar_masks_to_model(server_model, scalar_mask)
     if algo == "orchestra":
         server = OrchestraServer(args)
     elif algo == "fedu2":
@@ -1073,6 +1106,40 @@ def run_ssl_baseline(
     server.clients_personal_model_params = {i: OrderedDict() for i in range(num_clients)}
     server.client_optimizer_states = {i: {} for i in range(num_clients)}
     server.client_lr_scheduler_states = {i: {} for i in range(num_clients)}
+
+    if load_state is not None:
+        if isinstance(load_state, str):
+            if not os.path.isfile(load_state):
+                raise SystemExit(f"[ssl] --load-state 文件不存在: {load_state}")
+            loaded_obj = torch_load(load_state)
+        else:
+            loaded_obj = load_state
+        loaded_state = unwrap_state_dict(loaded_obj)
+        encoder_state, is_wrapper = extract_encoder_state(loaded_state)
+        strict_load = mix_branch_counts is not None
+        if is_wrapper:
+            server_model.load_state_dict(loaded_state, strict=strict_load)
+            print(f"[ssl] loaded full wrapper state ← {load_state}", flush=True)
+        else:
+            server_model.encoder.load_state_dict(encoder_state, strict=strict_load)
+            if hasattr(server_model, "reset_target_network"):
+                server_model.reset_target_network()
+            print(f"[ssl] loaded encoder-only state ← {load_state}", flush=True)
+        if getattr(server_model, "target_encoder", None) is not None and not is_wrapper:
+            server_model.reset_target_network()
+        server.public_model_params = OrderedDict(
+            (k, p.detach().cpu().clone())
+            for k, p in server_model.named_parameters()
+            if k in agg_names
+        )
+
+    if scalar_mask is not None:
+        apply_scalar_masks_to_model(server_model, scalar_mask)
+        server.public_model_params = OrderedDict(
+            (k, p.detach().cpu().clone())
+            for k, p in server_model.named_parameters()
+            if k in agg_names
+        )
 
     def _make_optimizer_cls():
         def _cls(params):
@@ -1114,6 +1181,9 @@ def run_ssl_baseline(
             return_diff=server.return_diff,
         )
         clients.append(client)
+    if scalar_mask is not None:
+        for client in clients:
+            apply_scalar_masks_to_model(client.model, scalar_mask)
 
     server.trainer = SequentialTrainer(server, clients)
     best = {"acc": 0.0, "round": -1}
@@ -1132,10 +1202,17 @@ def run_ssl_baseline(
 
     def _wrapped_train_one_round():
         round_idx = int(server.current_epoch)
+        if scalar_mask is not None:
+            apply_scalar_masks_to_model(server_model, scalar_mask)
+            apply_scalar_masks_to_param_mapping(server.public_model_params, scalar_mask)
+            for client in clients:
+                apply_scalar_masks_to_model(client.model, scalar_mask)
         transfer_cfg = get_scale_transfer_config(config)
         if transfer_cfg["enabled"] and round_idx > 0:
             teacher = _mk_model().to(device).eval()
             teacher.load_state_dict(server.public_model_params, strict=False)
+            if scalar_mask is not None:
+                apply_scalar_masks_to_model(teacher, scalar_mask)
             for param in teacher.parameters():
                 param.requires_grad_(False)
             for client in clients:
@@ -1144,6 +1221,11 @@ def run_ssl_baseline(
             torch.cuda.synchronize()
         t0 = time.perf_counter()
         packages = original_train_one_round()
+        if scalar_mask is not None:
+            apply_scalar_masks_to_param_mapping(server.public_model_params, scalar_mask)
+            apply_scalar_masks_to_model(server_model, scalar_mask)
+            for client in clients:
+                apply_scalar_masks_to_model(client.model, scalar_mask)
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         train_sec = time.perf_counter() - t0
@@ -1159,6 +1241,11 @@ def run_ssl_baseline(
 
     def _after_round(client_packages):
         original_after(client_packages)
+        if scalar_mask is not None:
+            apply_scalar_masks_to_model(server_model, scalar_mask)
+            apply_scalar_masks_to_param_mapping(server.public_model_params, scalar_mask)
+            for client in clients:
+                apply_scalar_masks_to_model(client.model, scalar_mask)
         round_idx = int(server.current_epoch)
         round_number = round_idx + 1
         if round_number in save_rounds and round_checkpoint_dir:
@@ -1168,6 +1255,7 @@ def run_ssl_baseline(
                     round_number=round_number,
                     round_dir=round_checkpoint_dir,
                     desc_safe=round_desc_safe,
+                    scalar_mask=scalar_mask,
                 )
                 print(
                     f"[{algo.upper()}] round {round_number} saved checkpoint → {round_ckpt_path}",
@@ -1291,5 +1379,18 @@ def run_ssl_baseline(
         flush=True,
     )
 
+    if scalar_mask is not None:
+        apply_scalar_masks_to_model(server_model, scalar_mask)
+        apply_scalar_masks_to_param_mapping(server.public_model_params, scalar_mask)
     final_state = {k: v.detach().cpu().clone() for k, v in server_model.state_dict().items()}
+    if scalar_mask is not None:
+        final_state = apply_scalar_masks_to_state_dict(final_state, scalar_mask)
+    if final_checkpoint_path:
+        parent = os.path.dirname(str(final_checkpoint_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        torch.save(final_state, final_checkpoint_path)
+        print(f"[{algo.upper()}] final checkpoint saved to {final_checkpoint_path}", flush=True)
+    elif save_final_checkpoint:
+        print(f"[{algo.upper()}] save_final_checkpoint requested without final_checkpoint_path", flush=True)
     save_model_fn(final_state, dataset, formatted_date)

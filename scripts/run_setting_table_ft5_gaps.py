@@ -6,12 +6,13 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PY = str(Path(r"E:\code_tools\miniconda3\envs\CSL\python.exe"))
+PY = os.environ.get("PY_BIN", sys.executable)
 OUT = ROOT / "result" / "setting_table_fill"
 STATUS = OUT / "status.jsonl"
 LOG_DIR = OUT / "logs"
@@ -37,6 +38,10 @@ GAPS = [
 ]
 
 LOW_MEM = {
+    "PenDigits": {"workers": 1, "batch": 16},
+    "Heartbeat": {"workers": 1, "batch": 16},
+    "HandMovementDirection": {"workers": 2, "batch": 32},
+    "PEMS-SF": {"workers": 1, "batch": 16},
     "FaceDetection": {"workers": 2, "batch": 16},
     "HAR": {"workers": 3, "batch": 32},
     "LSST": {"workers": 3, "batch": 32},

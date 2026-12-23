@@ -8,7 +8,7 @@ Acc (HAR/FD/LSST baselines): K=50, 20r, last-10 SVM + 1% FT  (align fine_tuning_
 Acc (HAR/FD/LSST spread ρ): K=10, 20r, last-round SVM + 1% FT  (align discover ρ=0.50)
 Train: K=10, 6r, skip mid SVM, active-slot  (align stable_round_timing / sax_prune)
 
-Order: UWave → RacketSports → Epilepsy → NATOPS → LSST → HAR → SCP1 → FaceDetection
+Order: PenDigits → Heartbeat → HandMovementDirection → PEMS-SF → existing sets
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import os
 import re
 import statistics
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,15 +26,23 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-PY = str(Path(r"E:\code_tools\miniconda3\envs\CSL\python.exe"))
+PY = os.environ.get("PY_BIN", sys.executable)
 OUT = ROOT / "result" / "setting_table_fill"
 STATUS = OUT / "status.jsonl"
 CFG_DIR = OUT / "configs"
 PLAN_ROOT = ROOT / "result" / "discovery_plans"
 LOG_DIR = OUT / "logs"
 
+PRIORITY_DATASETS = [
+    "PenDigits",
+    "Heartbeat",
+    "HandMovementDirection",
+    "PEMS-SF",
+]
+
 # Fast → slow by measured Acc wall (discover) / proxy.
 DATASETS_FAST_FIRST = [
+    *PRIORITY_DATASETS,
     "UWaveGestureLibrary",
     "RacketSports",
     "Epilepsy",
@@ -77,11 +86,30 @@ BASE_CFG = {
 }
 
 LOW_MEM = {
+    "PenDigits": {"workers": 1, "batch": 16},
+    "Heartbeat": {"workers": 1, "batch": 16},
+    "HandMovementDirection": {"workers": 2, "batch": 32},
+    "PEMS-SF": {"workers": 1, "batch": 16},
     "FaceDetection": {"workers": 2, "batch": 16},
     "HAR": {"workers": 3, "batch": 32},
     "LSST": {"workers": 3, "batch": 32},
     "SelfRegulationSCP1": {"workers": 2, "batch": 16},
     "DuckDuckGeese": {"workers": 1, "batch": 4},
+}
+
+# Priority UEA runs use batch sizes aligned with the tuned configs while keeping
+# one client worker to avoid the old multi-worker GPU/CPU contention.
+ACC_MEM = {
+    "PenDigits": {"workers": 1, "batch": 32},
+    "Heartbeat": {"workers": 1, "batch": 16},
+    "HandMovementDirection": {"workers": 1, "batch": 32},
+    "PEMS-SF": {"workers": 1, "batch": 16},
+}
+TIMING_MEM = {
+    "PenDigits": {"workers": 1, "batch": 16},
+    "Heartbeat": {"workers": 1, "batch": 16},
+    "HandMovementDirection": {"workers": 1, "batch": 32},
+    "PEMS-SF": {"workers": 1, "batch": 16},
 }
 
 # Already filled Acc cells we should NOT re-run (method_id keys).
@@ -212,7 +240,10 @@ def ensure_plans(dataset: str) -> None:
 
 
 def tuned_path(dataset: str) -> Path:
-    return ROOT / "config" / "uea30_fedcsl_tuned" / f"{dataset}.yml"
+    path = ROOT / "config" / "uea30_fedcsl_tuned" / f"{dataset}.yml"
+    if path.is_file():
+        return path
+    return ROOT / "config" / "configUEA30Hetero.yml"
 
 
 def write_acc_cfg(dataset: str, method_id: str, algo: str, k: int) -> Path:
@@ -246,7 +277,11 @@ def key_is_baseline_ssl(method_id: str) -> bool:
     return method_id in {"fedavg", "fedprox", "fedbyol", "fedu2", "orchestra"}
 
 
-def mem_for(dataset: str) -> dict:
+def mem_for(dataset: str, kind: str = "acc") -> dict:
+    if kind == "acc" and dataset in ACC_MEM:
+        return ACC_MEM[dataset]
+    if kind == "timing" and dataset in TIMING_MEM:
+        return TIMING_MEM[dataset]
     return LOW_MEM.get(dataset, {"workers": 3, "batch": 32})
 
 
@@ -310,6 +345,16 @@ def needed_acc_jobs(dataset: str, have_ft: dict[str, set[str]]) -> list[dict]:
     """Return Acc jobs still missing for this dataset."""
     jobs = []
     have = have_ft.get(dataset, set())
+
+    if dataset not in SMALL_UEA and dataset not in PAPER:
+        for mid in BASELINES:
+            jobs.append({"method_id": mid, "k": 10, "last_n": 1, "why": "matrix_k10"})
+        for rho in SPREAD_RHO:
+            jobs.append({
+                "method_id": _spread_id(rho), "k": 10, "last_n": 1,
+                "rho": rho, "why": "spread_k10",
+            })
+        return jobs
 
     if dataset in SMALL_UEA:
         # baselines: skip if discover already has ft AND we can backfill svm
@@ -376,8 +421,42 @@ def _spread_id(rho: float) -> str:
     return f"sax_spread_r{int(round(rho * 100)):02d}"
 
 
+def _stable_timing_methods(dataset: str) -> set[str]:
+    path = ROOT / "data" / "stable_round_timing.md"
+    if not path.is_file():
+        return set()
+    cols = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if cells and cells[0] == "#":
+            cols = [c.lower() for c in cells]
+            continue
+        if cols is None or len(cells) < 2 or cells[1] != dataset:
+            continue
+        return {
+            col for i, col in enumerate(cols)
+            if i < len(cells) and col in BASELINES
+            and cells[i] not in {"", "-", "---"}
+        }
+    return set()
+
+
 def needed_timing_jobs(dataset: str) -> list[dict]:
     jobs = []
+    legacy = {
+        "HAR", "FaceDetection", "LSST", "Epilepsy", "RacketSports",
+        "NATOPS", "UWaveGestureLibrary", "SelfRegulationSCP1",
+    }
+    if dataset not in legacy:
+        stable = _stable_timing_methods(dataset)
+        for mid in ("fedavg", "fedprox", "fedbyol", "fedu2", "orchestra", "fedcsl"):
+            if mid not in stable:
+                jobs.append({"method_id": mid, "why": "timing_baseline"})
+        for rho in SPREAD_RHO:
+            jobs.append({"method_id": _spread_id(rho), "rho": rho, "why": "timing_spread"})
+        return jobs
     # baseline timing: only SCP1 / FaceDetection missing in stable_round_timing
     if dataset in {"SelfRegulationSCP1", "FaceDetection"}:
         for mid in ("fedavg", "fedprox", "fedbyol", "fedu2", "orchestra", "fedcsl"):
@@ -410,7 +489,7 @@ def run_acc_job(dataset: str, job: dict) -> dict:
         algo = ALGO[mid]
         csv = None
     cfg = write_acc_cfg(dataset, mid, algo, k)
-    mem = mem_for(dataset)
+    mem = mem_for(dataset, "acc")
     desc = f"fill20_acc_{dataset}_{mid}_k{k}"
     log_path = LOG_DIR / f"{desc}.log"
     cmd = [
@@ -442,16 +521,17 @@ def run_acc_job(dataset: str, job: dict) -> dict:
         cmd += ["--capacity-csv", str(csv), "--capacity-eval", "union", "--spilter-top-m", "4"]
     # SSL methods: pretrain without in-process FT, then strip + FT 1%/5%.
     if mid in SSL_METHODS:
-        # drop ft flags from pretrain
-        cmd = [x for x in cmd if x not in {"--ft-ratios", FT_RATIOS, "--ft-seeds", "3", "--ft-val-split", "0.2"}]
-        # remove dangling value pairs carefully: rebuild without ft keys
+        # Remove FT option/value pairs without touching unrelated values that
+        # happen to match (for example client-workers=3).
         drop = {"--ft-ratios", "--ft-seeds", "--ft-val-split"}
-        new_cmd=[]; i=0
+        new_cmd = []
+        i = 0
         while i < len(cmd):
             if cmd[i] in drop:
                 i += 2
                 continue
-            new_cmd.append(cmd[i]); i += 1
+            new_cmd.append(cmd[i])
+            i += 1
         cmd = new_cmd
     rc, wall = run_cmd(cmd, log_path)
     text = log_path.read_text(encoding="utf-8", errors="replace")
@@ -470,8 +550,7 @@ def run_acc_job(dataset: str, job: dict) -> dict:
             print("===== " + " ".join(strip_cmd), flush=True)
             subprocess.run(strip_cmd, cwd=str(ROOT), check=True)
             ft_log = LOG_DIR / f"{desc}_ssl_ft.log"
-            tuned = ROOT / "config" / "uea30_fedcsl_tuned" / f"{dataset}.yml"
-            cfg_ft = str(tuned) if tuned.is_file() else str(cfg)
+            cfg_ft = str(tuned_path(dataset))
             ft_cmd = [
                 PY, "-u", "FedCSL_All.py",
                 "-dataset", dataset,
@@ -521,7 +600,7 @@ def run_acc_job(dataset: str, job: dict) -> dict:
 def run_timing_job(dataset: str, job: dict) -> dict:
     mid = job["method_id"]
     rho = job.get("rho")
-    mem = mem_for(dataset)
+    mem = mem_for(dataset, "timing")
     # timing uses workers=1 like stable_round_timing
     workers = 1
     batch = mem["batch"]
@@ -597,6 +676,10 @@ def estimate_minutes(datasets: list[str], have_ft: dict) -> list[tuple[str, int,
     """Rough minutes per dataset from discover wall clocks."""
     # per-job Acc minutes approx
     acc_min = {
+        "PenDigits": 8.0,
+        "Heartbeat": 55.0,
+        "HandMovementDirection": 3.0,
+        "PEMS-SF": 45.0,
         "UWaveGestureLibrary": 1.0,
         "RacketSports": 1.4,
         "Epilepsy": 1.3,
@@ -607,6 +690,10 @@ def estimate_minutes(datasets: list[str], have_ft: dict) -> list[tuple[str, int,
         "FaceDetection": 65.0,
     }
     time_min = {
+        "PenDigits": 2.0,
+        "Heartbeat": 12.0,
+        "HandMovementDirection": 0.5,
+        "PEMS-SF": 15.0,
         "LSST": 2.5,
         "HAR": 4.0,
         "SelfRegulationSCP1": 12.0,
@@ -620,7 +707,7 @@ def estimate_minutes(datasets: list[str], have_ft: dict) -> list[tuple[str, int,
     for ds in datasets:
         n_acc = len(needed_acc_jobs(ds, have_ft))
         n_time = len(needed_timing_jobs(ds))
-        est = n_acc * acc_min[ds] + n_time * time_min[ds]
+        est = n_acc * acc_min.get(ds, 15.0) + n_time * time_min.get(ds, 2.0)
         rows.append((ds, n_acc + n_time, est))
     return rows
 

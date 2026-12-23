@@ -23,12 +23,13 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PY = str(Path(r"E:\code_tools\miniconda3\envs\CSL\python.exe"))
+PY = os.environ.get("PY_BIN", sys.executable)
 OUT = ROOT / "result" / "scalecl_transfer"
 STATUS = OUT / "status.jsonl"
 LOG_DIR = OUT / "logs"
@@ -44,6 +45,9 @@ DATASETS_SMALL_FIRST = (
     "SelfRegulationSCP1",
     "HAR",
     "FaceDetection",
+    "FingerMovements",
+    "ArticularyWordRecognition",
+    "SelfRegulationSCP2",
 )
 
 # K matches setting-master convention for Acc columns
@@ -83,6 +87,9 @@ STRIP_DIR = OUT / "stripped"
 
 # Rough wall minutes / job (20r + FT1%, measured-ish from stable timing ×3 + FT)
 EST_MIN = {
+    "FingerMovements": 3,
+    "ArticularyWordRecognition": 3,
+    "SelfRegulationSCP2": 6,
     "RacketSports": 6,
     "Epilepsy": 6,
     "NATOPS": 7,
@@ -95,6 +102,9 @@ EST_MIN = {
 
 # Match setting_table_fill LOW_MEM to avoid thrashing on wide MTS.
 LOW_MEM = {
+    "FingerMovements": {"workers": "2", "batch": "32"},
+    "ArticularyWordRecognition": {"workers": "2", "batch": "32"},
+    "SelfRegulationSCP2": {"workers": "1", "batch": "32"},
     "SelfRegulationSCP1": {"workers": "2", "batch": "16"},
     "FaceDetection": {"workers": "2", "batch": "16"},
     "HAR": {"workers": "3", "batch": "32"},
@@ -249,8 +259,9 @@ def write_table(dataset: str, phase: str) -> Path:
         "",
         "| Method | Baseline SVM | +ScaleCL SVM | ΔSVM | "
         "Baseline FT 1% | +ScaleCL FT 1% | ΔFT 1% | "
-        "Baseline FT 5% | +ScaleCL FT 5% | ΔFT 5% |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "Baseline FT 5% | +ScaleCL FT 5% | ΔFT 5% | "
+        "Baseline FT 100% | +ScaleCL FT 100% | ΔFT 100% |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
     def g(row, key):
@@ -259,8 +270,16 @@ def write_table(dataset: str, phase: str) -> Path:
     def gft(row, which: str):
         if row is None:
             return None
-        mean_k = "ft1p_mean" if which == "1" else "ft5p_mean"
-        std_k = "ft1p_std" if which == "1" else "ft5p_std"
+        mean_k = {
+            "1": "ft1p_mean",
+            "5": "ft5p_mean",
+            "100": "ft100p_mean",
+        }[which]
+        std_k = {
+            "1": "ft1p_std",
+            "5": "ft5p_std",
+            "100": "ft100p_std",
+        }[which]
         if row.get(mean_k) is None:
             return None
         return {"mean": row[mean_k], "std": row.get(std_k) or 0.0}
@@ -269,17 +288,20 @@ def write_table(dataset: str, phase: str) -> Path:
         b = best.get((method, "baseline"))
         s = best.get((method, "scale_only"))
         if not any((b, s)):
-            lines.append("| {0} | — | — | — | — | — | — | — | — | — |".format(method))
+            lines.append("| {0} | — | — | — | — | — | — | — | — | — | — | — | — |".format(method))
             continue
         bs, ss = g(b, "svm_last"), g(s, "svm_last")
         bf1, sf1 = gft(b, "1"), gft(s, "1")
         bf5, sf5 = gft(b, "5"), gft(s, "5")
+        bf100, sf100 = gft(b, "100"), gft(s, "100")
         lines.append(
             f"| {method} | {_fmt_acc(bs)} | {_fmt_acc(ss)} | {_fmt_delta(bs, ss)} | "
             f"{_fmt_ft(bf1)} | {_fmt_ft(sf1)} | "
             f"{_fmt_delta(None if bf1 is None else bf1['mean'], None if sf1 is None else sf1['mean'])} | "
             f"{_fmt_ft(bf5)} | {_fmt_ft(sf5)} | "
-            f"{_fmt_delta(None if bf5 is None else bf5['mean'], None if sf5 is None else sf5['mean'])} |"
+            f"{_fmt_delta(None if bf5 is None else bf5['mean'], None if sf5 is None else sf5['mean'])} | "
+            f"{_fmt_ft(bf100)} | {_fmt_ft(sf100)} | "
+            f"{_fmt_delta(None if bf100 is None else bf100['mean'], None if sf100 is None else sf100['mean'])} |"
         )
 
     lines += [
@@ -288,24 +310,28 @@ def write_table(dataset: str, phase: str) -> Path:
         "",
         "| Method | Baseline SVM | +Joint+Scale SVM | ΔSVM | "
         "Baseline FT 1% | +Joint+Scale FT 1% | ΔFT 1% | "
-        "Baseline FT 5% | +Joint+Scale FT 5% | ΔFT 5% |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "Baseline FT 5% | +Joint+Scale FT 5% | ΔFT 5% | "
+        "Baseline FT 100% | +Joint+Scale FT 100% | ΔFT 100% |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for method in METHODS:
         b = best.get((method, "baseline"))
         j = best.get((method, "joint_scale"))
         if not any((b, j)):
-            lines.append("| {0} | — | — | — | — | — | — | — | — | — |".format(method))
+            lines.append("| {0} | — | — | — | — | — | — | — | — | — | — | — | — |".format(method))
             continue
         bs, js = g(b, "svm_last"), g(j, "svm_last")
         bf1, jf1 = gft(b, "1"), gft(j, "1")
         bf5, jf5 = gft(b, "5"), gft(j, "5")
+        bf100, jf100 = gft(b, "100"), gft(j, "100")
         lines.append(
             f"| {method} | {_fmt_acc(bs)} | {_fmt_acc(js)} | {_fmt_delta(bs, js)} | "
             f"{_fmt_ft(bf1)} | {_fmt_ft(jf1)} | "
             f"{_fmt_delta(None if bf1 is None else bf1['mean'], None if jf1 is None else jf1['mean'])} | "
             f"{_fmt_ft(bf5)} | {_fmt_ft(jf5)} | "
-            f"{_fmt_delta(None if bf5 is None else bf5['mean'], None if jf5 is None else jf5['mean'])} |"
+            f"{_fmt_delta(None if bf5 is None else bf5['mean'], None if jf5 is None else jf5['mean'])} | "
+            f"{_fmt_ft(bf100)} | {_fmt_ft(jf100)} | "
+            f"{_fmt_delta(None if bf100 is None else bf100['mean'], None if jf100 is None else jf100['mean'])} |"
         )
     lines.append("")
     text = "\n".join(lines)
@@ -317,7 +343,7 @@ def write_table(dataset: str, phase: str) -> Path:
     return path
 
 
-def write_overview() -> Path:
+def write_overview(phase: str = "ft15") -> Path:
     best: dict[tuple[str, str, str], dict] = {}
     for r in _load_rows():
         if r.get("status") != "ok":
@@ -347,9 +373,10 @@ def write_overview() -> Path:
         "| Dataset | done (ok) | note |",
         "|---|---:|---|",
     ]
+    total = len(METHODS) * (len(ARMS) if phase != "ft1" else 1)
     for ds in DATASETS_SMALL_FIRST:
         n = sum(1 for (d, _, _) in best if d == ds)
-        note = "完整 9/9" if n >= 9 else ("未跑" if n == 0 else f"部分 {n}/9")
+        note = f"完整 {n}/{total}" if n >= total else ("未跑" if n == 0 else f"部分 {n}/{total}")
         lines.append(f"| {ds} | {n} | {note} |")
 
     lines += [
@@ -360,7 +387,7 @@ def write_overview() -> Path:
         "|---|---|---:|---:|---:|",
     ]
     for ds in DATASETS_SMALL_FIRST:
-        for meth in SHAPELET_METHODS:
+        for meth in METHODS:
             b = best.get((ds, meth, "baseline"))
             s = best.get((ds, meth, "scale_only"))
             j = best.get((ds, meth, "joint_scale"))
@@ -381,7 +408,7 @@ def write_overview() -> Path:
         "|---|---|---:|---:|---:|",
     ]
     for ds in DATASETS_SMALL_FIRST:
-        for meth in SHAPELET_METHODS:
+        for meth in METHODS:
             b = best.get((ds, meth, "baseline"))
             s = best.get((ds, meth, "scale_only"))
             j = best.get((ds, meth, "joint_scale"))
@@ -435,6 +462,7 @@ def build_cmd(
         "--algo", ALGO[method],
         "--num-client", k,
         "--num-rounds", "20",
+        "--num-epoch", "1",
         "--dirichlet-alpha", "0.1",
         "--seed", "42",
         "--batch-size", mem["batch"],
@@ -449,18 +477,21 @@ def build_cmd(
         "--scale-memory-cache",
     ]
     cmd += _arm_flags(arm)
+    if method == "fedavg":
+        cmd.append("--sync-global-each-round")
     if with_ft and method in SHAPELET_METHODS:
         cmd += ["--ft-ratios", ft, "--ft-seeds", "3", "--ft-val-split", "0.2"]
     return cmd
 
 
-def find_ckpt(dataset: str, desc: str) -> Path | None:
+def find_ckpt(dataset: str, desc: str, min_mtime: float = 0.0) -> Path | None:
     folder = ROOT / "checkpoint" / dataset
     if not folder.is_dir():
         return None
     cands = [
         p for p in folder.glob(f"*{desc}*_model.pt")
         if "final_round" not in p.name
+        and p.stat().st_mtime >= min_mtime - 2.0
     ]
     return max(cands, key=lambda p: p.stat().st_mtime) if cands else None
 
@@ -540,7 +571,7 @@ def run_one(dataset: str, method: str, arm: str, phase: str) -> dict:
         wall1 = time.perf_counter() - t0
         text = log_path.read_text(encoding="utf-8", errors="replace")
         svm = parse_svm(text)
-        ckpt = find_ckpt(dataset, desc)
+        ckpt = find_ckpt(dataset, desc, min_mtime=t0)
         if proc.returncode != 0 or ckpt is None:
             rec = {
                 "ts": _now(),
@@ -668,7 +699,7 @@ def main() -> None:
         for ds in DATASETS_SMALL_FIRST:
             p = write_table(ds, args.phase)
             print(f"[md] {p}", flush=True)
-        ov = write_overview()
+        ov = write_overview(args.phase)
         print(f"[md] {ov}", flush=True)
         return
 
@@ -701,7 +732,7 @@ def main() -> None:
     if args.estimate_only:
         for ds in datasets:
             write_table(ds, args.phase)
-        write_overview()
+        write_overview(args.phase)
         return
 
     done = set() if args.force else _done(args.phase)
@@ -718,7 +749,8 @@ def main() -> None:
             f"svm={rec.get('svm_last')}",
             flush=True,
         )
-    write_overview()
+        write_overview(args.phase)
+    write_overview(args.phase)
 
 
 if __name__ == "__main__":

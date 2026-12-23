@@ -487,7 +487,7 @@ def write_summary() -> None:
     }
     for dataset, spec in DATASETS.items():
         header = "| Method | " + " | ".join(fmt_alpha(alpha) for alpha in ordered_alphas) + " |"
-        divider = "|---|---|" + "|".join("---:" for _ in ordered_alphas) + "|"
+        divider = "|:---|" + "|".join("---:" for _ in ordered_alphas) + "|"
         points = {
             "fedavg": recent_points(dataset, "fedavg"),
             "fedcsl": recent_points(dataset, "fedcsl"),
@@ -516,7 +516,7 @@ def write_summary() -> None:
         "## Cell status",
         "",
         "| Dataset | Method | " + " | ".join(fmt_alpha(a) for a in ordered_alphas) + " |",
-        "|---|---|" + "|".join("---:" for _ in ordered_alphas) + "|",
+        "|:---|:---|" + "|".join("---:" for _ in ordered_alphas) + "|",
     ]
     for dataset in DATASETS:
         for method in METHODS:

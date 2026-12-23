@@ -48,6 +48,32 @@ run_cell() {
   local fail_marker="${LOG_DIR}/${stem}.failed"
   [[ -f "${done_marker}" ]] && return 0
 
+  local batch_size=32
+  local client_workers=1
+  local extra=()
+  case "${dataset}" in
+    EigenWorms)
+      batch_size=1
+      client_workers=2
+      extra=(-c True)
+      ;;
+    MotorImagery)
+      batch_size=4
+      extra=(-c True)
+      ;;
+    DuckDuckGeese)
+      batch_size=16
+      extra=(-c True)
+      ;;
+    PEMS-SF)
+      batch_size=32
+      extra=(-c True)
+      ;;
+    InsectWingbeat)
+      client_workers=10
+      ;;
+  esac
+
   local ckpt
   ckpt=$(pick_checkpoint "${dataset}" "${alpha}") || {
     if [[ "${ONLY_READY}" == "1" ]]; then
@@ -70,16 +96,17 @@ run_cell() {
         --num-rounds 0 \
         --dirichlet-alpha "${alpha}" \
         --seed 42 \
-        --batch-size 32 \
+        --batch-size "${batch_size}" \
         --server-gpu 0 \
         --client-gpus 0 \
-        --client-workers 1 \
+        --client-workers "${client_workers}" \
         --load-state "${ckpt}" \
         --ft-ratios 0.01 \
         --ft-seeds "${FT_SEEDS}" \
         --ft-val-split 0.2 \
         --ft-min-samples 50 \
         --description "uea30ft1_${dataset}_a${alpha}" \
+        "${extra[@]}" \
         >"${log}" 2>&1
   local status=$?
   if [[ ${status} -eq 0 ]] && ! grep -Eq '^[[:space:]]*1\.00%[[:space:]]*\|' "${log}"; then

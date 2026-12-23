@@ -118,6 +118,7 @@ def loss_mcpc(
     slots: int,
     head: nn.Module,
     mask_ratio: float = 0.25,
+    generator: Optional[torch.Generator] = None,
 ) -> torch.Tensor:
     """Masked Cross-Scale Predictive Contrast.
 
@@ -131,7 +132,7 @@ def loss_mcpc(
     device = z.device
     n_mask = max(1, int(round(n_scales * mask_ratio)))
     # same mask indices for the whole batch (simpler / stable)
-    mask_idx = torch.randperm(n_scales, device=device)[:n_mask]
+    mask_idx = torch.randperm(n_scales, device=device, generator=generator)[:n_mask]
     visible = [i for i in range(n_scales) if i not in set(mask_idx.tolist())]
     if not visible:
         return z.new_zeros(())
@@ -231,27 +232,48 @@ def loss_mscc(
 
 def ensure_state(
     trainer,
+    name: str,
     n_scales: int,
     slots: int,
     device: torch.device,
     n_proto: int = 4,
 ) -> None:
-    """Lazy-init demo buffers / heads on the trainer instance."""
-    if getattr(trainer, "_demo_ms_ready", False):
+    """Lazy-init only the state needed by ``name`` without advancing global RNG."""
+    generator = getattr(trainer, "_demo_generator", None)
+    if generator is None or generator.device != device:
+        generator = torch.Generator(device=device)
+        generator.manual_seed(0)
+        trainer._demo_generator = generator
+
+    if name == "fpdc" and not hasattr(trainer, "_demo_prototypes"):
+        trainer._demo_prototypes = torch.randn(
+            n_scales, n_proto, slots, device=device, generator=generator
+        )
+        trainer._demo_prototypes = F.normalize(trainer._demo_prototypes, dim=-1)
+
+    if name == "fcsc" and not hasattr(trainer, "_demo_cooc"):
+        trainer._demo_cooc = torch.eye(n_scales, device=device)
+
+    if name == "mcpc" and not hasattr(trainer, "_demo_mcpc_head"):
+        # Keep head initialization isolated from the shared training RNG stream.
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(0)
+            head = nn.Sequential(
+                nn.Linear(slots + n_scales, slots),
+                nn.ReLU(inplace=True),
+                nn.Linear(slots, slots),
+            ).to(device)
+        trainer._demo_mcpc_head = head
+
+
+def _ensure_params_in_optimizer(trainer, module: nn.Module) -> None:
+    optimizer = getattr(trainer, "optimizer", None)
+    if optimizer is None:
         return
-    trainer._demo_prototypes = torch.randn(n_scales, n_proto, slots, device=device)
-    trainer._demo_prototypes = F.normalize(trainer._demo_prototypes, dim=-1)
-    trainer._demo_cooc = torch.eye(n_scales, device=device)
-    # MCPC head: context(slots) + one-hot(n_scales) → slots
-    trainer._demo_mcpc_head = nn.Sequential(
-        nn.Linear(slots + n_scales, slots),
-        nn.ReLU(inplace=True),
-        nn.Linear(slots, slots),
-    ).to(device)
-    # register head params with optimizer if possible
-    if getattr(trainer, "optimizer", None) is not None:
-        trainer.optimizer.add_param_group({"params": list(trainer._demo_mcpc_head.parameters())})
-    trainer._demo_ms_ready = True
+    existing = {id(p) for group in optimizer.param_groups for p in group["params"]}
+    missing = [p for p in module.parameters() if id(p) not in existing]
+    if missing:
+        optimizer.add_param_group({"params": missing})
 
 
 def compute_demo_loss(
@@ -264,8 +286,8 @@ def compute_demo_loss(
     slots: int,
     weight: float = 1.0,
 ) -> torch.Tensor:
-    ensure_state(trainer, n_scales, slots, z_q.device)
     name = name.lower().strip()
+    ensure_state(trainer, name, n_scales, slots, z_q.device)
     if name == "mirc":
         return weight * loss_mirc(z_q, z_k, n_scales, slots)
     if name == "fpdc":
@@ -274,7 +296,11 @@ def compute_demo_loss(
         update_prototypes(trainer._demo_prototypes, z_g, n_scales, slots)
         return weight * loss_fpdc(z_q, z_g, trainer._demo_prototypes, n_scales, slots)
     if name == "mcpc":
-        return weight * loss_mcpc(z_q, n_scales, slots, trainer._demo_mcpc_head)
+        _ensure_params_in_optimizer(trainer, trainer._demo_mcpc_head)
+        return weight * loss_mcpc(
+            z_q, n_scales, slots, trainer._demo_mcpc_head,
+            generator=trainer._demo_generator,
+        )
     if name == "fcsc":
         update_cooc(trainer._demo_cooc, z_g if z_g is not None else z_q, n_scales, slots)
         return weight * loss_fcsc(z_q, n_scales, slots, trainer._demo_cooc)

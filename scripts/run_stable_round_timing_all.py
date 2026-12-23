@@ -19,12 +19,13 @@ import os
 import re
 import statistics
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PY = str(Path(r"E:\code_tools\miniconda3\envs\CSL\python.exe"))
+PY = os.environ.get("PY_BIN", sys.executable)
 OUT_DIR = ROOT / "task_logs" / "stable_round_timing"
 DATA_MD = ROOT / "data" / "stable_round_timing.md"
 DATA_JSON = ROOT / "data" / "stable_round_timing.json"

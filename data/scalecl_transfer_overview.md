@@ -15,6 +15,9 @@
 | SelfRegulationSCP1 | 18 | 完整 9/9 |
 | HAR | 0 | 未跑 |
 | FaceDetection | 0 | 未跑 |
+| FingerMovements | 14 | 部分 14/18 |
+| ArticularyWordRecognition | 9 | 部分 9/18 |
+| SelfRegulationSCP2 | 9 | 部分 9/18 |
 
 ## Δ FT 1%（scale_only / joint_scale）
 
@@ -35,6 +38,17 @@
 | SelfRegulationSCP1 | fedavg | 0.5324 | +0.0319 | +0.0251 |
 | SelfRegulationSCP1 | fedprox | 0.5392 | +0.0228 | -0.0261 |
 | SelfRegulationSCP1 | fedcsl | 0.5631 | -0.0102 | +0.0126 |
+| FingerMovements | fedavg | 0.5267 | +0.0133 | -0.0100 |
+| FingerMovements | fedprox | 0.5433 | +0.0000 | -0.0066 |
+| FingerMovements | fedcsl | 0.5500 | -0.0133 | -0.0133 |
+| FingerMovements | fedbyol | 0.5167 | +0.0100 | +0.0166 |
+| FingerMovements | fedu2 | 0.5100 | +0.0167 | — |
+| ArticularyWordRecognition | fedavg | 0.1222 | -0.0033 | -0.0044 |
+| ArticularyWordRecognition | fedprox | 0.1211 | +0.0011 | +0.0056 |
+| ArticularyWordRecognition | fedcsl | 0.1222 | -0.0078 | +0.0022 |
+| SelfRegulationSCP2 | fedavg | 0.4926 | -0.0185 | -0.0204 |
+| SelfRegulationSCP2 | fedprox | 0.4833 | -0.0037 | +0.0019 |
+| SelfRegulationSCP2 | fedcsl | 0.4833 | -0.0018 | +0.0019 |
 
 ## Δ SVM（scale_only / joint_scale）
 
@@ -55,3 +69,14 @@
 | SelfRegulationSCP1 | fedavg | 0.7884 | +0.0068 | +0.0171 |
 | SelfRegulationSCP1 | fedprox | 0.7952 | -0.0136 | +0.0000 |
 | SelfRegulationSCP1 | fedcsl | 0.7884 | +0.0068 | +0.0171 |
+| FingerMovements | fedavg | 0.4900 | +0.0400 | +0.0200 |
+| FingerMovements | fedprox | 0.5500 | -0.0300 | -0.0500 |
+| FingerMovements | fedcsl | 0.5100 | -0.0100 | +0.0100 |
+| FingerMovements | fedbyol | 0.5200 | -0.0300 | -0.0400 |
+| FingerMovements | fedu2 | 0.5400 | -0.0300 | — |
+| ArticularyWordRecognition | fedavg | 0.9833 | +0.0000 | +0.0000 |
+| ArticularyWordRecognition | fedprox | 0.9767 | +0.0066 | +0.0000 |
+| ArticularyWordRecognition | fedcsl | 0.9767 | +0.0033 | +0.0033 |
+| SelfRegulationSCP2 | fedavg | 0.5056 | -0.0556 | -0.0112 |
+| SelfRegulationSCP2 | fedprox | 0.4889 | -0.0445 | -0.0500 |
+| SelfRegulationSCP2 | fedcsl | 0.4833 | -0.0389 | -0.0444 |

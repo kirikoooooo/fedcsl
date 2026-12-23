@@ -84,7 +84,8 @@ class LearningShapeletsCL:
     def __init__(self, shapelets_size_and_len,
                  loss_func, in_channels=1, num_classes=2,
                  dist_measure='euclidean', verbose=0, to_cuda=True, l3=0.0, l4=0.0, T=0.1, alpha=0.0, is_ddp=False, checkpoint=False, seed=None,
-                 shapelet_weight=None,configDir=None,config=None,beta=0.4, device=None):
+                 shapelet_weight=None,configDir=None,config=None,beta=0.4, device=None,
+                 mix_branch_counts=None):
         self.is_ddp = is_ddp
         self.checkpoint = checkpoint
         self.seed = seed
@@ -95,7 +96,8 @@ class LearningShapeletsCL:
         if dist_measure == 'mix':
             self.model = LearningShapeletsModelMixDistances(shapelets_size_and_len=shapelets_size_and_len,
                                             in_channels=in_channels, num_classes=num_classes, dist_measure=dist_measure,
-                                            to_cuda=self.to_cuda, checkpoint=checkpoint, device=self.device)
+                                            to_cuda=self.to_cuda, checkpoint=checkpoint, device=self.device,
+                                            mix_branch_counts=mix_branch_counts)
         else:
             self.model = LearningShapeletsModel(shapelets_size_and_len=shapelets_size_and_len,
                                             in_channels=in_channels, num_classes=num_classes, dist_measure=dist_measure,
@@ -112,6 +114,7 @@ class LearningShapeletsCL:
         self.model.to(self.device)
 
         self.shapelets_size_and_len = shapelets_size_and_len
+        self.mix_branch_counts = getattr(self.model, "mix_branch_counts", None)
         self.num_shapelets = sum(shapelets_size_and_len.values())
         self.loss_func = loss_func
         self.verbose = verbose

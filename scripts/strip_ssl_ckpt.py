@@ -1,43 +1,116 @@
-# -*- coding: utf-8 -*-
-"""ssl_runner（BYOL/FedU2/Orchestra）checkpoint 剥离 helper。
+#!/usr/bin/env python3
+"""Extract a task-model encoder state dict from an SSL checkpoint.
 
-ssl_runner 保存的模型是 encoder 包装结构（键带 ``encoder.`` 前缀，另有
-projector/target 等辅助参数）。协议 A 微调走主路径加载纯编码器（78 key），
-本脚本把 ``encoder.*`` 前缀剥离后另存。
+Usage:
+    strip_ssl_ckpt.py <input-glob> <output.pt>
 
-用法:
-    python scripts/strip_ssl_ckpt.py <输入glob或路径> <输出路径>
-
-若键中带 ``encoder.`` 前缀的比例不足一半（模型本身就是裸编码器），
-则原样保存（幂等）。取 glob 中最新（字典序最后）一份。
+SSL runners save states with prefixes such as ``encoder.`` plus auxiliary
+teacher/projector parameters. The downstream federated model expects the
+bare encoder keys. This utility accepts one or more shell-expanded inputs
+(or an unexpanded glob), chooses the newest file, normalizes common state
+wrappers, and writes a plain PyTorch state dict.
 """
+
+from __future__ import annotations
+
+import argparse
 import glob
+import os
 import sys
-from pathlib import Path
 
 import torch
 
 
-def main() -> None:
-    pattern, out_path = sys.argv[1], sys.argv[2]
-    files = sorted(glob.glob(pattern))
-    if not files:
-        raise SystemExit(f"[strip] no files match: {pattern}")
-    src = files[-1]
-    state = torch.load(src, map_location="cpu", weights_only=True)
-    if not isinstance(state, dict):
-        raise SystemExit(f"[strip] unexpected checkpoint type: {type(state)}")
-    # 只保留 encoder.* 键并去前缀（BYOL/FedU2/Orchestra 的 ssl_runner 保存格式）。
-    # 注意：encoder 键占比只有 ~42%（189 键里 78 个），不能用“过半才剥”的启发式——
-    # 那样会原样保留带前缀的键，主路径 strict=False 加载时 0 个键命中，静默回落到随机初始化。
-    enc_keys = [k for k in state if k.startswith("encoder.")]
-    if not enc_keys:
-        raise SystemExit(f"[strip] no encoder.* keys in {src}: {list(state)[:5]}...")
-    state = {k[len("encoder."):]: v for k, v in state.items() if k.startswith("encoder.")}
-    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-    torch.save(state, out_path)
-    print(f"[strip] {src} ({len(state)} keys, stripped) -> {out_path}", flush=True)
+def _load(path: str):
+    try:
+        return torch.load(path, map_location="cpu", weights_only=True)
+    except TypeError:
+        return torch.load(path, map_location="cpu")
+
+
+def _state_candidates(obj):
+    if not isinstance(obj, dict):
+        return
+    yield obj
+    for key in (
+        "state_dict",
+        "model_state_dict",
+        "encoder_state",
+        "encoder_state_dict",
+        "server_state",
+        "server_model_state",
+    ):
+        value = obj.get(key)
+        if isinstance(value, dict):
+            yield value
+
+
+def _normalize(state: dict) -> dict:
+    items = [(str(key), value) for key, value in state.items() if hasattr(value, "shape")]
+    for prefix in ("module.", "model."):
+        if items and all(name.startswith(prefix) for name, _ in items):
+            items = [(name[len(prefix):], value) for name, value in items]
+    has_wrapper_encoder = any(name.startswith("encoder.") for name, _ in items)
+    out = {}
+    for name, value in items:
+        if has_wrapper_encoder:
+            if not name.startswith("encoder."):
+                continue
+            name = name[len("encoder."):]
+        elif name.startswith("encoder."):
+            name = name[len("encoder."):]
+        if name.startswith((
+            "target_encoder.",
+            "target_projector.",
+            "predictor.",
+            "projector.",
+            "prototypes.",
+            "queue_ptr",
+            "feature_queue",
+        )):
+            continue
+        out[name] = value.detach().cpu()
+    return out
+
+
+def _expand_inputs(paths):
+    resolved = []
+    for pattern in paths:
+        matches = glob.glob(pattern)
+        resolved.extend(matches if matches else [pattern])
+    return resolved
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("inputs", nargs="+", help="checkpoint files or glob pattern(s)")
+    parser.add_argument("output", help="destination .pt path")
+    args = parser.parse_args()
+
+    candidates = [p for p in _expand_inputs(args.inputs) if os.path.isfile(p)]
+    if not candidates:
+        print(f"[strip-ssl] no checkpoint matched: {args.inputs}", file=sys.stderr)
+        return 2
+    source = max(candidates, key=lambda p: os.path.getmtime(p))
+    obj = _load(source)
+
+    best = {}
+    for candidate in _state_candidates(obj):
+        normalized = _normalize(candidate)
+        if len(normalized) > len(best):
+            best = normalized
+    if not best:
+        print(f"[strip-ssl] no tensor state found in {source}", file=sys.stderr)
+        return 3
+
+    parent = os.path.dirname(os.path.abspath(args.output))
+    os.makedirs(parent, exist_ok=True)
+    tmp = args.output + ".tmp"
+    torch.save(best, tmp)
+    os.replace(tmp, args.output)
+    print(f"[strip-ssl] {source} -> {args.output} ({len(best)} tensors)")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

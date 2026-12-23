@@ -21,11 +21,12 @@ import os
 import re
 import statistics
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PY = str(Path(r"E:\code_tools\miniconda3\envs\CSL\python.exe"))
+PY = os.environ.get("PY_BIN", sys.executable)
 OUT_DIR = ROOT / "task_logs" / "sax_prune_timing"
 DATA_MD = ROOT / "data" / "sax_prune_timing_HAR.md"
 DATA_JSON = ROOT / "data" / "sax_prune_timing_HAR.json"

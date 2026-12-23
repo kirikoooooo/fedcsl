@@ -33,7 +33,7 @@ from algo.contrastive.scale_batched import (
 )
 from utils import direct_kl_loss
 
-PY = str(Path(r"E:\code_tools\miniconda3\envs\CSL\python.exe"))
+PY = os.environ.get("PY_BIN", sys.executable)
 OUT_MD = ROOT / "data" / "scale_batched_bench.md"
 OUT_JSON = ROOT / "data" / "scale_batched_bench.json"
 OUT_DIR = ROOT / "task_logs" / "scale_batched_bench"

@@ -16,7 +16,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from blocks import LearningShapeletsModel, LearningShapeletsModelMixDistances
+from blocks import (
+    LearningShapeletsModel,
+    LearningShapeletsModelMixDistances,
+    copy_scalar_mask_metadata,
+)
 
 
 def _make_mlp(in_dim: int, hidden_dim: int, out_dim: int, *, final_bn: bool = False) -> nn.Sequential:
@@ -93,6 +97,8 @@ class ShapeletSSLModel(nn.Module):
         queue_size: int = 1024,
         num_prototypes: int = 64,
         to_cuda: bool = True,
+        checkpoint: bool = False,
+        mix_branch_counts: Optional[dict] = None,
     ) -> None:
         super().__init__()
         method = str(method).lower()
@@ -107,6 +113,8 @@ class ShapeletSSLModel(nn.Module):
                 num_classes=num_classes,
                 dist_measure=dist_measure,
                 to_cuda=False,
+                checkpoint=checkpoint,
+                mix_branch_counts=mix_branch_counts,
             )
         else:
             encoder = LearningShapeletsModel(
@@ -115,6 +123,7 @@ class ShapeletSSLModel(nn.Module):
                 num_classes=num_classes,
                 dist_measure=dist_measure,
                 to_cuda=False,
+                checkpoint=checkpoint,
             )
 
         self.encoder = encoder
@@ -198,6 +207,7 @@ class ShapeletSSLModel(nn.Module):
             return
         self.target_encoder.load_state_dict(self.encoder.state_dict(), strict=False)
         self.target_projector.load_state_dict(self.projector.state_dict(), strict=False)
+        copy_scalar_mask_metadata(self.encoder, self.target_encoder)
 
     @torch.no_grad()
     def update_target_network(self, tau: float) -> None:
@@ -308,6 +318,7 @@ class OrchestraShapeletModel(nn.Module):
         temperature: float = 0.2,
         deg_num_classes: int = 5,
         to_cuda: bool = True,
+        mix_branch_counts: Optional[dict] = None,
     ) -> None:
         super().__init__()
         if dist_measure == "mix":
@@ -317,6 +328,7 @@ class OrchestraShapeletModel(nn.Module):
                 num_classes=num_classes,
                 dist_measure=dist_measure,
                 to_cuda=False,
+                mix_branch_counts=mix_branch_counts,
             )
         else:
             encoder = LearningShapeletsModel(
@@ -396,6 +408,7 @@ class OrchestraShapeletModel(nn.Module):
     def reset_target_network(self) -> None:
         self.target_encoder.load_state_dict(self.encoder.state_dict(), strict=False)
         self.target_projector.load_state_dict(self.projector.state_dict(), strict=False)
+        copy_scalar_mask_metadata(self.encoder, self.target_encoder)
 
     @torch.no_grad()
     def update_target_network(self, tau: float | None = None) -> None:

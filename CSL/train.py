@@ -37,7 +37,8 @@ class LearningShapeletsCL:
         if true loads everything to the GPU
     """
     def __init__(self, shapelets_size_and_len, loss_func, in_channels=1, num_classes=2,
-                 dist_measure='euclidean', verbose=0, to_cuda=True, l3=0.0, l4=0.0, T=0.1, alpha=0.0, is_ddp=False, checkpoint=False, seed=None):
+                 dist_measure='euclidean', verbose=0, to_cuda=True, l3=0.0, l4=0.0, T=0.1, alpha=0.0, is_ddp=False, checkpoint=False, seed=None,
+                 base_loss_weight=1.0, scale_loss_weight=1.0):
         self.is_ddp = is_ddp
         self.checkpoint = checkpoint
         self.seed = seed
@@ -65,6 +66,8 @@ class LearningShapeletsCL:
         self.l3 = l3
         self.l4 = l4
         self.alpha = alpha
+        self.base_loss_weight = float(base_loss_weight)
+        self.scale_loss_weight = float(scale_loss_weight)
         self.use_regularizer = False
         
          
@@ -171,7 +174,7 @@ class LearningShapeletsCL:
             labels = labels.cuda()
             
             
-        loss = self.loss_func(logits, labels)     
+        loss = self.base_loss_weight * self.loss_func(logits, labels)
             
             
         q_sum = None
@@ -193,7 +196,7 @@ class LearningShapeletsCL:
             logits = torch.einsum('nc,ck->nk', [nn.functional.normalize(qi, dim=1), nn.functional.normalize(ki, dim=1).t()])
             logits /= self.T
             #print(logits)
-            loss += self.loss_func(logits, labels)
+            loss += self.scale_loss_weight * self.loss_func(logits, labels)
                 
                 
             if q_sum == None:

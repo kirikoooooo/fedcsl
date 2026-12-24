@@ -1,0 +1,73 @@
+"""Uniform random budget-filling pruning algorithm (server-side).
+
+Per client and per round the server starts from an empty active set and
+repeatedly samples one slot uniformly at random from the remaining slots:
+
+* if adding the sampled slot keeps the MAST-estimated peak memory within the
+  client's budget, the slot is kept and sampling continues;
+* otherwise the sampled slot is discarded and selection stops immediately
+  (no retry / skipping to other slots).
+
+The RNG is seeded from ``(seed, round_idx, client_id)`` so a run is
+reproducible and each client/round gets an independent random subset.
+"""
+
+import random
+from typing import Optional, Sequence, Set
+
+from distance_module import ModuleIndex, ModuleMemoryProfile
+
+ALGORITHM_NAME = "random"
+
+
+class RandomBudgetFillPruner:
+    """Server-side random subset selector under a hard memory budget."""
+
+    name = ALGORITHM_NAME
+    requires_client_scores = False
+
+    def __init__(
+        self,
+        profile: ModuleMemoryProfile,
+        client_budgets: Sequence[Optional[int]],
+        *,
+        seed: int = 42,
+    ):
+        self.profile = profile
+        self.client_budgets = list(client_budgets)
+        self.seed = int(seed)
+        self.all_indices = frozenset(stat.module.index for stat in profile.stats)
+
+    def _rng_for(self, client_id: int, round_idx: int) -> random.Random:
+        return random.Random(f"{self.seed}:{int(round_idx)}:{int(client_id)}")
+
+    def plan_submodel(self, client_id: int, round_idx: int) -> Set[ModuleIndex]:
+        budget_bytes = self.client_budgets[client_id]
+        if budget_bytes is None:
+            return set(self.all_indices)
+        if budget_bytes <= 0:
+            return set()
+
+        rng = self._rng_for(client_id, round_idx)
+        remaining = sorted(self.all_indices)
+        active: Set[ModuleIndex] = set()
+        while remaining:
+            pos = rng.randrange(len(remaining))
+            idx = remaining[pos]
+            if self.profile.estimated_peak_bytes(active | {idx}) <= budget_bytes:
+                active.add(idx)
+                remaining.pop(pos)
+            else:
+                # Discard the sampled slot that would overflow and stop selecting.
+                break
+        return active
+
+    def observe_round(self, round_idx, client_masks, client_scores, client_counts,
+                      client_ids=None) -> None:
+        """No state update: each round re-samples from scratch."""
+        return None
+
+
+PRUNING_ALGORITHMS = {
+    RandomBudgetFillPruner.name: RandomBudgetFillPruner,
+}

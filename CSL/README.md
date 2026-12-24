@@ -74,9 +74,22 @@ Use `-h` or `--help` option for the detailed messages of the other options, such
   comma-separated per-client budgets): the **server** decides each client's
   pruned submodel from its memory budget and a registered module-value
   algorithm (`--value-algorithm`, alias `--prune-strategy`; default
-  `large_scale_first`, also `small_scale_first` and stateful
-  `knapsack_loss_dynamic` with `--knapsack-threshold` tau), dynamically re-planning every round and dispatching the
-  active distance-module slot indices to the client.  Every distance module
+  `large_scale_first`, also `small_scale_first`, `large_memory_first`
+  (prune largest-memory slots first), `small_memory_first` (prune
+  smallest-memory slots first), `random` (uniform random
+  budget filling: sample slots from the remaining set until the next sampled
+  slot would exceed the estimated memory budget, then discard it and stop),
+  `coverage_uniform` (federated optimization coverage-uniform pruning: joint
+  per-round module coverage/value maximization + coverage uniformity under the
+  `estimated_peak_bytes` estimator constraint; configurable via
+  `--coverage-lambda`, `--coverage-mu`, `--coverage-value-algorithm`; design
+  in `design/联邦优化覆盖均匀剪枝.md`), stateful
+  `knapsack_loss_dynamic` with `--knapsack-threshold` tau, and
+  `gini` (GFS Gini-fairness objective over per-client selected-module benefit
+  totals under the estimator budget; configurable via `--gini-alpha` and
+  `--gini-solver {auto,greedy,exact}`; design in `design/gini原版改进.md`)),
+  dynamically re-planning every round and dispatching the active
+  distance-module slot indices to the client.  Every distance module
   has a unique slot index; FedAvg aggregates each module's parameters back to
   the same slot 1-to-1 across clients whose submodel contains it.  New value
   algorithms plug in via `register_module_value_algorithm` in
@@ -87,6 +100,9 @@ Use `-h` or `--help` option for the detailed messages of the other options, such
   contribution, while shared parameters (BN/projection) are averaged normally.
 * Use `--save-dir DIR` to write `config.json`, per-round `metrics.csv`, and the
   final `fedavg_model.pt`.
+* `--memory-profile-json PATH` loads a cached `ModuleMemoryProfile` JSON instead
+  of re-running CUDA profiling (allows pruning on `--device cpu` for debugging
+  or short traces).
 
 Examples:
 

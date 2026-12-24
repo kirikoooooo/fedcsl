@@ -104,6 +104,19 @@ class KnapsackLossDynamicPruner:
                 ):
                     if self._fits(selected, idx, budget_bytes):
                         selected.add(idx)
+        scores_fmt = {
+            int(k): round(float(self.global_scores[k]), 4)
+            for k in sorted(self.all_indices)
+        }
+        print(
+            f"[knapsack_loss_dynamic] round={round_idx} client={client_id} "
+            f"scores={scores_fmt} active_pool={sorted(self.active_pool)} "
+            f"suspended_pool={sorted(self.suspended_pool)} "
+            f"qualified={sorted(qualified_a)} selected={sorted(selected)} "
+            f"est_peak_MB={self.profile.estimated_peak_bytes(selected) / (1024 * 1024):.2f} "
+            f"budget_MB={budget_bytes / (1024 * 1024):.2f}",
+            flush=True,
+        )
         return selected
 
     def observe_round(
@@ -112,6 +125,7 @@ class KnapsackLossDynamicPruner:
         client_masks: Sequence[Optional[Set[ModuleIndex]]],
         client_scores: Sequence[Mapping[ModuleIndex, float]],
         client_counts: Sequence[int],
+        client_ids=None,
     ) -> None:
         """Update global scores and the A/B pools after a training round."""
         score_num: Dict[ModuleIndex, float] = {}

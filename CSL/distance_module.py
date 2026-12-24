@@ -434,6 +434,28 @@ def small_scale_first_values(
     return {stat.module.index: float(stat.module.length) for stat in profile.stats}
 
 
+@register_module_value_algorithm("large_memory_first")
+def large_memory_first_values(
+    profile: ModuleMemoryProfile, context: ModuleValueContext
+) -> Dict[ModuleIndex, float]:
+    """Large-memory slots have lower value -> pruned first (keep small-memory slots)."""
+    return {
+        stat.module.index: -float(profile.module_solo_cost_bytes(stat.module.index))
+        for stat in profile.stats
+    }
+
+
+@register_module_value_algorithm("small_memory_first")
+def small_memory_first_values(
+    profile: ModuleMemoryProfile, context: ModuleValueContext
+) -> Dict[ModuleIndex, float]:
+    """Small-memory slots have lower value -> pruned first (keep large-memory slots)."""
+    return {
+        stat.module.index: float(profile.module_solo_cost_bytes(stat.module.index))
+        for stat in profile.stats
+    }
+
+
 def select_active_modules(
     profile: ModuleMemoryProfile,
     budget_bytes: int,

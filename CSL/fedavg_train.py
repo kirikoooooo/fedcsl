@@ -51,9 +51,19 @@ from distance_module import (
     select_active_modules,
 )
 from knapsack_pruning import PRUNING_ALGORITHMS as STATEFUL_PRUNING_ALGORITHMS
+from random_pruning import PRUNING_ALGORITHMS as RANDOM_PRUNING_ALGORITHMS
+from coverage_uniform_pruning import PRUNING_ALGORITHMS as COVERAGE_PRUNING_ALGORITHMS
+from gini_pruning import PRUNING_ALGORITHMS as GINI_PRUNING_ALGORITHMS
+
+SERVER_PRUNING_ALGORITHMS = {
+    **STATEFUL_PRUNING_ALGORITHMS,
+    **RANDOM_PRUNING_ALGORITHMS,
+    **COVERAGE_PRUNING_ALGORITHMS,
+    **GINI_PRUNING_ALGORITHMS,
+}
 
 ALL_PRUNING_ALGORITHMS = sorted(
-    set(MODULE_VALUE_ALGORITHMS) | set(STATEFUL_PRUNING_ALGORITHMS)
+    set(MODULE_VALUE_ALGORITHMS) | set(SERVER_PRUNING_ALGORITHMS)
 )
 
 
@@ -163,7 +173,8 @@ def build_client_partitions(labels, args, rng):
 class FedAvgClient:
     """One client holding local data; the server sends it the active submodel."""
 
-    def __init__(self, client_id, X, y, csl, lr, momentum, weight_decay):
+    def __init__(self, client_id, X, y, csl, lr, momentum, weight_decay,
+                 persistent_optimizer=False):
         self.client_id = int(client_id)
         self.X = torch.as_tensor(X, dtype=torch.float32).contiguous()
         self.y = np.asarray(y)
@@ -172,6 +183,8 @@ class FedAvgClient:
         self.lr = float(lr)
         self.momentum = float(momentum)
         self.weight_decay = float(weight_decay)
+        self.persistent_optimizer = bool(persistent_optimizer)
+        self._persistent_optimizer = None
         self.param_slot_map = module_param_owner_map(self.csl.model)
 
     def local_train(
@@ -183,18 +196,30 @@ class FedAvgClient:
         round_idx,
         *,
         collect_module_scores=False,
+        sync_client_state=True,
     ):
         # Server-dispatched submodel: apply the active slot mask chosen by server.
-        self.csl.model.load_state_dict(global_state_dict)
+        if sync_client_state:
+            self.csl.model.load_state_dict(global_state_dict)
         if active_modules is not None:
             apply_active_modules(self.csl.model, active_modules)
 
-        optimizer = optim.SGD(
-            self.csl.model.parameters(),
-            lr=self.lr,
-            momentum=self.momentum,
-            weight_decay=self.weight_decay,
-        )
+        if self.persistent_optimizer:
+            if self._persistent_optimizer is None:
+                self._persistent_optimizer = optim.SGD(
+                    self.csl.model.parameters(),
+                    lr=self.lr,
+                    momentum=self.momentum,
+                    weight_decay=self.weight_decay,
+                )
+            optimizer = self._persistent_optimizer
+        else:
+            optimizer = optim.SGD(
+                self.csl.model.parameters(),
+                lr=self.lr,
+                momentum=self.momentum,
+                weight_decay=self.weight_decay,
+            )
         self.csl.set_optimizer(optimizer)
 
         # Optional per-module loss-gradient score: accumulate squared gradient
@@ -315,6 +340,13 @@ class FedAvgServer:
         client_budgets,
         value_algorithm,
         knapsack_threshold=0.0,
+        seed=42,
+        coverage_lambda=0.5,
+        coverage_mu=1.0,
+        coverage_value_algorithm="uniform",
+        coverage_grad_normalization="sqrt_memory",
+        gini_alpha=0.5,
+        gini_solver="auto",
     ):
         self.csl = csl
         self.model = csl.model
@@ -322,6 +354,13 @@ class FedAvgServer:
         self.client_budgets = list(client_budgets)
         self.value_algorithm = value_algorithm
         self.knapsack_threshold = float(knapsack_threshold)
+        self.seed = int(seed)
+        self.coverage_lambda = float(coverage_lambda)
+        self.coverage_mu = float(coverage_mu)
+        self.coverage_value_algorithm = str(coverage_value_algorithm)
+        self.coverage_grad_normalization = str(coverage_grad_normalization)
+        self.gini_alpha = float(gini_alpha)
+        self.gini_solver = str(gini_solver)
         self.module_owner_map = module_param_owner_map(self.model)
         self.all_module_indices = (
             frozenset(stat.module.index for stat in memory_profile.stats)
@@ -331,11 +370,23 @@ class FedAvgServer:
         self._last_masks = {}
         self.stateful_pruner = None
         self.requires_client_scores = False
-        if self.profile is not None and value_algorithm in STATEFUL_PRUNING_ALGORITHMS:
-            pruner_cls = STATEFUL_PRUNING_ALGORITHMS[value_algorithm]
+        if self.profile is not None and value_algorithm in SERVER_PRUNING_ALGORITHMS:
+            pruner_cls = SERVER_PRUNING_ALGORITHMS[value_algorithm]
             kwargs = {}
             if value_algorithm == "knapsack_loss_dynamic":
                 kwargs["threshold"] = self.knapsack_threshold
+            elif value_algorithm == "random":
+                kwargs["seed"] = self.seed
+            elif value_algorithm == "coverage_uniform":
+                kwargs["lambda_uniform"] = self.coverage_lambda
+                kwargs["mu_coverage"] = self.coverage_mu
+                kwargs["value_algorithm"] = self.coverage_value_algorithm
+                kwargs["grad_normalization"] = self.coverage_grad_normalization
+                kwargs["seed"] = self.seed
+            elif value_algorithm == "gini":
+                kwargs["alpha"] = self.gini_alpha
+                kwargs["solver"] = self.gini_solver
+                kwargs["seed"] = self.seed
             self.stateful_pruner = pruner_cls(
                 self.profile, self.client_budgets, **kwargs
             )
@@ -354,6 +405,28 @@ class FedAvgServer:
             f"{idx}:{stats_by_index[idx].module.dist_type}:L{stats_by_index[idx].module.length}"
             for idx in sorted(active_indices)
         )
+
+    def _record_plan(self, client_id, round_idx, active, budget_bytes):
+        previous = self._last_masks.get(client_id)
+        if previous is None or previous != active:
+            est_peak = self.profile.estimated_peak_bytes(active)
+            if budget_bytes is None:
+                print(
+                    f"[server] round {round_idx} client {client_id}: pruning disabled "
+                    f"(all {len(active)} modules active)",
+                    flush=True,
+                )
+            else:
+                action = "dispatch" if previous is None else "changed"
+                print(
+                    f"[server] round {round_idx} client {client_id}: {action} submodel "
+                    f"kept={len(active)}/{len(self.all_module_indices)} "
+                    f"budget={budget_bytes / MB:.2f} MB "
+                    f"est_peak={est_peak / MB:.2f} MB "
+                    f"kept_slots=[{self.describe_slots(active)}]",
+                    flush=True,
+                )
+        self._last_masks[client_id] = active
 
     def plan_submodel(self, client_id, round_idx):
         """Dynamically choose and log the submodel slots dispatched to a client."""
@@ -376,27 +449,26 @@ class FedAvgServer:
                     client_id=client_id,
                 )
             )
-        previous = self._last_masks.get(client_id)
-        if previous is None or previous != active:
-            est_peak = self.profile.estimated_peak_bytes(active)
-            if budget_bytes is None:
-                print(
-                    f"[server] round {round_idx} client {client_id}: pruning disabled "
-                    f"(all {len(active)} modules active)",
-                    flush=True,
-                )
-            else:
-                action = "dispatch" if previous is None else "changed"
-                print(
-                    f"[server] round {round_idx} client {client_id}: {action} submodel "
-                    f"kept={len(active)}/{len(self.all_module_indices)} "
-                    f"budget={budget_bytes / MB:.2f} MB "
-                    f"est_peak={est_peak / MB:.2f} MB "
-                    f"kept_slots=[{self.describe_slots(active)}]",
-                    flush=True,
-                )
-        self._last_masks[client_id] = active
+        self._record_plan(client_id, round_idx, active, budget_bytes)
         return active
+
+    def plan_round(self, client_ids, round_idx):
+        """Jointly plan all selected clients when the pruner supports it."""
+        if self.profile is None:
+            return {client_id: None for client_id in client_ids}
+        if self.stateful_pruner is not None and hasattr(self.stateful_pruner, "plan_round"):
+            joint_plans = self.stateful_pruner.plan_round(client_ids, round_idx)
+            dispatch = {}
+            for client_id in client_ids:
+                budget_bytes = self.client_budgets[client_id]
+                if budget_bytes is None:
+                    active = self.all_module_indices
+                else:
+                    active = frozenset(joint_plans.get(client_id, set()))
+                self._record_plan(client_id, round_idx, active, budget_bytes)
+                dispatch[client_id] = active
+            return dispatch
+        return {client_id: self.plan_submodel(client_id, round_idx) for client_id in client_ids}
 
     def aggregate(self, local_states, local_counts, active_sets, fallback_state_dict):
         if active_sets is not None and any(s is None for s in active_sets):
@@ -409,11 +481,13 @@ class FedAvgServer:
             fallback_state_dict=fallback_state_dict,
         )
 
-    def observe_round(self, round_idx, client_masks, client_scores, client_counts):
+    def observe_round(self, round_idx, client_masks, client_scores, client_counts,
+                      client_ids=None):
         """Feed one round's dispatches/scores back to stateful pruning algorithms."""
         if self.stateful_pruner is not None:
             self.stateful_pruner.observe_round(
-                round_idx, client_masks, client_scores, client_counts
+                round_idx, client_masks, client_scores, client_counts,
+                client_ids=client_ids,
             )
 
 
@@ -638,6 +712,55 @@ def print_memory_profile(profile: ModuleMemoryProfile, batch_size: int):
 # ---------------------------------------------------------------------------
 # CLI / main training loop
 # ---------------------------------------------------------------------------
+def save_memory_profile(profile: ModuleMemoryProfile, path) -> None:
+    payload = {
+        "pre_forward_bytes": int(profile.pre_forward_bytes),
+        "full_step_peak_bytes": int(profile.full_step_peak_bytes),
+        "stats": [
+            {
+                "index": int(stat.module.index),
+                "dist_type": str(stat.module.dist_type),
+                "length": int(stat.module.length),
+                "num_shapelets": int(stat.module.num_shapelets),
+                "block_index": int(stat.module.block_index),
+                "forward_peak_bytes": int(stat.forward_peak_bytes),
+                "backward_peak_bytes": int(stat.backward_peak_bytes),
+                "retained_bytes": int(stat.retained_bytes),
+                "param_bytes": int(stat.param_bytes),
+            }
+            for stat in profile.stats
+        ],
+    }
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+
+
+def load_memory_profile(path) -> ModuleMemoryProfile:
+    with open(path, "r", encoding="utf-8") as fh:
+        payload = json.load(fh)
+    from distance_module import DistanceModule, ModuleMemoryStat
+    stats = tuple(
+        ModuleMemoryStat(
+            module=DistanceModule(
+                index=int(item["index"]),
+                dist_type=str(item["dist_type"]),
+                length=int(item["length"]),
+                num_shapelets=int(item["num_shapelets"]),
+                block_index=int(item["block_index"]),
+            ),
+            forward_peak_bytes=int(item["forward_peak_bytes"]),
+            backward_peak_bytes=int(item["backward_peak_bytes"]),
+            retained_bytes=int(item["retained_bytes"]),
+            param_bytes=int(item["param_bytes"]),
+        )
+        for item in payload["stats"]
+    )
+    return ModuleMemoryProfile(
+        stats=stats,
+        full_step_peak_bytes=int(payload.get("full_step_peak_bytes", 0)),
+        pre_forward_bytes=int(payload["pre_forward_bytes"]),
+    )
+
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
@@ -689,6 +812,9 @@ def parse_args(argv=None):
                         help="minimum samples per client (must be >= 2 for BatchNorm)")
 
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
+    parser.add_argument("--memory-profile-json", dest="memory_profile_json", default=None,
+                        help="optional cached ModuleMemoryProfile JSON (allows pruning on CPU "
+                             "without re-running CUDA profiling)")
 
     # Distance-module memory constraint & pruning.
     parser.add_argument("--memory-budget", default=None,
@@ -703,6 +829,27 @@ def parse_args(argv=None):
     parser.add_argument("--knapsack-threshold", type=float, default=0.0,
                         help="tau threshold for knapsack_loss_dynamic: A-pool slots "
                              "need global score > tau to be packed")
+    parser.add_argument("--coverage-lambda", dest="coverage_lambda", default=0.5, type=float,
+                        help="lambda for coverage_uniform uniformity penalty L_uniform")
+    parser.add_argument("--coverage-mu", dest="coverage_mu", default=1.0, type=float,
+                        help="coverage reward weight mu for coverage_uniform (prevents rho=0 degenerate)")
+    parser.add_argument("--coverage-value-algorithm", dest="coverage_value_algorithm",
+                        default="uniform",
+                        choices=["uniform", "grad_norm"] + sorted(MODULE_VALUE_ALGORITHMS),
+                        help="current-round global module value G_c source for coverage_uniform; "
+                             "grad_norm uses previous-round aggregated client gradient norms")
+    parser.add_argument("--coverage-grad-normalization", dest="coverage_grad_normalization",
+                        default="sqrt_memory",
+                        choices=["sqrt_memory", "memory", "sqrt_param", "param", "none"],
+                        help="size proxy used to debias grad_norm values across modules with "
+                             "different memory/parameter sizes (default sqrt_memory)")
+    parser.add_argument("--gini-alpha", dest="gini_alpha", default=0.5, type=float,
+                        help="alpha in GFS objective: alpha*mean(B_k)+(1-alpha)*(1-Gini); "
+                             "larger alpha favors efficiency, smaller favors fairness")
+    parser.add_argument("--gini-solver", dest="gini_solver", default="auto",
+                        choices=["auto", "greedy", "exact"],
+                        help="solver for the Gini module-selection objective; auto uses "
+                             "exact enumeration when small enough, otherwise greedy")
 
     # Evaluation settings.
     parser.add_argument("--eval-method", default="linear",
@@ -719,6 +866,19 @@ def parse_args(argv=None):
 
     parser.add_argument("--save-dir", default=None,
                         help="optional directory for metrics.csv / config / final model")
+
+    # Ablation switches (defaults preserve the original standalone CSL FedAvg).
+    parser.add_argument("--loss-base-weight", dest="loss_base_weight", default=1.0, type=float,
+                        help="multiplier for the base (full-feature) InfoNCE loss")
+    parser.add_argument("--loss-scale-weight", dest="loss_scale_weight", default=1.0, type=float,
+                        help="multiplier for the per-scale InfoNCE losses")
+    parser.add_argument("--client-state-mode", dest="client_state_mode",
+                        choices=["sync", "persistent"], default="sync",
+                        help="sync: load server state into each client every round (standard FedAvg); "
+                             "persistent: keep each client's local model across rounds")
+    parser.add_argument("--optimizer-mode", dest="optimizer_mode",
+                        choices=["per_round", "persistent"], default="per_round",
+                        help="per_round: new SGD each local_train call; persistent: reuse optimizer (keeps momentum state)")
     return parser.parse_args(argv)
 
 
@@ -756,9 +916,14 @@ def main(argv=None):
         use_cuda = torch.cuda.is_available()
 
     client_budgets = parse_memory_budgets(args.memory_budget, args.num_clients)
-    if any(budget is not None for budget in client_budgets) and not use_cuda:
+    if (
+        any(budget is not None for budget in client_budgets)
+        and not use_cuda
+        and args.memory_profile_json is None
+    ):
         raise RuntimeError(
-            "--memory-budget requires CUDA: distance-module memory profiling is CUDA-only"
+            "--memory-budget requires CUDA unless --memory-profile-json is provided: "
+            "distance-module memory profiling is CUDA-only"
         )
 
     if args.wd != 0.0 or args.momentum != 0.0:
@@ -841,11 +1006,20 @@ def main(argv=None):
             is_ddp=False,
             checkpoint=False,
             seed=args.seed,
+            base_loss_weight=args.loss_base_weight,
+            scale_loss_weight=args.loss_scale_weight,
         )
 
     memory_profile = None
-    if use_cuda:
-        profile_batch_size = min(args.batch_size, len(X_train))
+    profile_batch_size = min(args.batch_size, len(X_train))
+    if args.memory_profile_json is not None:
+        memory_profile = load_memory_profile(args.memory_profile_json)
+        print(
+            f"[profile] loaded cached profile from {args.memory_profile_json}",
+            flush=True,
+        )
+        print_memory_profile(memory_profile, profile_batch_size)
+    elif use_cuda:
         with preserve_rng_state():
             profile_csl = make_csl()
             profile_batch = torch.as_tensor(
@@ -867,6 +1041,13 @@ def main(argv=None):
         client_budgets=client_budgets,
         value_algorithm=args.value_algorithm,
         knapsack_threshold=args.knapsack_threshold,
+        seed=args.seed,
+        coverage_lambda=args.coverage_lambda,
+        coverage_mu=args.coverage_mu,
+        coverage_value_algorithm=args.coverage_value_algorithm,
+        coverage_grad_normalization=args.coverage_grad_normalization,
+        gini_alpha=args.gini_alpha,
+        gini_solver=args.gini_solver,
     )
     clients = [
         FedAvgClient(
@@ -877,6 +1058,7 @@ def main(argv=None):
             lr=args.lr,
             momentum=args.momentum,
             weight_decay=args.wd,
+            persistent_optimizer=(args.optimizer_mode == "persistent"),
         )
         for cid, idcs in enumerate(partitions)
     ]
@@ -939,10 +1121,8 @@ def main(argv=None):
             }
 
             # Server dynamically decides each client's pruned submodel slots
-            # for this round and dispatches them.
-            dispatch_masks = {
-                cid: server.plan_submodel(cid, round_idx) for cid in selected
-            }
+            # for this round and dispatches them (joint plan when supported).
+            dispatch_masks = server.plan_round(selected, round_idx)
 
             local_states = []
             local_counts = []
@@ -957,6 +1137,7 @@ def main(argv=None):
                     batch_size=args.batch_size,
                     round_idx=round_idx,
                     collect_module_scores=server.requires_client_scores,
+                    sync_client_state=(args.client_state_mode == "sync"),
                 )
                 local_states.append(state)
                 local_counts.append(client.n_samples)
@@ -968,6 +1149,7 @@ def main(argv=None):
                 [dispatch_masks[cid] for cid in selected],
                 local_scores,
                 local_counts,
+                client_ids=selected,
             )
 
             # Pure FedAvg server step: weighted averaging matched slot-by-slot

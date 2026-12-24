@@ -87,7 +87,12 @@ Use `-h` or `--help` option for the detailed messages of the other options, such
   `knapsack_loss_dynamic` with `--knapsack-threshold` tau, and
   `gini` (GFS Gini-fairness objective over per-client selected-module benefit
   totals under the estimator budget; configurable via `--gini-alpha` and
-  `--gini-solver {auto,greedy,exact}`; design in `design/gini原版改进.md`)),
+  `--gini-solver {auto,greedy,exact}`; design in `design/gini原版改进.md`),
+  and `moe_knapsack` (client-local MoE linear scorer in front of the
+  shapelet encoder: 24 mix-module logits become knapsack values under the
+  memory budget; scorers are FedAvg-aggregated but **not** redispatched, and
+  the global model does not enable this sparse scorer; design in
+  `design/moe线性打分器背包.md`)),
   dynamically re-planning every round and dispatching the active
   distance-module slot indices to the client.  Every distance module
   has a unique slot index; FedAvg aggregates each module's parameters back to
@@ -112,7 +117,16 @@ python fedavg_train.py Cricket --partition iid --eval-method both --save-dir ./l
 python fedavg_train.py BasicMotions --memory-budget 0.026,0.028,0.030
 python fedavg_train.py UWaveGestureLibrary --memory-budget 0.075 \
   --value-algorithm knapsack_loss_dynamic --knapsack-threshold 0.0
+python fedavg_train.py Epilepsy --memory-budget 0.03 \
+  --value-algorithm moe_knapsack
 ```
+
+cosine 200r 统一协议对照（Epilepsy / Handwriting，25/50/75% 预算）见
+`log/moe_knapsack_cosine_200r/summary.md`。三 seed 对照见
+`log/moe_knapsack_cosine_200r/seeds/summary.md`。Acc 为线性探针。
+
+稳定上升数据集上 random vs `moe_knapsack` 见
+`log/moe_vs_random_rising/summary.md`。
 
 See `fedavg_pruning_experiments.md` for the distance-module pruning experiment log
 (datasets, protocols, accuracy / memory / timing tables, and observations).

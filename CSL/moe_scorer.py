@@ -1,0 +1,311 @@
+"""Client-local MoE linear scorer for distance-module knapsack values.
+
+The scorer sits *before* the CSL shapelet encoder.  It never replaces the
+encoder input: the raw series ``x`` still goes into ``ShapeletsDistBlocks``.
+A cheap channel-wise temporal summary is mapped by one linear layer to
+``n_modules`` logits (mix = 24).  Those logits are the 0-1 knapsack values
+of the corresponding distance-module slots.
+
+Federated protocol
+------------------
+* Each client keeps its own scorer across rounds.
+* After local training, client scorers are sample-count-weighted averaged
+  on the server.
+* The aggregated scorer is **not** redispatched.  Clients continue from
+  their locally updated networks.
+* The server / global model does **not** enable the sparse scorer: eval
+  and aggregation still use the full (or slot-matched) shapelet encoder.
+
+Adaptive learning
+-----------------
+Knapsack selection is discrete, so the scorer is trained with an auxiliary
+objective after the local CSL step:
+
+* active slots are supervised by the observed loss-gradient utility;
+* inactive slots keep the last known utility (init = 1);
+* a small entropy bonus prevents the logits from collapsing onto one slot.
+"""
+
+from __future__ import annotations
+
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set
+
+import numpy as np
+import torch
+from torch import nn, optim
+
+from distance_module import ModuleIndex, ModuleMemoryProfile
+
+ALGORITHM_NAME = "moe_knapsack"
+DEFAULT_UTILITY = 1.0
+
+
+class MoELinearModuleScorer(nn.Module):
+    """Linear MoE gate: pooled series features -> one logit per distance module."""
+
+    def __init__(self, in_channels: int, n_modules: int):
+        super().__init__()
+        if int(in_channels) < 1:
+            raise ValueError(f"in_channels must be >= 1, got {in_channels}")
+        if int(n_modules) < 1:
+            raise ValueError(f"n_modules must be >= 1, got {n_modules}")
+        self.in_channels = int(in_channels)
+        self.n_modules = int(n_modules)
+        self.feature_dim = 2 * self.in_channels
+        self.linear = nn.Linear(self.feature_dim, self.n_modules)
+
+    def pool_features(self, x: torch.Tensor) -> torch.Tensor:
+        """Summarize ``x`` of shape ``(B, C, T)`` without touching shapelets."""
+        if x.dim() != 3:
+            raise ValueError(f"expected series tensor (B, C, T), got {tuple(x.shape)}")
+        if int(x.shape[1]) != self.in_channels:
+            raise ValueError(
+                f"scorer in_channels={self.in_channels} != input channels={int(x.shape[1])}"
+            )
+        mean = x.mean(dim=-1)
+        std = x.std(dim=-1, unbiased=False)
+        return torch.cat([mean, std], dim=-1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Return logits of shape ``(B, n_modules)``."""
+        return self.linear(self.pool_features(x))
+
+
+def logits_to_score_dict(logits: torch.Tensor) -> Dict[ModuleIndex, float]:
+    """Convert a 1-D logit vector into ``{slot: logit}``."""
+    values = logits.detach().reshape(-1).cpu().tolist()
+    return {int(idx): float(value) for idx, value in enumerate(values)}
+
+
+def shift_knapsack_values(
+    scores: Mapping[ModuleIndex, float],
+    all_indices: Iterable[ModuleIndex],
+) -> Dict[ModuleIndex, float]:
+    """Shift logits so every knapsack value is strictly positive.
+
+    Ranking is preserved: a larger logit still yields a larger value.
+    """
+    indices = [int(idx) for idx in all_indices]
+    if not indices:
+        return {}
+    raw = [float(scores.get(idx, 0.0)) for idx in indices]
+    min_value = min(raw)
+    return {
+        idx: float(scores.get(idx, 0.0)) - min_value + 1e-6
+        for idx in indices
+    }
+
+
+def utilities_to_targets(
+    utilities: Mapping[ModuleIndex, float],
+    n_modules: int,
+) -> torch.Tensor:
+    """Z-score module utilities into a stable regression target."""
+    values = torch.tensor(
+        [float(utilities.get(idx, DEFAULT_UTILITY)) for idx in range(int(n_modules))],
+        dtype=torch.float32,
+    )
+    std = float(values.std(unbiased=False).item())
+    if std < 1e-6:
+        return values - values.mean()
+    return (values - values.mean()) / std
+
+
+def score_series(
+    scorer: MoELinearModuleScorer,
+    X: torch.Tensor,
+    *,
+    batch_size: int,
+    device: torch.device,
+) -> Dict[ModuleIndex, float]:
+    """Average scorer logits over local series; does not update the scorer."""
+    scorer.eval()
+    n_samples = int(X.shape[0])
+    if n_samples <= 0:
+        raise ValueError("cannot score an empty client partition")
+    loader = torch.utils.data.DataLoader(
+        torch.utils.data.TensorDataset(X),
+        batch_size=max(1, min(int(batch_size), n_samples)),
+        shuffle=False,
+        drop_last=False,
+    )
+    weighted = None
+    total = 0
+    with torch.no_grad():
+        for (xb,) in loader:
+            logits = scorer(xb.to(device=device, dtype=torch.float32))
+            batch_sum = logits.sum(dim=0)
+            weighted = batch_sum if weighted is None else weighted + batch_sum
+            total += int(xb.shape[0])
+    mean_logits = weighted / float(total)
+    return logits_to_score_dict(mean_logits)
+
+
+def train_scorer_on_utilities(
+    scorer: MoELinearModuleScorer,
+    optimizer: optim.Optimizer,
+    X: torch.Tensor,
+    utilities: Mapping[ModuleIndex, float],
+    *,
+    batch_size: int,
+    device: torch.device,
+    epochs: int = 1,
+    entropy_weight: float = 0.01,
+) -> float:
+    """Fit local logits to the latest module utilities."""
+    scorer.train()
+    n_samples = int(X.shape[0])
+    effective_bs = max(2, min(int(batch_size), n_samples))
+    if n_samples < 2:
+        return float("nan")
+    target = utilities_to_targets(utilities, scorer.n_modules).to(device)
+    loader = torch.utils.data.DataLoader(
+        torch.utils.data.TensorDataset(X),
+        batch_size=effective_bs,
+        shuffle=True,
+        drop_last=True,
+    )
+    losses: List[float] = []
+    for _ in range(max(1, int(epochs))):
+        for (xb,) in loader:
+            xb = xb.to(device=device, dtype=torch.float32)
+            logits = scorer(xb)
+            pred = logits.mean(dim=0)
+            fit_loss = torch.mean((pred - target) ** 2)
+            probs = torch.softmax(logits, dim=-1).clamp_min(1e-8)
+            entropy = -(probs * probs.log()).sum(dim=-1).mean()
+            loss = fit_loss - float(entropy_weight) * entropy
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            losses.append(float(loss.detach().cpu()))
+    return float(np.mean(losses)) if losses else float("nan")
+
+
+def fedavg_scorer_states(
+    state_dicts: Sequence[Mapping[str, torch.Tensor]],
+    sample_counts: Sequence[int],
+) -> Dict[str, torch.Tensor]:
+    """Sample-count-weighted average of client scorer state dicts."""
+    if not state_dicts:
+        raise ValueError("Need at least one scorer state dict to aggregate")
+    total = float(sum(sample_counts))
+    if total <= 0:
+        raise ValueError("Total sample count must be positive")
+    aggregated: Dict[str, torch.Tensor] = {}
+    reference = state_dicts[0]
+    for key, ref_tensor in reference.items():
+        if ref_tensor.is_floating_point():
+            acc = torch.zeros_like(ref_tensor, dtype=torch.float64)
+            for state, count in zip(state_dicts, sample_counts):
+                acc += state[key].detach().to(torch.float64) * (float(count) / total)
+            aggregated[key] = acc.to(dtype=ref_tensor.dtype)
+        else:
+            dominant = int(np.argmax(sample_counts))
+            aggregated[key] = state_dicts[dominant][key].detach().clone()
+    return aggregated
+
+
+class MoeKnapsackPruner:
+    """Server-side 0-1 knapsack using the latest client-local MoE logits."""
+
+    name = ALGORITHM_NAME
+    requires_client_scores = True
+    uses_client_moe_scores = True
+
+    def __init__(
+        self,
+        profile: ModuleMemoryProfile,
+        client_budgets: Sequence[Optional[int]],
+    ):
+        self.profile = profile
+        self.client_budgets = list(client_budgets)
+        self.all_indices = frozenset(stat.module.index for stat in profile.stats)
+        self._cost_bytes: Dict[ModuleIndex, int] = {
+            idx: profile.module_solo_cost_bytes(idx) for idx in self.all_indices
+        }
+        self._round_logits: Dict[int, Dict[ModuleIndex, float]] = {}
+        self._round_values: Dict[int, Dict[ModuleIndex, float]] = {}
+
+    def set_round_logits(
+        self,
+        client_ids: Sequence[int],
+        client_logits: Sequence[Mapping[ModuleIndex, float]],
+    ) -> None:
+        if len(client_ids) != len(client_logits):
+            raise ValueError("client_ids and client_logits must have the same length")
+        self._round_logits = {}
+        self._round_values = {}
+        for client_id, logits in zip(client_ids, client_logits):
+            raw = {int(idx): float(val) for idx, val in (logits or {}).items()}
+            missing = self.all_indices - set(raw)
+            if missing:
+                raise ValueError(
+                    f"client {client_id} MoE logits missing slots {sorted(missing)}"
+                )
+            self._round_logits[int(client_id)] = raw
+            self._round_values[int(client_id)] = shift_knapsack_values(
+                raw, self.all_indices
+            )
+
+    def _fits(self, selected: Set[ModuleIndex], idx: ModuleIndex, budget_bytes: int) -> bool:
+        return self.profile.estimated_peak_bytes(selected | {idx}) <= budget_bytes
+
+    def _ratio_key(self, client_id: int, idx: ModuleIndex):
+        value = self._round_values[client_id][idx]
+        cost = max(1, self._cost_bytes[idx])
+        return (value / cost, value, -idx)
+
+    def plan_submodel(self, client_id: int, round_idx: int) -> Set[ModuleIndex]:
+        budget_bytes = self.client_budgets[client_id]
+        if budget_bytes is None:
+            return set(self.all_indices)
+        if budget_bytes <= 0:
+            return set()
+        if int(client_id) not in self._round_values:
+            raise RuntimeError(
+                f"moe_knapsack has no logits for client {client_id} in round {round_idx}"
+            )
+
+        selected: Set[ModuleIndex] = set()
+        for idx in sorted(
+            self.all_indices,
+            key=lambda slot: self._ratio_key(int(client_id), slot),
+            reverse=True,
+        ):
+            if self._fits(selected, idx, budget_bytes):
+                selected.add(idx)
+
+        logits_fmt = {
+            int(k): round(float(self._round_logits[int(client_id)][k]), 4)
+            for k in sorted(self.all_indices)
+        }
+        values_fmt = {
+            int(k): round(float(self._round_values[int(client_id)][k]), 4)
+            for k in sorted(self.all_indices)
+        }
+        print(
+            f"[moe_knapsack] round={round_idx} client={client_id} "
+            f"logits={logits_fmt} values={values_fmt} "
+            f"selected={sorted(selected)} "
+            f"est_peak_MB={self.profile.estimated_peak_bytes(selected) / (1024 * 1024):.2f} "
+            f"budget_MB={budget_bytes / (1024 * 1024):.2f}",
+            flush=True,
+        )
+        return selected
+
+    def observe_round(
+        self,
+        round_idx: int,
+        client_masks: Sequence[Optional[Set[ModuleIndex]]],
+        client_scores: Sequence[Mapping[ModuleIndex, float]],
+        client_counts: Sequence[int],
+        client_ids=None,
+    ) -> None:
+        """Knapsack values come from the next round's client logits."""
+        del round_idx, client_masks, client_scores, client_counts, client_ids
+
+
+PRUNING_ALGORITHMS = {
+    MoeKnapsackPruner.name: MoeKnapsackPruner,
+}

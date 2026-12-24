@@ -19,6 +19,12 @@ code in this directory with standard federated averaging:
   the client, and FedAvg aggregates each module slot 1-to-1 by index.
   Pruned modules keep the feature layout (zero slice) and are excluded from
   that client's FedAvg contribution.
+* ``moe_knapsack``: each client keeps a local MoE linear scorer in front of
+  the shapelet encoder.  The scorer maps a pooled series summary to one
+  logit per distance module (mix = 24).  Those logits become knapsack
+  values under the client's memory budget.  Scorer weights are FedAvg
+  aggregated but **not** redispatched; the global model never enables this
+  sparse scorer.
 """
 
 import argparse
@@ -45,6 +51,7 @@ from distance_module import (
     MODULE_VALUE_ALGORITHMS,
     ModuleMemoryProfile,
     apply_active_modules,
+    list_distance_modules,
     module_param_owner_map,
     preserve_rng_state,
     profile_distance_module_memory,
@@ -54,12 +61,21 @@ from knapsack_pruning import PRUNING_ALGORITHMS as STATEFUL_PRUNING_ALGORITHMS
 from random_pruning import PRUNING_ALGORITHMS as RANDOM_PRUNING_ALGORITHMS
 from coverage_uniform_pruning import PRUNING_ALGORITHMS as COVERAGE_PRUNING_ALGORITHMS
 from gini_pruning import PRUNING_ALGORITHMS as GINI_PRUNING_ALGORITHMS
+from moe_scorer import (
+    DEFAULT_UTILITY,
+    PRUNING_ALGORITHMS as MOE_PRUNING_ALGORITHMS,
+    MoELinearModuleScorer,
+    fedavg_scorer_states,
+    score_series,
+    train_scorer_on_utilities,
+)
 
 SERVER_PRUNING_ALGORITHMS = {
     **STATEFUL_PRUNING_ALGORITHMS,
     **RANDOM_PRUNING_ALGORITHMS,
     **COVERAGE_PRUNING_ALGORITHMS,
     **GINI_PRUNING_ALGORITHMS,
+    **MOE_PRUNING_ALGORITHMS,
 }
 
 ALL_PRUNING_ALGORITHMS = sorted(
@@ -174,7 +190,8 @@ class FedAvgClient:
     """One client holding local data; the server sends it the active submodel."""
 
     def __init__(self, client_id, X, y, csl, lr, momentum, weight_decay,
-                 persistent_optimizer=False):
+                 persistent_optimizer=False, moe_scorer=None, scorer_lr=0.1,
+                 scorer_epochs=5, scorer_entropy_weight=0.01):
         self.client_id = int(client_id)
         self.X = torch.as_tensor(X, dtype=torch.float32).contiguous()
         self.y = np.asarray(y)
@@ -186,6 +203,69 @@ class FedAvgClient:
         self.persistent_optimizer = bool(persistent_optimizer)
         self._persistent_optimizer = None
         self.param_slot_map = module_param_owner_map(self.csl.model)
+        self.moe_scorer = moe_scorer
+        self.scorer_lr = float(scorer_lr)
+        self.scorer_epochs = int(scorer_epochs)
+        self.scorer_entropy_weight = float(scorer_entropy_weight)
+        self._scorer_optimizer = None
+        n_modules = (
+            int(moe_scorer.n_modules)
+            if moe_scorer is not None
+            else len(list_distance_modules(self.csl.model))
+        )
+        self.module_utilities = {
+            int(idx): float(DEFAULT_UTILITY) for idx in range(n_modules)
+        }
+
+    def _model_device(self):
+        return next(self.csl.model.parameters()).device
+
+    def score_modules(self, batch_size):
+        """Score every distance module with the local MoE scorer."""
+        if self.moe_scorer is None:
+            return {}
+        return score_series(
+            self.moe_scorer,
+            self.X,
+            batch_size=batch_size,
+            device=self._model_device(),
+        )
+
+    def scorer_state_dict(self):
+        if self.moe_scorer is None:
+            return None
+        return {
+            k: v.detach().clone() for k, v in self.moe_scorer.state_dict().items()
+        }
+
+    def _update_module_utilities(self, local_scores, active_modules):
+        active = None if active_modules is None else {int(i) for i in active_modules}
+        for slot, value in (local_scores or {}).items():
+            slot = int(slot)
+            if active is not None and slot not in active:
+                continue
+            self.module_utilities[slot] = float(value)
+
+    def train_local_scorer(self, batch_size):
+        if self.moe_scorer is None:
+            return float("nan")
+        if self._scorer_optimizer is None:
+            self._scorer_optimizer = optim.SGD(
+                self.moe_scorer.parameters(),
+                lr=self.scorer_lr,
+                momentum=0.0,
+                weight_decay=0.0,
+            )
+        return train_scorer_on_utilities(
+            self.moe_scorer,
+            self._scorer_optimizer,
+            self.X,
+            self.module_utilities,
+            batch_size=batch_size,
+            device=self._model_device(),
+            epochs=self.scorer_epochs,
+            entropy_weight=self.scorer_entropy_weight,
+        )
 
     def local_train(
         self,
@@ -267,10 +347,22 @@ class FedAvgClient:
             n_batches = max(1, len(losses))
             for slot, sq in score_sq.items():
                 local_scores[int(slot)] = float(torch.sqrt(sq / n_batches).item())
+        if self.moe_scorer is not None:
+            self._update_module_utilities(local_scores, active_modules)
+            scorer_loss = self.train_local_scorer(
+                batch_size=effective_batch_size,
+            )
+            print(
+                f"[moe_scorer] round={round_idx} client={self.client_id} "
+                f"scorer_loss={scorer_loss:.4f} "
+                f"utilities="
+                f"{ {int(k): round(float(v), 4) for k, v in sorted(self.module_utilities.items())} }",
+                flush=True,
+            )
         state_dict = {
             k: v.detach().clone() for k, v in self.csl.model.state_dict().items()
         }
-        return state_dict, mean_loss, local_scores
+        return state_dict, mean_loss, local_scores, self.scorer_state_dict()
 
 
 def fedavg_aggregate(state_dicts, sample_counts, *, active_modules=None,
@@ -370,6 +462,8 @@ class FedAvgServer:
         self._last_masks = {}
         self.stateful_pruner = None
         self.requires_client_scores = False
+        self.uses_client_moe_scores = False
+        self.aggregated_scorer_state = None
         if self.profile is not None and value_algorithm in SERVER_PRUNING_ALGORITHMS:
             pruner_cls = SERVER_PRUNING_ALGORITHMS[value_algorithm]
             kwargs = {}
@@ -393,6 +487,27 @@ class FedAvgServer:
             self.requires_client_scores = bool(
                 getattr(self.stateful_pruner, "requires_client_scores", False)
             )
+            self.uses_client_moe_scores = bool(
+                getattr(self.stateful_pruner, "uses_client_moe_scores", False)
+            )
+
+    def set_round_moe_logits(self, client_ids, client_logits):
+        if not self.uses_client_moe_scores:
+            return
+        self.stateful_pruner.set_round_logits(client_ids, client_logits)
+
+    def aggregate_moe_scorers(self, scorer_states, sample_counts):
+        """Average client scorers for logging only; never redispatch them."""
+        valid = [
+            (state, count)
+            for state, count in zip(scorer_states, sample_counts)
+            if state is not None
+        ]
+        if not valid:
+            return None
+        states, counts = zip(*valid)
+        self.aggregated_scorer_state = fedavg_scorer_states(states, counts)
+        return self.aggregated_scorer_state
 
     def transform(self, *args, **kwargs):
         return self.csl.transform(*args, **kwargs)
@@ -604,6 +719,13 @@ def svm_eval(x_train, x_test, y_train, y_test, c_grid=None):
 
 def evaluate_global_model(args, server, data, use_cuda):
     X_train, y_train, X_test, y_test = data
+    # Global eval never enables the client-local sparse MoE scorer: the
+    # aggregated encoder runs with every distance module active.
+    if server.profile is not None:
+        apply_active_modules(
+            server.model,
+            [stat.module.index for stat in server.profile.stats],
+        )
     transformation = server.transform(
         X_train, result_type="numpy", normalize=True, batch_size=512
     )
@@ -850,6 +972,13 @@ def parse_args(argv=None):
                         choices=["auto", "greedy", "exact"],
                         help="solver for the Gini module-selection objective; auto uses "
                              "exact enumeration when small enough, otherwise greedy")
+    parser.add_argument("--scorer-lr", dest="scorer_lr", default=0.1, type=float,
+                        help="SGD learning rate of the client-local MoE linear scorer")
+    parser.add_argument("--scorer-epochs", dest="scorer_epochs", default=5, type=int,
+                        help="local epochs used to fit the MoE scorer after each CSL update")
+    parser.add_argument("--scorer-entropy-weight", dest="scorer_entropy_weight",
+                        default=0.01, type=float,
+                        help="entropy bonus weight when fitting the MoE scorer")
 
     # Evaluation settings.
     parser.add_argument("--eval-method", default="linear",
@@ -932,6 +1061,14 @@ def main(argv=None):
             f"(got wd={args.wd}, momentum={args.momentum}).",
             flush=True,
         )
+    if args.scorer_lr <= 0:
+        raise ValueError("--scorer-lr must be positive")
+    if args.scorer_epochs < 1:
+        raise ValueError("--scorer-epochs must be >= 1")
+    if args.scorer_entropy_weight < 0:
+        raise ValueError("--scorer-entropy-weight must be >= 0")
+    if args.value_algorithm == "moe_knapsack" and args.memory_budget is None:
+        raise ValueError("--value-algorithm moe_knapsack requires --memory-budget")
 
     set_seed(args.seed)
     rng = np.random.default_rng(args.seed)
@@ -1049,6 +1186,24 @@ def main(argv=None):
         gini_alpha=args.gini_alpha,
         gini_solver=args.gini_solver,
     )
+    n_modules = len(list_distance_modules(server.model))
+    use_moe_scorer = args.value_algorithm == "moe_knapsack"
+    if use_moe_scorer:
+        print(
+            f"[moe_scorer] enabled: n_modules={n_modules} "
+            f"in_channels={n_channels} aggregate=yes redispatch=no "
+            f"global_sparse_scorer=off",
+            flush=True,
+        )
+
+    def make_client_scorer():
+        if not use_moe_scorer:
+            return None
+        scorer = MoELinearModuleScorer(in_channels=n_channels, n_modules=n_modules)
+        if use_cuda:
+            scorer = scorer.cuda()
+        return scorer
+
     clients = [
         FedAvgClient(
             client_id=cid,
@@ -1059,6 +1214,10 @@ def main(argv=None):
             momentum=args.momentum,
             weight_decay=args.wd,
             persistent_optimizer=(args.optimizer_mode == "persistent"),
+            moe_scorer=make_client_scorer(),
+            scorer_lr=args.scorer_lr,
+            scorer_epochs=args.scorer_epochs,
+            scorer_entropy_weight=args.scorer_entropy_weight,
         )
         for cid, idcs in enumerate(partitions)
     ]
@@ -1120,6 +1279,15 @@ def main(argv=None):
                 k: v.detach().clone() for k, v in server.model.state_dict().items()
             }
 
+            # MoE scorer: each client scores its local series first; the
+            # logits become this round's knapsack values.  Scorer weights stay
+            # local and are never overwritten by the aggregated copy.
+            if server.uses_client_moe_scores:
+                client_moe_logits = [
+                    clients[cid].score_modules(args.batch_size) for cid in selected
+                ]
+                server.set_round_moe_logits(selected, client_moe_logits)
+
             # Server dynamically decides each client's pruned submodel slots
             # for this round and dispatches them (joint plan when supported).
             dispatch_masks = server.plan_round(selected, round_idx)
@@ -1128,9 +1296,10 @@ def main(argv=None):
             local_counts = []
             local_losses = []
             local_scores = []
+            local_scorer_states = []
             for cid in selected:
                 client = clients[cid]
-                state, loss, scores = client.local_train(
+                state, loss, scores, scorer_state = client.local_train(
                     global_state,
                     dispatch_masks[cid],
                     local_epochs=args.local_epochs,
@@ -1143,6 +1312,7 @@ def main(argv=None):
                 local_counts.append(client.n_samples)
                 local_losses.append(loss)
                 local_scores.append(scores)
+                local_scorer_states.append(scorer_state)
 
             server.observe_round(
                 round_idx,
@@ -1161,6 +1331,8 @@ def main(argv=None):
                 global_state,
             )
             server.model.load_state_dict(aggregated)
+            if server.uses_client_moe_scores:
+                server.aggregate_moe_scorers(local_scorer_states, local_counts)
 
             total_count = float(sum(local_counts))
             last_loss = float(
@@ -1231,6 +1403,19 @@ def main(argv=None):
                 "num_classes": int(num_classes),
                 "args": vars(args),
             }
+            if server.aggregated_scorer_state is not None:
+                checkpoint["aggregated_scorer_state"] = {
+                    k: v.detach().cpu()
+                    for k, v in server.aggregated_scorer_state.items()
+                }
+                checkpoint["client_scorer_states"] = [
+                    {
+                        k: v.detach().cpu()
+                        for k, v in client.scorer_state_dict().items()
+                    }
+                    for client in clients
+                    if client.scorer_state_dict() is not None
+                ]
             torch.save(checkpoint, os.path.join(save_dir, "fedavg_model.pt"))
             print(f"[save] wrote {os.path.join(save_dir, 'fedavg_model.pt')}", flush=True)
 

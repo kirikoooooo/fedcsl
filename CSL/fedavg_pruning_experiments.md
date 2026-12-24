@@ -154,8 +154,26 @@ python fedavg_train.py UWaveGestureLibrary \
   --probe-epochs 200 --seed 42 --value-algorithm large_scale_first
 ```
 
-## 7. 待做
+## 7. moe_knapsack cosine 200r（2026-12-24）
+
+协议：`cosine`，`K=3`，Dirichlet `α=1.0`，200 轮，`lr=0.05`，`momentum=0.9`，`seed=42`。Acc 为线性探针。完整表见 `log/moe_knapsack_cosine_200r/summary.md`。
+
+第 200 轮线性 Acc（moe / random / large_memory_first / small_memory_first）：
+
+- Epilepsy 25/50/75：`0.9348/0.9638/0.9130/0.9275`，`0.9638/0.9638/0.9565/0.9275`，`0.9565/0.9638/0.9493/0.9638`
+- Handwriting 25/50/75：`0.5329/0.5341/0.4694/0.4800`，`0.5212/0.5376/0.4835/0.4824`，`0.5412/0.5400/0.5165/0.5082`
+
+六臂均从 round 0 上升，loss 后 20 轮未发散。moe 高于大/小显存优先；与 random 接近（Handwriting 75% 略高，单 seed）。
+
+三 seed（42/43/44）线性 Acc mean±std 见 `log/moe_knapsack_cosine_200r/seeds/summary.md`。moe 平均更高 4/6 格；Handwriting 50% random 已改为 CUDA 重跑。
+
+## 8. random vs moe_knapsack 稳定上升数据集（2026-12-24）
+
+在 full 训练 Acc 上升的数据集上，按更好的 cosine/mix setting 跑 random 与 `moe_knapsack`。完整表见 `log/moe_vs_random_rising/summary.md`。本轮 21 格线性 Acc：random 高 11，moe 高 9，平 1。cosine 上保留模块数接近；mix 上 random 因首次溢出即停而留得更少，但 Acc 仍常不低于 moe。
+
+## 9. 待做
 
 - [ ] 其余 4 个外接数据集剪枝+精度测试：SelfRegulationSCP1、Epilepsy、LSST、HandMovementDirection
 - [ ] UWave 精度结论补充多 seed / 更长轮次（50–100r）
 - [ ] 后续在 `MODULE_VALUE_ALGORITHMS` 注册其他距离价值算法（如基于梯度/激活/损失的模块价值）
+- [ ] `moe_knapsack` cosine 200r 补多 seed，并在 mix 24 模块设定上复测

@@ -34,6 +34,14 @@
 - 未激活模块：保留上次效用（初始为 1）；
 - 回归目标为效用的 z-score；另加小权重熵奖励，避免 logits 塌缩到单槽。
 - 打分器默认 `--scorer-lr 0.1`、`--scorer-epochs 5`，与 shapelet 的 `--lr 0.01` 分开。
+- 可选官方噪声门控 `--scorer-noisy-gating`：Shazeer et al. 2017 / tensor2tensor
+  `noisy_top_k_gating`。训练时打分 logits 变为
+  `H_i = (x W_g)_i + N(0,1) · (Softplus((x W_noise)_i) + 1e-2)`。
+  `W_noise` 零初始化、无 bias；噪声只在训练期打分与拟合时加入。
+  开关关闭时保持原先无噪声 `moe_knapsack`，旧实验可复现。
+- 噪声强度用 `--scorer-noise-scale` 调节。`noise_epsilon` 只是 Softplus 下的地板，
+  改它几乎不改变强度。`noise_scale=1` 保持官方强度；实际打分为
+  `H = clean + noise_scale · N(0,1) · (Softplus(x W_noise) + 1e-2)`。
 
 ## 4. 联邦协议
 
@@ -69,6 +77,10 @@ python fedavg_train.py Epilepsy --memory-budget 0.03 \
 六个格子 Acc 均从 round 0 上升，后 20 轮 loss 落在同预算量级。`moe_knapsack` 高于大/小显存优先；与 random 接近，单 seed 下 Handwriting 75% 略高，其余持平或略低。
 
 三 seed（42/43/44）对照见 `log/moe_knapsack_cosine_200r/seeds/summary.md`。moe 三 seed 平均线性 Acc 高于 random 的有 4/6 格；Handwriting 差距小，Epilepsy 50% 差距最大。
+
+加噪声三 seed 见 `log/moe_knapsack_cosine_200r/noisy/summary.md`。官方 `noise_epsilon=1e-2` 后，6 格里加噪声均值高于无噪声 moe 的有 2 格（Epilepsy 25/75%）；Handwriting 三档均值都下降。
+
+噪声强度筛选见 `log/moe_knapsack_cosine_200r/noisy/scale_sweep/summary.md`。seed 42 上 `noise_scale=0.25` 六格均值最高。该强度三 seed 见 `log/moe_knapsack_cosine_200r/noisy/scale0p25/summary.md`：2/6 格均值最高（Epilepsy 25%、Handwriting 75%）。
 
 ## 8. 稳定上升数据集 random 对照（2026-12-24）
 

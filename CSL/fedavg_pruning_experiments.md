@@ -167,6 +167,12 @@ python fedavg_train.py UWaveGestureLibrary \
 
 三 seed（42/43/44）线性 Acc mean±std 见 `log/moe_knapsack_cosine_200r/seeds/summary.md`。moe 平均更高 4/6 格；Handwriting 50% random 已改为 CUDA 重跑。
 
+加噪声 MoE（`--scorer-noisy-gating`，官方 `noise_epsilon=1e-2`）三 seed 见 `log/moe_knapsack_cosine_200r/noisy/summary.md`。加噪声均值高于无噪声 moe 的有 2/6 格（Epilepsy 25/75%）；Handwriting 三档均值都下降。
+
+噪声强度用 `--scorer-noise-scale` 调节。seed 42 筛选见 `log/moe_knapsack_cosine_200r/noisy/scale_sweep/summary.md`；`0.25` 三 seed 见 `log/moe_knapsack_cosine_200r/noisy/scale0p25/summary.md`。`0.25` 在 Epilepsy 25% 与 Handwriting 75% 三 seed 均值最高。
+
+`random_v2`：随机抽到装不下的模块时跳过并继续抽，直到剩余模块都无法满足显存预算。cosine 200r 三 seed 见 `log/moe_knapsack_cosine_200r/random_v2/summary.md`。第 200 轮线性 Acc 上，`random_v2` 单独最高 3/6 格（Epilepsy 75%，Handwriting 50/75%），并与 moe 并列 Epilepsy 50%；平均保留模块数接近 moe，高于首次溢出即停的 v1 `random`。
+
 ## 8. random vs moe_knapsack 稳定上升数据集（2026-12-24）
 
 在 full 训练 Acc 上升的数据集上，按更好的 cosine/mix setting 跑 random 与 `moe_knapsack`。完整表见 `log/moe_vs_random_rising/summary.md`。本轮 21 格线性 Acc：random 高 11，moe 高 9，平 1。cosine 上保留模块数接近；mix 上 random 因首次溢出即停而留得更少，但 Acc 仍常不低于 moe。

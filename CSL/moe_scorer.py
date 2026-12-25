@@ -24,6 +24,23 @@ objective after the local CSL step:
 * active slots are supervised by the observed loss-gradient utility;
 * inactive slots keep the last known utility (init = 1);
 * a small entropy bonus prevents the logits from collapsing onto one slot.
+
+Official noisy gating (optional)
+--------------------------------
+Shazeer et al. 2017 / tensor2tensor ``noisy_top_k_gating`` add a second
+trainable matrix ``W_noise`` so the gate does not collapse onto a few
+experts too early:
+
+``H_i = (x · W_g)_i + N(0, 1) · (Softplus((x · W_noise)_i) + noise_epsilon)``
+
+Default ``noise_epsilon = 1e-2``.  Noise is applied only at train-time
+scoring / scorer fitting, matching the official ``train`` flag.  ``W_noise``
+is zero-initialized and has no bias, as in the official matmul.
+
+``noise_epsilon`` is only a floor under Softplus, so it barely changes
+intensity.  Use ``noise_scale`` to multiply the official noise term:
+``H = clean + noise_scale · N(0,1) · (Softplus(x W_noise) + noise_epsilon)``.
+Official intensity is ``noise_scale = 1``.
 """
 
 from __future__ import annotations
@@ -32,27 +49,53 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch import nn, optim
 
 from distance_module import ModuleIndex, ModuleMemoryProfile
 
 ALGORITHM_NAME = "moe_knapsack"
+ALGORITHM_NAME_TOPK = "moe_topk"
 DEFAULT_UTILITY = 1.0
+OFFICIAL_NOISE_EPSILON = 1e-2
+OFFICIAL_NOISE_SCALE = 1.0
 
 
 class MoELinearModuleScorer(nn.Module):
     """Linear MoE gate: pooled series features -> one logit per distance module."""
 
-    def __init__(self, in_channels: int, n_modules: int):
+    def __init__(
+        self,
+        in_channels: int,
+        n_modules: int,
+        *,
+        noisy_gating: bool = False,
+        noise_epsilon: float = OFFICIAL_NOISE_EPSILON,
+        noise_scale: float = OFFICIAL_NOISE_SCALE,
+    ):
         super().__init__()
         if int(in_channels) < 1:
             raise ValueError(f"in_channels must be >= 1, got {in_channels}")
         if int(n_modules) < 1:
             raise ValueError(f"n_modules must be >= 1, got {n_modules}")
+        if float(noise_epsilon) <= 0:
+            raise ValueError(f"noise_epsilon must be > 0, got {noise_epsilon}")
+        if float(noise_scale) <= 0:
+            raise ValueError(f"noise_scale must be > 0, got {noise_scale}")
         self.in_channels = int(in_channels)
         self.n_modules = int(n_modules)
         self.feature_dim = 2 * self.in_channels
+        self.noisy_gating = bool(noisy_gating)
+        self.noise_epsilon = float(noise_epsilon)
+        self.noise_scale = float(noise_scale)
         self.linear = nn.Linear(self.feature_dim, self.n_modules)
+        self.noise_linear = None
+        if self.noisy_gating:
+            # Official w_noise: [input_size, num_experts], no bias, zeros init.
+            self.noise_linear = nn.Linear(
+                self.feature_dim, self.n_modules, bias=False
+            )
+            nn.init.zeros_(self.noise_linear.weight)
 
     def pool_features(self, x: torch.Tensor) -> torch.Tensor:
         """Summarize ``x`` of shape ``(B, C, T)`` without touching shapelets."""
@@ -66,9 +109,37 @@ class MoELinearModuleScorer(nn.Module):
         std = x.std(dim=-1, unbiased=False)
         return torch.cat([mean, std], dim=-1)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Return logits of shape ``(B, n_modules)``."""
-        return self.linear(self.pool_features(x))
+    def noise_stddev(self, features: torch.Tensor) -> torch.Tensor:
+        """Official learned noise scale: Softplus(x W_noise) + noise_epsilon."""
+        if self.noise_linear is None:
+            raise RuntimeError("noise_stddev requested but noisy_gating is disabled")
+        raw_noise_stddev = self.noise_linear(features)
+        return F.softplus(raw_noise_stddev) + self.noise_epsilon
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        *,
+        apply_noise: Optional[bool] = None,
+    ) -> torch.Tensor:
+        """Return logits of shape ``(B, n_modules)``.
+
+        ``apply_noise=None`` follows the official rule: add learned Gaussian
+        noise only when ``noisy_gating`` is on and the module is in train mode.
+        """
+        features = self.pool_features(x)
+        clean_logits = self.linear(features)
+        if apply_noise is None:
+            apply_noise = bool(self.noisy_gating and self.training)
+        if not apply_noise:
+            return clean_logits
+        if not self.noisy_gating or self.noise_linear is None:
+            raise RuntimeError("apply_noise=True requires noisy_gating")
+        noise_stddev = self.noise_stddev(features)
+        return (
+            clean_logits
+            + self.noise_scale * torch.randn_like(clean_logits) * noise_stddev
+        )
 
 
 def logits_to_score_dict(logits: torch.Tensor) -> Dict[ModuleIndex, float]:
@@ -117,9 +188,19 @@ def score_series(
     *,
     batch_size: int,
     device: torch.device,
+    apply_noise: Optional[bool] = None,
 ) -> Dict[ModuleIndex, float]:
-    """Average scorer logits over local series; does not update the scorer."""
-    scorer.eval()
+    """Average scorer logits over local series; does not update the scorer.
+
+    Knapsack selection is a train-time gate, so official noisy gating is
+    enabled here when the scorer was built with ``noisy_gating``.
+    """
+    if apply_noise is None:
+        apply_noise = bool(scorer.noisy_gating)
+    if apply_noise:
+        scorer.train()
+    else:
+        scorer.eval()
     n_samples = int(X.shape[0])
     if n_samples <= 0:
         raise ValueError("cannot score an empty client partition")
@@ -133,7 +214,10 @@ def score_series(
     total = 0
     with torch.no_grad():
         for (xb,) in loader:
-            logits = scorer(xb.to(device=device, dtype=torch.float32))
+            logits = scorer(
+                xb.to(device=device, dtype=torch.float32),
+                apply_noise=apply_noise,
+            )
             batch_sum = logits.sum(dim=0)
             weighted = batch_sum if weighted is None else weighted + batch_sum
             total += int(xb.shape[0])
@@ -169,7 +253,7 @@ def train_scorer_on_utilities(
     for _ in range(max(1, int(epochs))):
         for (xb,) in loader:
             xb = xb.to(device=device, dtype=torch.float32)
-            logits = scorer(xb)
+            logits = scorer(xb, apply_noise=bool(scorer.noisy_gating))
             pred = logits.mean(dim=0)
             fit_loss = torch.mean((pred - target) ** 2)
             probs = torch.softmax(logits, dim=-1).clamp_min(1e-8)
@@ -306,6 +390,54 @@ class MoeKnapsackPruner:
         del round_idx, client_masks, client_scores, client_counts, client_ids
 
 
+class MoeTopkPruner(MoeKnapsackPruner):
+    """Keep modules by MoE score rank; skip a slot if it would exceed budget."""
+
+    name = ALGORITHM_NAME_TOPK
+
+    def _rank_key(self, client_id: int, idx: ModuleIndex):
+        logit = self._round_logits[client_id][idx]
+        return (logit, -idx)
+
+    def plan_submodel(self, client_id: int, round_idx: int) -> Set[ModuleIndex]:
+        budget_bytes = self.client_budgets[client_id]
+        if budget_bytes is None:
+            return set(self.all_indices)
+        if budget_bytes <= 0:
+            return set()
+        if int(client_id) not in self._round_logits:
+            raise RuntimeError(
+                f"moe_topk has no logits for client {client_id} in round {round_idx}"
+            )
+
+        selected: Set[ModuleIndex] = set()
+        skipped: list[int] = []
+        for idx in sorted(
+            self.all_indices,
+            key=lambda slot: self._rank_key(int(client_id), slot),
+            reverse=True,
+        ):
+            if self._fits(selected, idx, budget_bytes):
+                selected.add(idx)
+            else:
+                skipped.append(int(idx))
+
+        logits_fmt = {
+            int(k): round(float(self._round_logits[int(client_id)][k]), 4)
+            for k in sorted(self.all_indices)
+        }
+        print(
+            f"[moe_topk] round={round_idx} client={client_id} "
+            f"logits={logits_fmt} selected={sorted(selected)} "
+            f"skipped={skipped} "
+            f"est_peak_MB={self.profile.estimated_peak_bytes(selected) / (1024 * 1024):.2f} "
+            f"budget_MB={budget_bytes / (1024 * 1024):.2f}",
+            flush=True,
+        )
+        return selected
+
+
 PRUNING_ALGORITHMS = {
     MoeKnapsackPruner.name: MoeKnapsackPruner,
+    MoeTopkPruner.name: MoeTopkPruner,
 }

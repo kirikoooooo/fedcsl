@@ -79,6 +79,8 @@ Use `-h` or `--help` option for the detailed messages of the other options, such
   smallest-memory slots first), `random` (uniform random
   budget filling: sample slots from the remaining set until the next sampled
   slot would exceed the estimated memory budget, then discard it and stop),
+  `random_v2` (same random fill, but an overflowing draw is skipped and
+  sampling continues until no remaining slot fits the memory budget),
   `coverage_uniform` (federated optimization coverage-uniform pruning: joint
   per-round module coverage/value maximization + coverage uniformity under the
   `estimated_peak_bytes` estimator constraint; configurable via
@@ -119,14 +121,32 @@ python fedavg_train.py UWaveGestureLibrary --memory-budget 0.075 \
   --value-algorithm knapsack_loss_dynamic --knapsack-threshold 0.0
 python fedavg_train.py Epilepsy --memory-budget 0.03 \
   --value-algorithm moe_knapsack
+python fedavg_train.py Epilepsy --memory-budget 0.03 \
+  --value-algorithm moe_knapsack --scorer-noisy-gating
+python fedavg_train.py Epilepsy --memory-budget 0.03 \
+  --value-algorithm random_v2
 ```
+
+`--stop-if-r10-not-above-r0`：第 10 轮线性探针 Acc 若没有超过第 0 轮，立即停止该次训练。
+
+`--scorer-noisy-gating` 接入 Shazeer / tensor2tensor 官方可学习噪声：
+`noise_epsilon=1e-2`，`W_noise` 零初始化。噪声只在训练期打分加入。
+强度用 `--scorer-noise-scale` 调节，默认 `1.0` 为官方强度。
 
 cosine 200r 统一协议对照（Epilepsy / Handwriting，25/50/75% 预算）见
 `log/moe_knapsack_cosine_200r/summary.md`。三 seed 对照见
-`log/moe_knapsack_cosine_200r/seeds/summary.md`。Acc 为线性探针。
+`log/moe_knapsack_cosine_200r/seeds/summary.md`。加噪声三 seed 见
+`log/moe_knapsack_cosine_200r/noisy/summary.md`。噪声强度筛选与
+`noise_scale=0.25` 三 seed 见 `log/moe_knapsack_cosine_200r/noisy/scale_sweep/summary.md`
+与 `log/moe_knapsack_cosine_200r/noisy/scale0p25/summary.md`。`random_v2` 三 seed 见
+`log/moe_knapsack_cosine_200r/random_v2/summary.md`。Acc 为线性探针。
 
 稳定上升数据集上 random vs `moe_knapsack` 见
 `log/moe_vs_random_rising/summary.md`。
+
+HMD / Cricket / SCP1 mix 对照先做了 lr 简验（`lr=0.01` vs `0.05`，full mix，r10 门控）。
+六臂第 10 轮线性 Acc 都未超过第 0 轮，因此未启动后续 200r 剪枝对照。
+结果见 `log/moe_mix_scp1_cricket_hmd/lr_screen/summary.md`。
 
 See `fedavg_pruning_experiments.md` for the distance-module pruning experiment log
 (datasets, protocols, accuracy / memory / timing tables, and observations).

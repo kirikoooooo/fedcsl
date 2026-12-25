@@ -24,7 +24,13 @@ code in this directory with standard federated averaging:
   logit per distance module (mix = 24).  Those logits become knapsack
   values under the client's memory budget.  Scorer weights are FedAvg
   aggregated but **not** redispatched; the global model never enables this
-  sparse scorer.
+  sparse scorer.  ``--scorer-noisy-gating`` adds the official Shazeer /
+  tensor2tensor learned noise term (``noise_epsilon=1e-2``).
+  ``--scorer-noise-scale`` multiplies that official noise; ``1.0`` keeps
+  the official intensity.
+* ``moe_topk``: same client-local MoE scorer, but modules are considered
+  in descending score rank.  A slot that would exceed the memory budget
+  is skipped and ranking continues until no remaining slot fits.
 """
 
 import argparse
@@ -469,7 +475,7 @@ class FedAvgServer:
             kwargs = {}
             if value_algorithm == "knapsack_loss_dynamic":
                 kwargs["threshold"] = self.knapsack_threshold
-            elif value_algorithm == "random":
+            elif value_algorithm in ("random", "random_v2"):
                 kwargs["seed"] = self.seed
             elif value_algorithm == "coverage_uniform":
                 kwargs["lambda_uniform"] = self.coverage_lambda
@@ -924,6 +930,9 @@ def parse_args(argv=None):
                         help="moving-average window (rounds) for early-stop loss")
     parser.add_argument("--early-stop-min-delta", type=float, default=1e-4,
                         help="minimum smoothed-loss improvement to reset early-stop patience")
+    parser.add_argument("--stop-if-r10-not-above-r0", action="store_true",
+                        help="stop after round 10 if linear test Acc has not exceeded "
+                             "the round-0 linear test Acc")
     parser.add_argument("--frac", default=1.0, type=float,
                         help="fraction of clients sampled each round")
     parser.add_argument("--partition", default="dirichlet", choices=["dirichlet", "iid"],
@@ -979,6 +988,18 @@ def parse_args(argv=None):
     parser.add_argument("--scorer-entropy-weight", dest="scorer_entropy_weight",
                         default=0.01, type=float,
                         help="entropy bonus weight when fitting the MoE scorer")
+    parser.add_argument("--scorer-noisy-gating", dest="scorer_noisy_gating",
+                        action="store_true",
+                        help="enable official MoE learned noise on scorer logits: "
+                             "N(0,1) * (softplus(x W_noise) + noise_epsilon)")
+    parser.add_argument("--scorer-noise-epsilon", dest="scorer_noise_epsilon",
+                        default=1e-2, type=float,
+                        help="official tensor2tensor noise_epsilon floor on the "
+                             "learned noise stddev (default 1e-2)")
+    parser.add_argument("--scorer-noise-scale", dest="scorer_noise_scale",
+                        default=1.0, type=float,
+                        help="multiplier on official MoE noise stddev; "
+                             "1.0 keeps Shazeer/tensor2tensor intensity")
 
     # Evaluation settings.
     parser.add_argument("--eval-method", default="linear",
@@ -1022,6 +1043,13 @@ def main(argv=None):
         raise ValueError("--early-stop-patience must be >= 0")
     if args.early_stop_window < 1:
         raise ValueError("--early-stop-window must be >= 1")
+    if args.stop_if_r10_not_above_r0:
+        if args.rounds < 10:
+            raise ValueError("--stop-if-r10-not-above-r0 requires --rounds >= 10")
+        if args.eval_method == "none":
+            raise ValueError("--stop-if-r10-not-above-r0 requires evaluation")
+        if args.eval_every <= 0 or 10 % args.eval_every != 0:
+            raise ValueError("--stop-if-r10-not-above-r0 requires --eval-every dividing 10")
     if args.eval_first_rounds < 0:
         raise ValueError("--eval-first-rounds must be >= 0")
     if args.num_clients < 1:
@@ -1067,8 +1095,14 @@ def main(argv=None):
         raise ValueError("--scorer-epochs must be >= 1")
     if args.scorer_entropy_weight < 0:
         raise ValueError("--scorer-entropy-weight must be >= 0")
-    if args.value_algorithm == "moe_knapsack" and args.memory_budget is None:
-        raise ValueError("--value-algorithm moe_knapsack requires --memory-budget")
+    if args.scorer_noise_epsilon <= 0:
+        raise ValueError("--scorer-noise-epsilon must be > 0")
+    if args.scorer_noise_scale <= 0:
+        raise ValueError("--scorer-noise-scale must be > 0")
+    if args.scorer_noisy_gating and args.value_algorithm not in ("moe_knapsack", "moe_topk"):
+        raise ValueError("--scorer-noisy-gating requires --value-algorithm moe_knapsack or moe_topk")
+    if args.value_algorithm in ("moe_knapsack", "moe_topk") and args.memory_budget is None:
+        raise ValueError(f"--value-algorithm {args.value_algorithm} requires --memory-budget")
 
     set_seed(args.seed)
     rng = np.random.default_rng(args.seed)
@@ -1187,19 +1221,28 @@ def main(argv=None):
         gini_solver=args.gini_solver,
     )
     n_modules = len(list_distance_modules(server.model))
-    use_moe_scorer = args.value_algorithm == "moe_knapsack"
+    use_moe_scorer = args.value_algorithm in ("moe_knapsack", "moe_topk")
     if use_moe_scorer:
         print(
             f"[moe_scorer] enabled: n_modules={n_modules} "
             f"in_channels={n_channels} aggregate=yes redispatch=no "
-            f"global_sparse_scorer=off",
+            f"global_sparse_scorer=off "
+            f"noisy_gating={bool(args.scorer_noisy_gating)} "
+            f"noise_epsilon={args.scorer_noise_epsilon} "
+            f"noise_scale={args.scorer_noise_scale}",
             flush=True,
         )
 
     def make_client_scorer():
         if not use_moe_scorer:
             return None
-        scorer = MoELinearModuleScorer(in_channels=n_channels, n_modules=n_modules)
+        scorer = MoELinearModuleScorer(
+            in_channels=n_channels,
+            n_modules=n_modules,
+            noisy_gating=bool(args.scorer_noisy_gating),
+            noise_epsilon=float(args.scorer_noise_epsilon),
+            noise_scale=float(args.scorer_noise_scale),
+        )
         if use_cuda:
             scorer = scorer.cuda()
         return scorer
@@ -1259,10 +1302,13 @@ def main(argv=None):
     stopped_round = None
     try:
         # Initial evaluation (round 0), mirroring standalone UEA.py epoch 0.
+        round0_linear_acc = None
         if args.eval_method != "none":
             last_metrics = evaluate_global_model(args, server, data, use_cuda)
             print(f"[eval round 0] {format_metrics(last_metrics)}", flush=True)
             record_metrics(0, "", last_metrics)
+            if "linear_test_acc" in last_metrics:
+                round0_linear_acc = float(last_metrics["linear_test_acc"])
 
         num_selected = max(1, int(round(args.frac * args.num_clients)))
         num_selected = min(num_selected, args.num_clients)
@@ -1382,7 +1428,27 @@ def main(argv=None):
                     flush=True,
                 )
             record_metrics(round_idx, last_loss, round_metrics)
-            if stopped_round is not None:
+            if (
+                args.stop_if_r10_not_above_r0
+                and round_idx == 10
+                and round0_linear_acc is not None
+                and "linear_test_acc" in round_metrics
+            ):
+                r10_linear_acc = float(round_metrics["linear_test_acc"])
+                if r10_linear_acc <= round0_linear_acc:
+                    stopped_round = round_idx
+                    print(
+                        f"[r10-gate] stop: linear_test_acc r10={r10_linear_acc:.4f} "
+                        f"did not exceed r0={round0_linear_acc:.4f}",
+                        flush=True,
+                    )
+                    break
+                print(
+                    f"[r10-gate] continue: linear_test_acc r10={r10_linear_acc:.4f} "
+                    f"> r0={round0_linear_acc:.4f}",
+                    flush=True,
+                )
+            if stopped_round is not None and smoothed_loss is not None:
                 print(
                     f"[early-stop] round {round_idx}: smoothed_loss={smoothed_loss:.4f} "
                     f"no improvement for {bad_rounds} rounds "

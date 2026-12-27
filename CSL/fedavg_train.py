@@ -32,9 +32,12 @@ code in this directory with standard federated averaging:
   in descending score rank.  A slot that would exceed the memory budget
   is skipped and ranking continues until no remaining slot fits.
 * ``dynamic_magnitude``: round 1 reuses the v1 ``random`` fill.  Later
-  rounds peel the lowest RMS weight-magnitude modules until the MAST
-  peak fits the budget.  Magnitudes come from the full global model, so
-  a module pruned last round is scored with its historical weight.
+  rounds pack modules as a 0-1 knapsack with RMS weight magnitude as value
+  and solo MAST memory cost as weight, considering modules in descending
+  value-density order.  Each addition must keep the exact MAST peak within
+  budget; an overflowing module is skipped and lower-ranked feasible modules
+  are still considered.  Magnitudes come from the full global model, so a
+  module pruned last round is scored with its historical weight.
 """
 
 import argparse
@@ -47,7 +50,14 @@ import numpy as np
 import torch
 from torch import nn, optim
 
-from sklearn.metrics import accuracy_score
+from sklearn.metrics import (
+    accuracy_score,
+    auc,
+    average_precision_score,
+    f1_score,
+    precision_recall_curve,
+    roc_auc_score,
+)
 from sklearn.model_selection import cross_val_score
 from sklearn.preprocessing import RobustScaler
 from sklearn.svm import SVC
@@ -481,7 +491,7 @@ class FedAvgServer:
             kwargs = {}
             if value_algorithm == "knapsack_loss_dynamic":
                 kwargs["threshold"] = self.knapsack_threshold
-            elif value_algorithm in ("random", "random_v2"):
+            elif value_algorithm in ("random", "random_v2", "random_static"):
                 kwargs["seed"] = self.seed
             elif value_algorithm == "coverage_uniform":
                 kwargs["lambda_uniform"] = self.coverage_lambda
@@ -636,6 +646,40 @@ def _encode_labels(y_train, y_test):
     return y_train_enc, y_test_enc, len(classes)
 
 
+def classification_metrics_from_probs(y_true, probs):
+    """Compute macro one-vs-rest classification metrics from probabilities."""
+    y_true = np.asarray(y_true, dtype=np.int64)
+    probs = np.asarray(probs, dtype=np.float64)
+    y_pred = np.argmax(probs, axis=1)
+    f1 = float(f1_score(y_true, y_pred, average="macro", zero_division=0))
+
+    roc_aucs = []
+    pr_aucs = []
+    average_precisions = []
+    for class_idx in range(probs.shape[1]):
+        y_bin = (y_true == class_idx).astype(np.int64)
+        n_pos = int(y_bin.sum())
+        if n_pos == 0 or n_pos == len(y_bin):
+            continue
+        class_probs = probs[:, class_idx]
+        roc_aucs.append(float(roc_auc_score(y_bin, class_probs)))
+        precision, recall, _ = precision_recall_curve(y_bin, class_probs)
+        pr_aucs.append(float(auc(recall, precision)))
+        average_precisions.append(
+            float(average_precision_score(y_bin, class_probs))
+        )
+
+    def mean_or_nan(values):
+        return float(np.mean(values)) if values else float("nan")
+
+    return {
+        "auc_roc": mean_or_nan(roc_aucs),
+        "f1": f1,
+        "auc_pr": mean_or_nan(pr_aucs),
+        "map": mean_or_nan(average_precisions),
+    }
+
+
 def linear_probe_eval(x_train, x_test, y_train, y_test, *, lr=1e-3, wd=1e-4,
                       batch_size=256, max_epoch=200, seed=42, device="cpu"):
     """Frozen representation + single linear head (matches parent project)."""
@@ -663,9 +707,9 @@ def linear_probe_eval(x_train, x_test, y_train, y_test, *, lr=1e-3, wd=1e-4,
             batch_size=eff_bs, shuffle=True, drop_last=False,
         )
 
-        def accuracy(x_tensor, y_tensor):
+        def predict_probabilities(x_tensor, y_tensor):
             probe.eval()
-            preds = []
+            chunks = []
             eval_loader = torch.utils.data.DataLoader(
                 torch.utils.data.TensorDataset(x_tensor, y_tensor),
                 batch_size=max(4, min(int(batch_size), int(x_tensor.shape[0]))),
@@ -674,8 +718,12 @@ def linear_probe_eval(x_train, x_test, y_train, y_test, *, lr=1e-3, wd=1e-4,
             with torch.no_grad():
                 for xb, _ in eval_loader:
                     logits = probe(xb.to(device))
-                    preds.append(torch.argmax(logits, dim=1).cpu())
-            return float(accuracy_score(y_tensor.numpy(), torch.cat(preds).numpy()))
+                    chunks.append(torch.softmax(logits, dim=1).cpu())
+            return torch.cat(chunks).numpy()
+
+        def accuracy(x_tensor, y_tensor):
+            probs = predict_probabilities(x_tensor, y_tensor)
+            return float(accuracy_score(y_tensor.numpy(), np.argmax(probs, axis=1)))
 
         best_metric = -1.0
         best_state = {k: v.detach().clone() for k, v in probe.state_dict().items()}
@@ -697,9 +745,11 @@ def linear_probe_eval(x_train, x_test, y_train, y_test, *, lr=1e-3, wd=1e-4,
                 best_state = {k: v.detach().clone() for k, v in probe.state_dict().items()}
 
         probe.load_state_dict(best_state)
-        train_acc = accuracy(x_train_t, y_train_t)
-        test_acc = accuracy(x_test_t, y_test_t)
-        return train_acc, test_acc
+        train_probs = predict_probabilities(x_train_t, y_train_t)
+        test_probs = predict_probabilities(x_test_t, y_test_t)
+        train_acc = float(accuracy_score(y_train_t.numpy(), np.argmax(train_probs, axis=1)))
+        test_acc = float(accuracy_score(y_test_t.numpy(), np.argmax(test_probs, axis=1)))
+        return train_acc, test_acc, train_probs, test_probs
     finally:
         torch.set_rng_state(torch_rng_state)
 
@@ -756,7 +806,7 @@ def evaluate_global_model(args, server, data, use_cuda):
 
     metrics = {}
     if args.eval_method in ("linear", "both"):
-        train_acc, test_acc = linear_probe_eval(
+        train_acc, test_acc, train_probs, test_probs = linear_probe_eval(
             transformation,
             transformation_test,
             y_train,
@@ -770,6 +820,14 @@ def evaluate_global_model(args, server, data, use_cuda):
         )
         metrics["linear_train_acc"] = train_acc
         metrics["linear_test_acc"] = test_acc
+        y_train_enc, y_test_enc, _ = _encode_labels(y_train, y_test)
+        for split, y_true, probs in (
+            ("train", y_train_enc, train_probs),
+            ("test", y_test_enc, test_probs),
+        ):
+            extra = classification_metrics_from_probs(y_true, probs)
+            for metric_name, value in extra.items():
+                metrics[f"linear_{split}_{metric_name}"] = value
     if args.eval_method in ("svm", "both"):
         train_acc, test_acc = svm_eval(
             transformation, transformation_test, y_train, y_test
@@ -785,8 +843,12 @@ def format_metrics(metrics):
     parts = []
     if "linear_test_acc" in metrics:
         parts.append(
-            f"linear_probe train={metrics['linear_train_acc']:.4f} "
-            f"test={metrics['linear_test_acc']:.4f}"
+            f"linear_probe train_acc={metrics['linear_train_acc']:.4f} "
+            f"test_acc={metrics['linear_test_acc']:.4f} "
+            f"auc_roc={metrics['linear_test_auc_roc']:.4f} "
+            f"f1={metrics['linear_test_f1']:.4f} "
+            f"auc_pr={metrics['linear_test_auc_pr']:.4f} "
+            f"map={metrics['linear_test_map']:.4f}"
         )
     if "svm_test_acc" in metrics:
         parts.append(
@@ -965,6 +1027,10 @@ def parse_args(argv=None):
     # Federated settings.
     parser.add_argument("--num-clients", default=3, type=int)
     parser.add_argument("--rounds", default=200, type=int, help="number of FedAvg rounds")
+    parser.add_argument("--start-round", dest="start_round", default=1, type=int,
+                        help="first round to execute (use with --resume-from to continue training)")
+    parser.add_argument("--resume-from", dest="resume_from", default=None,
+                        help="checkpoint path whose model/global state initializes training")
     parser.add_argument("--local-epochs", default=1, type=int,
                         help="local CSL epochs per client per round")
     parser.add_argument("--early-stop-patience", type=int, default=0,
@@ -1060,6 +1126,11 @@ def parse_args(argv=None):
 
     parser.add_argument("--save-dir", default=None,
                         help="optional directory for metrics.csv / config / final model")
+    parser.add_argument("--resume-metrics-from", dest="resume_metrics_from", default=None,
+                        help="existing metrics.csv whose completed rows are copied before "
+                             "appending resumed rounds")
+    parser.add_argument("--save-every-round", action="store_true",
+                        help="save a complete checkpoint after every completed round")
     parser.add_argument("--save-every", dest="save_every", default=0, type=int,
                         help="also save round checkpoints every N rounds "
                              "(0 = only the final fedavg_model.pt)")
@@ -1084,6 +1155,10 @@ def main(argv=None):
 
     if args.rounds < 1:
         raise ValueError("--rounds must be >= 1")
+    if args.start_round < 1 or args.start_round > args.rounds:
+        raise ValueError("--start-round must be in [1, rounds]")
+    if args.start_round > 1 and not args.resume_from:
+        raise ValueError("--start-round > 1 requires --resume-from")
     if args.local_epochs < 1:
         raise ValueError("--local-epochs must be >= 1")
     if args.early_stop_patience < 0:
@@ -1316,6 +1391,41 @@ def main(argv=None):
         for cid, idcs in enumerate(partitions)
     ]
 
+    if args.resume_from:
+        resume_checkpoint = torch.load(
+            args.resume_from, map_location="cpu", weights_only=False
+        )
+        if "state_dict" not in resume_checkpoint:
+            raise ValueError(f"resume checkpoint has no state_dict: {args.resume_from}")
+        resumed_shapelets = {
+            int(k): int(v)
+            for k, v in resume_checkpoint.get(
+                "shapelets_size_and_len", shapelets_size_and_len
+            ).items()
+        }
+        if resumed_shapelets != shapelets_size_and_len:
+            raise ValueError(
+                "resume checkpoint shapelets mismatch: "
+                f"{resumed_shapelets} != {shapelets_size_and_len}"
+            )
+        server.model.load_state_dict(resume_checkpoint["state_dict"])
+        if (
+            use_moe_scorer
+            and resume_checkpoint.get("aggregated_scorer_state") is not None
+        ):
+            server.aggregated_scorer_state = {
+                k: v.detach().clone()
+                for k, v in resume_checkpoint["aggregated_scorer_state"].items()
+            }
+        resumed_client_scorers = resume_checkpoint.get("client_scorer_states") or []
+        if use_moe_scorer and len(resumed_client_scorers) == len(clients):
+            for client, scorer_state in zip(clients, resumed_client_scorers):
+                client.moe_scorer.load_state_dict(scorer_state)
+        print(
+            f"[resume] loaded {args.resume_from}; starting at round {args.start_round}",
+            flush=True,
+        )
+
     save_dir = args.save_dir
     metrics_fh = None
     metrics_writer = None
@@ -1324,6 +1434,14 @@ def main(argv=None):
         "avg_loss",
         "linear_train_acc",
         "linear_test_acc",
+        "linear_train_auc_roc",
+        "linear_test_auc_roc",
+        "linear_train_f1",
+        "linear_test_f1",
+        "linear_train_auc_pr",
+        "linear_test_auc_pr",
+        "linear_train_map",
+        "linear_test_map",
         "svm_train_acc",
         "svm_test_acc",
     ]
@@ -1331,9 +1449,18 @@ def main(argv=None):
         os.makedirs(save_dir, exist_ok=True)
         with open(os.path.join(save_dir, "config.json"), "w", encoding="utf-8") as fh:
             json.dump(vars(args), fh, indent=2)
-        metrics_fh = open(os.path.join(save_dir, "metrics.csv"), "w", newline="", encoding="utf-8")
+        metrics_path = os.path.join(save_dir, "metrics.csv")
+        metrics_fh = open(metrics_path, "w", newline="", encoding="utf-8")
         metrics_writer = csv.DictWriter(metrics_fh, fieldnames=fieldnames)
         metrics_writer.writeheader()
+        if args.resume_metrics_from:
+            if not os.path.exists(args.resume_metrics_from):
+                raise FileNotFoundError(args.resume_metrics_from)
+            with open(args.resume_metrics_from, newline="", encoding="utf-8") as src:
+                for row in csv.DictReader(src):
+                    metrics_writer.writerow(
+                        {key: row.get(key, "") for key in fieldnames}
+                    )
         metrics_fh.flush()
 
     def record_metrics(round_idx, avg_loss, metrics):
@@ -1354,7 +1481,7 @@ def main(argv=None):
     try:
         # Initial evaluation (round 0), mirroring standalone UEA.py epoch 0.
         round0_linear_acc = None
-        if args.eval_method != "none":
+        if args.eval_method != "none" and args.start_round == 1:
             last_metrics = evaluate_global_model(args, server, data, use_cuda)
             print(f"[eval round 0] {format_metrics(last_metrics)}", flush=True)
             record_metrics(0, "", last_metrics)
@@ -1372,7 +1499,7 @@ def main(argv=None):
         num_selected = max(1, int(round(args.frac * args.num_clients)))
         num_selected = min(num_selected, args.num_clients)
 
-        for round_idx in range(1, args.rounds + 1):
+        for round_idx in range(args.start_round, args.rounds + 1):
             if args.frac >= 1.0:
                 selected = list(range(args.num_clients))
             else:
@@ -1438,6 +1565,23 @@ def main(argv=None):
             server.model.load_state_dict(aggregated)
             if server.uses_client_moe_scores:
                 server.aggregate_moe_scorers(local_scorer_states, local_counts)
+
+            if save_dir and args.save_every_round:
+                round_path = os.path.join(
+                    save_dir, f"fedavg_model_round_{round_idx:02d}.pt"
+                )
+                torch.save(
+                    build_fedavg_checkpoint(
+                        server,
+                        clients,
+                        shapelets_size_and_len,
+                        n_channels,
+                        num_classes,
+                        args,
+                    ),
+                    round_path,
+                )
+                print(f"[save] wrote {round_path}", flush=True)
 
             total_count = float(sum(local_counts))
             last_loss = float(

@@ -14,6 +14,11 @@
     stopping.  The server keeps drawing remaining slots until none of them
     can be added without exceeding the memory budget.
 
+``random_static``
+    Uses the v1 ``random`` sampler for round 1 and freezes that per-client
+    active set for every later round.  The first-round RNG is identical to
+    ``random`` for the same seed, profile, client, and budget.
+
 The RNG is seeded from ``(seed, round_idx, client_id)`` so a run is
 reproducible and each client/round gets an independent random subset.
 """
@@ -25,6 +30,7 @@ from distance_module import ModuleIndex, ModuleMemoryProfile
 
 ALGORITHM_NAME = "random"
 ALGORITHM_NAME_V2 = "random_v2"
+ALGORITHM_NAME_STATIC = "random_static"
 
 
 class RandomBudgetFillPruner:
@@ -126,7 +132,43 @@ class RandomBudgetFillSkipPruner:
         return None
 
 
+class RandomStaticBudgetFillPruner(RandomBudgetFillPruner):
+    """Sample the v1 random subset once in round 1 and keep it fixed."""
+
+    name = ALGORITHM_NAME_STATIC
+
+    def __init__(
+        self,
+        profile: ModuleMemoryProfile,
+        client_budgets: Sequence[Optional[int]],
+        *,
+        seed: int = 42,
+    ):
+        super().__init__(profile, client_budgets, seed=seed)
+        self._fixed_plans = {}
+
+    def plan_submodel(self, client_id: int, round_idx: int) -> Set[ModuleIndex]:
+        budget_bytes = self.client_budgets[client_id]
+        if budget_bytes is None:
+            return set(self.all_indices)
+        if budget_bytes <= 0:
+            return set()
+        key = int(client_id)
+        if key not in self._fixed_plans:
+            # Round 1 matches RandomBudgetFillPruner for the same run seed.
+            self._fixed_plans[key] = frozenset(
+                super().plan_submodel(client_id, 1)
+            )
+        return set(self._fixed_plans[key])
+
+    def observe_round(self, round_idx, client_masks, client_scores, client_counts,
+                      client_ids=None) -> None:
+        """Keep the round-1 masks unchanged for all subsequent rounds."""
+        return None
+
+
 PRUNING_ALGORITHMS = {
     RandomBudgetFillPruner.name: RandomBudgetFillPruner,
     RandomBudgetFillSkipPruner.name: RandomBudgetFillSkipPruner,
+    RandomStaticBudgetFillPruner.name: RandomStaticBudgetFillPruner,
 }

@@ -81,6 +81,8 @@ Use `-h` or `--help` option for the detailed messages of the other options, such
   slot would exceed the estimated memory budget, then discard it and stop),
   `random_v2` (same random fill, but an overflowing draw is skipped and
   sampling continues until no remaining slot fits the memory budget),
+  `random_static` (same round-1 sampling as `random`, then freezes each
+  client's active module set for all later rounds),
   `coverage_uniform` (federated optimization coverage-uniform pruning: joint
   per-round module coverage/value maximization + coverage uniformity under the
   `estimated_peak_bytes` estimator constraint; configurable via

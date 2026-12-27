@@ -11,9 +11,17 @@ modules:
   that no client trained in the previous round keep that previous global
   weight, so their magnitude is the historical value rather than a
   missing or zeroed block.
-* Lowest-magnitude modules are peeled off until the MAST-estimated peak
-  fits the client budget.  The number removed is whatever the budget
-  requires; it is not a fixed K.
+* Modules are packed as a 0-1 knapsack under the client memory budget.  Each
+  module's value is its RMS weight magnitude and its weight is its solo MAST
+  memory cost, so modules are considered in descending value-density order
+  (``magnitude / solo_cost``).  A module is added only when the exact
+  MAST-estimated peak for the resulting subset stays within the client budget;
+  a module that would overflow is skipped and lower-ranked feasible modules
+  are still considered.
+* The selected submodel always satisfies
+  ``estimated_peak_bytes(selected) <= budget`` whenever a feasible submodel
+  exists (at minimum the empty submodel, whose peak is the pre-forward
+  baseline).
 
 The local client always loads the full-size global state before training,
 so a module pruned last round is restored from that historical weight if
@@ -22,7 +30,7 @@ it is selected again.
 
 from __future__ import annotations
 
-from typing import Dict, Optional, Sequence, Set
+from typing import Dict, List, Optional, Sequence, Set
 
 import torch
 
@@ -51,7 +59,7 @@ def module_weight_magnitudes(model: torch.nn.Module, module_owner_map: Dict[str,
 
 
 class DynamicMagnitudePruner:
-    """Server-side magnitude peeler with a random first round."""
+    """Server-side magnitude knapsack selector with a random first round."""
 
     name = ALGORITHM_NAME
     requires_client_scores = False
@@ -76,6 +84,7 @@ class DynamicMagnitudePruner:
             idx: profile.module_solo_cost_bytes(idx) for idx in self.all_indices
         }
         self.last_magnitudes: Dict[ModuleIndex, float] = {}
+        self.last_skipped: List[int] = []
 
     def bind_model(self, model: torch.nn.Module, module_owner_map: Dict[str, ModuleIndex]) -> None:
         self.model = model
@@ -91,21 +100,45 @@ class DynamicMagnitudePruner:
         self.last_magnitudes = magnitudes
         return magnitudes
 
-    def _peel_lowest(self, budget_bytes: int, magnitudes: Dict[ModuleIndex, float]) -> Set[ModuleIndex]:
-        active = set(self.all_indices)
-        if self.profile.estimated_peak_bytes(active) <= budget_bytes:
-            return active
+    def _select_knapsack(
+        self, budget_bytes: int, magnitudes: Dict[ModuleIndex, float]
+    ) -> Set[ModuleIndex]:
+        if self.profile.estimated_peak_bytes(self.all_indices) <= budget_bytes:
+            self.last_skipped = []
+            return set(self.all_indices)
+        if self.profile.estimated_peak_bytes(set()) > budget_bytes:
+            raise ValueError(
+                f"Memory budget {budget_bytes} bytes is below the pre-forward "
+                f"baseline {self.profile.estimated_peak_bytes(set())} bytes; "
+                "no feasible submodel exists"
+            )
+
         order = sorted(
             self.all_indices,
-            key=lambda idx: (float(magnitudes[idx]), -int(self._cost_bytes[idx]), int(idx)),
+            key=lambda idx: (
+                float(magnitudes[idx]) / max(1, int(self._cost_bytes[idx])),
+                float(magnitudes[idx]),
+                -int(idx),
+            ),
+            reverse=True,
         )
+        selected: Set[ModuleIndex] = set()
+        skipped: List[int] = []
         for idx in order:
-            if len(active) <= 1:
-                break
-            active.remove(idx)
-            if self.profile.estimated_peak_bytes(active) <= budget_bytes:
-                break
-        return active
+            candidate = selected | {idx}
+            if self.profile.estimated_peak_bytes(candidate) <= budget_bytes:
+                selected.add(idx)
+            else:
+                skipped.append(int(idx))
+
+        selected_peak = self.profile.estimated_peak_bytes(selected)
+        if selected_peak > budget_bytes:
+            raise RuntimeError(
+                f"dynamic_magnitude selected peak {selected_peak} bytes exceeds "
+                f"budget {budget_bytes} bytes"
+            )
+        self.last_skipped = skipped
+        return selected
 
     def plan_submodel(self, client_id: int, round_idx: int) -> Set[ModuleIndex]:
         budget_bytes = self.client_budgets[client_id]
@@ -126,11 +159,12 @@ class DynamicMagnitudePruner:
             return set(active)
 
         magnitudes = self._magnitudes()
-        active = self._peel_lowest(int(budget_bytes), magnitudes)
+        active = self._select_knapsack(int(budget_bytes), magnitudes)
         mag_fmt = {int(k): round(float(magnitudes[k]), 4) for k in sorted(magnitudes)}
         print(
             f"[dynamic_magnitude] round={round_idx} client={client_id} "
             f"magnitudes={mag_fmt} selected={sorted(active)} "
+            f"skipped={self.last_skipped} "
             f"est_peak_MB={self.profile.estimated_peak_bytes(active) / (1024 * 1024):.2f} "
             f"budget_MB={budget_bytes / (1024 * 1024):.2f}",
             flush=True,

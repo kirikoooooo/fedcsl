@@ -43,6 +43,8 @@ DATASET_BATCH = {
     "LSST": 256,
 }
 BUDGET_FRACTIONS = [0.75, 0.5, 0.25]
+EVAL_EVERY = 10
+EVAL_FIRST_ROUNDS = 5
 
 
 def budget_labels():
@@ -150,7 +152,10 @@ def format_md(dataset, data_info, dataset_cfg, profile, budgets, results, cache_
     lines.append(f"- rounds={dataset_cfg['rounds']}，local_epochs={dataset_cfg['local_epochs']}，"
                  f"batch_size={dataset_cfg['batch_size']}，seed={dataset_cfg['seed']}")
     lines.append("- 优化器：SGD lr=0.01，wd=0，momentum=0（纯 FedAvg 协议）")
-    lines.append("- 评估：冻结 encoder + 线性探针（200 epochs，lr=1e-3，wd=1e-4），仅最终轮测试 Acc")
+    lines.append(
+        f"- 评估：冻结 encoder + 线性探针（200 epochs，lr=1e-3，wd=1e-4）；"
+        f"记录 round 0、1–{EVAL_FIRST_ROUNDS} 及每 {EVAL_EVERY} 轮（含最终轮）的 train/test Acc"
+    )
     lines.append("- 剪枝算法：" + "、".join(f"`{a}`" for a in results.keys()))
     lines.append("- 显存预算：按 MAST 预估 full 峰值的固定比例生成（候选比例 "
                  + ", ".join(f"{int(f*100)}%" for f in BUDGET_FRACTIONS) + "）")
@@ -248,7 +253,8 @@ def format_md(dataset, data_info, dataset_cfg, profile, budgets, results, cache_
         f"--partition {dataset_cfg['partition']} --dirichlet-alpha {dataset_cfg['dirichlet_alpha']} "
         f"--rounds {dataset_cfg['rounds']} --local-epochs {dataset_cfg['local_epochs']} "
         f"--batch-size {dataset_cfg['batch_size']} --memory-budget {b0/1024**3:.4f} "
-        f"--value-algorithm {alg0} --eval-method linear --eval-every 10 --probe-epochs 200 --seed {dataset_cfg['seed']}"
+        f"--value-algorithm {alg0} --eval-method linear --eval-every {EVAL_EVERY} "
+        f"--eval-first-rounds {EVAL_FIRST_ROUNDS} --probe-epochs 200 --seed {dataset_cfg['seed']}"
     )
     lines.append("```")
     lines.append("")
@@ -322,7 +328,8 @@ def run_dataset(dataset, algorithms, rounds, status_fh):
         "--batch-size", str(cfg["batch_size"]),
         "--seed", str(cfg["seed"]),
         "--eval-method", "linear",
-        "--eval-every", "10",
+        "--eval-every", str(EVAL_EVERY),
+        "--eval-first-rounds", str(EVAL_FIRST_ROUNDS),
         "--probe-epochs", "200",
     ]
 

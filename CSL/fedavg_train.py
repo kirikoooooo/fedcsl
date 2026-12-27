@@ -31,6 +31,10 @@ code in this directory with standard federated averaging:
 * ``moe_topk``: same client-local MoE scorer, but modules are considered
   in descending score rank.  A slot that would exceed the memory budget
   is skipped and ranking continues until no remaining slot fits.
+* ``dynamic_magnitude``: round 1 reuses the v1 ``random`` fill.  Later
+  rounds peel the lowest RMS weight-magnitude modules until the MAST
+  peak fits the budget.  Magnitudes come from the full global model, so
+  a module pruned last round is scored with its historical weight.
 """
 
 import argparse
@@ -75,6 +79,7 @@ from moe_scorer import (
     score_series,
     train_scorer_on_utilities,
 )
+from magnitude_pruning import PRUNING_ALGORITHMS as MAGNITUDE_PRUNING_ALGORITHMS
 
 SERVER_PRUNING_ALGORITHMS = {
     **STATEFUL_PRUNING_ALGORITHMS,
@@ -82,6 +87,7 @@ SERVER_PRUNING_ALGORITHMS = {
     **COVERAGE_PRUNING_ALGORITHMS,
     **GINI_PRUNING_ALGORITHMS,
     **MOE_PRUNING_ALGORITHMS,
+    **MAGNITUDE_PRUNING_ALGORITHMS,
 }
 
 ALL_PRUNING_ALGORITHMS = sorted(
@@ -487,6 +493,10 @@ class FedAvgServer:
                 kwargs["alpha"] = self.gini_alpha
                 kwargs["solver"] = self.gini_solver
                 kwargs["seed"] = self.seed
+            elif value_algorithm == "dynamic_magnitude":
+                kwargs["seed"] = self.seed
+                kwargs["model"] = self.model
+                kwargs["module_owner_map"] = self.module_owner_map
             self.stateful_pruner = pruner_cls(
                 self.profile, self.client_budgets, **kwargs
             )
@@ -840,6 +850,40 @@ def print_memory_profile(profile: ModuleMemoryProfile, batch_size: int):
 # ---------------------------------------------------------------------------
 # CLI / main training loop
 # ---------------------------------------------------------------------------
+def build_fedavg_checkpoint(server, clients, shapelets_size_and_len, n_channels, num_classes, args):
+    checkpoint = {
+        "state_dict": {
+            k: v.detach().cpu() for k, v in server.model.state_dict().items()
+        },
+        "shapelets_size_and_len": shapelets_size_and_len,
+        "in_channels": int(n_channels),
+        "num_classes": int(num_classes),
+        "args": vars(args),
+    }
+    if server.aggregated_scorer_state is not None:
+        checkpoint["aggregated_scorer_state"] = {
+            k: v.detach().cpu()
+            for k, v in server.aggregated_scorer_state.items()
+        }
+        checkpoint["client_scorer_states"] = [
+            {
+                k: v.detach().cpu()
+                for k, v in client.scorer_state_dict().items()
+            }
+            for client in clients
+            if client.scorer_state_dict() is not None
+        ]
+    return checkpoint
+
+
+def save_round_checkpoint(save_dir, round_idx, checkpoint) -> None:
+    round_dir = os.path.join(save_dir, "rounds")
+    os.makedirs(round_dir, exist_ok=True)
+    path = os.path.join(round_dir, f"round_{int(round_idx):03d}.pt")
+    torch.save(checkpoint, path)
+    print(f"[save] wrote {path}", flush=True)
+
+
 def save_memory_profile(profile: ModuleMemoryProfile, path) -> None:
     payload = {
         "pre_forward_bytes": int(profile.pre_forward_bytes),
@@ -1016,6 +1060,9 @@ def parse_args(argv=None):
 
     parser.add_argument("--save-dir", default=None,
                         help="optional directory for metrics.csv / config / final model")
+    parser.add_argument("--save-every", dest="save_every", default=0, type=int,
+                        help="also save round checkpoints every N rounds "
+                             "(0 = only the final fedavg_model.pt)")
 
     # Ablation switches (defaults preserve the original standalone CSL FedAvg).
     parser.add_argument("--loss-base-weight", dest="loss_base_weight", default=1.0, type=float,
@@ -1052,6 +1099,10 @@ def main(argv=None):
             raise ValueError("--stop-if-r10-not-above-r0 requires --eval-every dividing 10")
     if args.eval_first_rounds < 0:
         raise ValueError("--eval-first-rounds must be >= 0")
+    if args.save_every < 0:
+        raise ValueError("--save-every must be >= 0")
+    if args.save_every > 0 and not args.save_dir:
+        raise ValueError("--save-every requires --save-dir")
     if args.num_clients < 1:
         raise ValueError("--num-clients must be >= 1")
     if not (0.0 < args.frac <= 1.0):
@@ -1309,6 +1360,14 @@ def main(argv=None):
             record_metrics(0, "", last_metrics)
             if "linear_test_acc" in last_metrics:
                 round0_linear_acc = float(last_metrics["linear_test_acc"])
+        if save_dir and args.save_every > 0:
+            save_round_checkpoint(
+                save_dir,
+                0,
+                build_fedavg_checkpoint(
+                    server, clients, shapelets_size_and_len, n_channels, num_classes, args
+                ),
+            )
 
         num_selected = max(1, int(round(args.frac * args.num_clients)))
         num_selected = min(num_selected, args.num_clients)
@@ -1429,6 +1488,18 @@ def main(argv=None):
                 )
             record_metrics(round_idx, last_loss, round_metrics)
             if (
+                save_dir
+                and args.save_every > 0
+                and round_idx % args.save_every == 0
+            ):
+                save_round_checkpoint(
+                    save_dir,
+                    round_idx,
+                    build_fedavg_checkpoint(
+                        server, clients, shapelets_size_and_len, n_channels, num_classes, args
+                    ),
+                )
+            if (
                 args.stop_if_r10_not_above_r0
                 and round_idx == 10
                 and round0_linear_acc is not None
@@ -1459,31 +1530,14 @@ def main(argv=None):
                 break
 
         if save_dir:
-            final_state = {
-                k: v.detach().cpu() for k, v in server.model.state_dict().items()
-            }
-            checkpoint = {
-                "state_dict": final_state,
-                "shapelets_size_and_len": shapelets_size_and_len,
-                "in_channels": int(n_channels),
-                "num_classes": int(num_classes),
-                "args": vars(args),
-            }
-            if server.aggregated_scorer_state is not None:
-                checkpoint["aggregated_scorer_state"] = {
-                    k: v.detach().cpu()
-                    for k, v in server.aggregated_scorer_state.items()
-                }
-                checkpoint["client_scorer_states"] = [
-                    {
-                        k: v.detach().cpu()
-                        for k, v in client.scorer_state_dict().items()
-                    }
-                    for client in clients
-                    if client.scorer_state_dict() is not None
-                ]
+            checkpoint = build_fedavg_checkpoint(
+                server, clients, shapelets_size_and_len, n_channels, num_classes, args
+            )
             torch.save(checkpoint, os.path.join(save_dir, "fedavg_model.pt"))
             print(f"[save] wrote {os.path.join(save_dir, 'fedavg_model.pt')}", flush=True)
+            final_round = int(stopped_round or args.rounds)
+            if args.save_every > 0 and final_round % args.save_every != 0:
+                save_round_checkpoint(save_dir, final_round, checkpoint)
 
         print(
             f"[done] rounds={args.rounds} stopped_round={stopped_round or args.rounds} "

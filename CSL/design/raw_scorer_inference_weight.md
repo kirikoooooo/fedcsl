@@ -44,3 +44,5 @@ random checkpoint 没有打分器，对照只跑官方等权探针。leak 对照
 HMD 需先补训 mix 200r。三档平均 knapsack 等权 `0.3604`，raw 加权 `0.3153`。原始幅度很大，softmax 容易塌到少数模块。
 
 Handwriting、ERing 的原始文件已经接近标准化，权重和 Acc 几乎不动。这套加权不是所有数据集都有效，目前仍是试探结果，不是默认推理协议。
+
+温度扫描见 `CSL/log/raw_scorer_weight_temperature/summary.md`。`T=1` 全体平均最高；若要减轻少数模块占满权重，`T=4` 是更折中的值。

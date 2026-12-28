@@ -418,22 +418,6 @@ def register_module_value_algorithm(name: str):
     return decorator
 
 
-@register_module_value_algorithm("large_scale_first")
-def large_scale_first_values(
-    profile: ModuleMemoryProfile, context: ModuleValueContext
-) -> Dict[ModuleIndex, float]:
-    """Large shapelet scales have lower value -> pruned first."""
-    return {stat.module.index: -float(stat.module.length) for stat in profile.stats}
-
-
-@register_module_value_algorithm("small_scale_first")
-def small_scale_first_values(
-    profile: ModuleMemoryProfile, context: ModuleValueContext
-) -> Dict[ModuleIndex, float]:
-    """Small shapelet scales have lower value -> pruned first."""
-    return {stat.module.index: float(stat.module.length) for stat in profile.stats}
-
-
 @register_module_value_algorithm("large_memory_first")
 def large_memory_first_values(
     profile: ModuleMemoryProfile, context: ModuleValueContext
@@ -459,7 +443,7 @@ def small_memory_first_values(
 def select_active_modules(
     profile: ModuleMemoryProfile,
     budget_bytes: int,
-    algorithm: str = "large_scale_first",
+    algorithm: str = "large_memory_first",
     *,
     round_idx: int = 0,
     client_id: int = 0,

@@ -15,7 +15,7 @@ code in this directory with standard federated averaging:
 * Optional local pruning: distance-module peak memory is profiled once on
   CUDA; each round the server decides each client's pruned submodel from its
   ``--memory-budget`` (GB) and an extensible module-value algorithm
-  (currently ``large_scale_first``), dispatches active module slot indices to
+  (default ``large_memory_first``), dispatches active module slot indices to
   the client, and FedAvg aggregates each module slot 1-to-1 by index.
   Pruned modules keep the feature layout (zero slice) and are excluded from
   that client's FedAvg contribution.
@@ -77,10 +77,7 @@ from distance_module import (
     profile_distance_module_memory,
     select_active_modules,
 )
-from knapsack_pruning import PRUNING_ALGORITHMS as STATEFUL_PRUNING_ALGORITHMS
 from random_pruning import PRUNING_ALGORITHMS as RANDOM_PRUNING_ALGORITHMS
-from coverage_uniform_pruning import PRUNING_ALGORITHMS as COVERAGE_PRUNING_ALGORITHMS
-from gini_pruning import PRUNING_ALGORITHMS as GINI_PRUNING_ALGORITHMS
 from moe_scorer import (
     DEFAULT_UTILITY,
     PRUNING_ALGORITHMS as MOE_PRUNING_ALGORITHMS,
@@ -92,10 +89,7 @@ from moe_scorer import (
 from magnitude_pruning import PRUNING_ALGORITHMS as MAGNITUDE_PRUNING_ALGORITHMS
 
 SERVER_PRUNING_ALGORITHMS = {
-    **STATEFUL_PRUNING_ALGORITHMS,
     **RANDOM_PRUNING_ALGORITHMS,
-    **COVERAGE_PRUNING_ALGORITHMS,
-    **GINI_PRUNING_ALGORITHMS,
     **MOE_PRUNING_ALGORITHMS,
     **MAGNITUDE_PRUNING_ALGORITHMS,
 }
@@ -453,28 +447,14 @@ class FedAvgServer:
         memory_profile,
         client_budgets,
         value_algorithm,
-        knapsack_threshold=0.0,
         seed=42,
-        coverage_lambda=0.5,
-        coverage_mu=1.0,
-        coverage_value_algorithm="uniform",
-        coverage_grad_normalization="sqrt_memory",
-        gini_alpha=0.5,
-        gini_solver="auto",
     ):
         self.csl = csl
         self.model = csl.model
         self.profile = memory_profile
         self.client_budgets = list(client_budgets)
         self.value_algorithm = value_algorithm
-        self.knapsack_threshold = float(knapsack_threshold)
         self.seed = int(seed)
-        self.coverage_lambda = float(coverage_lambda)
-        self.coverage_mu = float(coverage_mu)
-        self.coverage_value_algorithm = str(coverage_value_algorithm)
-        self.coverage_grad_normalization = str(coverage_grad_normalization)
-        self.gini_alpha = float(gini_alpha)
-        self.gini_solver = str(gini_solver)
         self.module_owner_map = module_param_owner_map(self.model)
         self.all_module_indices = (
             frozenset(stat.module.index for stat in memory_profile.stats)
@@ -489,19 +469,7 @@ class FedAvgServer:
         if self.profile is not None and value_algorithm in SERVER_PRUNING_ALGORITHMS:
             pruner_cls = SERVER_PRUNING_ALGORITHMS[value_algorithm]
             kwargs = {}
-            if value_algorithm == "knapsack_loss_dynamic":
-                kwargs["threshold"] = self.knapsack_threshold
-            elif value_algorithm in ("random", "random_v2", "random_static"):
-                kwargs["seed"] = self.seed
-            elif value_algorithm == "coverage_uniform":
-                kwargs["lambda_uniform"] = self.coverage_lambda
-                kwargs["mu_coverage"] = self.coverage_mu
-                kwargs["value_algorithm"] = self.coverage_value_algorithm
-                kwargs["grad_normalization"] = self.coverage_grad_normalization
-                kwargs["seed"] = self.seed
-            elif value_algorithm == "gini":
-                kwargs["alpha"] = self.gini_alpha
-                kwargs["solver"] = self.gini_solver
+            if value_algorithm in ("random", "random_static"):
                 kwargs["seed"] = self.seed
             elif value_algorithm == "dynamic_magnitude":
                 kwargs["seed"] = self.seed
@@ -1063,34 +1031,10 @@ def parse_args(argv=None):
                              "comma-separated list with one value per client); "
                              "None disables pruning")
     parser.add_argument("--value-algorithm", "--prune-strategy", dest="value_algorithm",
-                        default="large_scale_first",
+                        default="large_memory_first",
                         choices=ALL_PRUNING_ALGORITHMS,
                         help="distance-module pruning algorithm used by the server "
                              "to choose each client's pruned submodel")
-    parser.add_argument("--knapsack-threshold", type=float, default=0.0,
-                        help="tau threshold for knapsack_loss_dynamic: A-pool slots "
-                             "need global score > tau to be packed")
-    parser.add_argument("--coverage-lambda", dest="coverage_lambda", default=0.5, type=float,
-                        help="lambda for coverage_uniform uniformity penalty L_uniform")
-    parser.add_argument("--coverage-mu", dest="coverage_mu", default=1.0, type=float,
-                        help="coverage reward weight mu for coverage_uniform (prevents rho=0 degenerate)")
-    parser.add_argument("--coverage-value-algorithm", dest="coverage_value_algorithm",
-                        default="uniform",
-                        choices=["uniform", "grad_norm"] + sorted(MODULE_VALUE_ALGORITHMS),
-                        help="current-round global module value G_c source for coverage_uniform; "
-                             "grad_norm uses previous-round aggregated client gradient norms")
-    parser.add_argument("--coverage-grad-normalization", dest="coverage_grad_normalization",
-                        default="sqrt_memory",
-                        choices=["sqrt_memory", "memory", "sqrt_param", "param", "none"],
-                        help="size proxy used to debias grad_norm values across modules with "
-                             "different memory/parameter sizes (default sqrt_memory)")
-    parser.add_argument("--gini-alpha", dest="gini_alpha", default=0.5, type=float,
-                        help="alpha in GFS objective: alpha*mean(B_k)+(1-alpha)*(1-Gini); "
-                             "larger alpha favors efficiency, smaller favors fairness")
-    parser.add_argument("--gini-solver", dest="gini_solver", default="auto",
-                        choices=["auto", "greedy", "exact"],
-                        help="solver for the Gini module-selection objective; auto uses "
-                             "exact enumeration when small enough, otherwise greedy")
     parser.add_argument("--scorer-lr", dest="scorer_lr", default=0.1, type=float,
                         help="SGD learning rate of the client-local MoE linear scorer")
     parser.add_argument("--scorer-epochs", dest="scorer_epochs", default=5, type=int,
@@ -1337,14 +1281,7 @@ def main(argv=None):
         memory_profile=memory_profile,
         client_budgets=client_budgets,
         value_algorithm=args.value_algorithm,
-        knapsack_threshold=args.knapsack_threshold,
         seed=args.seed,
-        coverage_lambda=args.coverage_lambda,
-        coverage_mu=args.coverage_mu,
-        coverage_value_algorithm=args.coverage_value_algorithm,
-        coverage_grad_normalization=args.coverage_grad_normalization,
-        gini_alpha=args.gini_alpha,
-        gini_solver=args.gini_solver,
     )
     n_modules = len(list_distance_modules(server.model))
     use_moe_scorer = args.value_algorithm in ("moe_knapsack", "moe_topk")

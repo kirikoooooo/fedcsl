@@ -74,29 +74,21 @@ Use `-h` or `--help` option for the detailed messages of the other options, such
   comma-separated per-client budgets): the **server** decides each client's
   pruned submodel from its memory budget and a registered module-value
   algorithm (`--value-algorithm`, alias `--prune-strategy`; default
-  `large_scale_first`, also `small_scale_first`, `large_memory_first`
-  (prune largest-memory slots first), `small_memory_first` (prune
-  smallest-memory slots first), `random` (uniform random
+  `large_memory_first` (prune largest-memory slots first), also
+  `small_memory_first` (prune smallest-memory slots first), `random` (uniform random
   budget filling: sample slots from the remaining set until the next sampled
   slot would exceed the estimated memory budget, then discard it and stop),
-  `random_v2` (same random fill, but an overflowing draw is skipped and
-  sampling continues until no remaining slot fits the memory budget),
   `random_static` (same round-1 sampling as `random`, then freezes each
   client's active module set for all later rounds),
-  `coverage_uniform` (federated optimization coverage-uniform pruning: joint
-  per-round module coverage/value maximization + coverage uniformity under the
-  `estimated_peak_bytes` estimator constraint; configurable via
-  `--coverage-lambda`, `--coverage-mu`, `--coverage-value-algorithm`; design
-  in `design/联邦优化覆盖均匀剪枝.md`), stateful
-  `knapsack_loss_dynamic` with `--knapsack-threshold` tau, and
-  `gini` (GFS Gini-fairness objective over per-client selected-module benefit
-  totals under the estimator budget; configurable via `--gini-alpha` and
-  `--gini-solver {auto,greedy,exact}`; design in `design/gini原版改进.md`),
-  and `moe_knapsack` (client-local MoE linear scorer in front of the
+  `dynamic_magnitude` (round 1 uses `random`; later rounds pack modules as a
+  0-1 knapsack with RMS weight magnitude as value and solo MAST memory cost as
+  weight, and skip any slot whose addition would exceed the budget),
+  `moe_knapsack` (client-local MoE linear scorer in front of the
   shapelet encoder: 24 mix-module logits become knapsack values under the
   memory budget; scorers are FedAvg-aggregated but **not** redispatched, and
   the global model does not enable this sparse scorer; design in
-  `design/moe线性打分器背包.md`)),
+  `design/moe线性打分器背包.md`), and `moe_topk` (same client-local MoE scorer,
+  modules considered in descending logit rank with overflowing slots skipped)),
   dynamically re-planning every round and dispatching the active
   distance-module slot indices to the client.  Every distance module
   has a unique slot index; FedAvg aggregates each module's parameters back to
@@ -118,15 +110,16 @@ Examples:
 ```bash
 python fedavg_train.py BasicMotions --num-clients 3 --rounds 200
 python fedavg_train.py Cricket --partition iid --eval-method both --save-dir ./log/cricket_fedavg
-python fedavg_train.py BasicMotions --memory-budget 0.026,0.028,0.030
-python fedavg_train.py UWaveGestureLibrary --memory-budget 0.075 \
-  --value-algorithm knapsack_loss_dynamic --knapsack-threshold 0.0
+python fedavg_train.py BasicMotions --memory-budget 0.026,0.028,0.030 \
+  --value-algorithm large_memory_first
 python fedavg_train.py Epilepsy --memory-budget 0.03 \
   --value-algorithm moe_knapsack
 python fedavg_train.py Epilepsy --memory-budget 0.03 \
+  --value-algorithm moe_topk
+python fedavg_train.py Epilepsy --memory-budget 0.03 \
   --value-algorithm moe_knapsack --scorer-noisy-gating
 python fedavg_train.py Epilepsy --memory-budget 0.03 \
-  --value-algorithm random_v2
+  --value-algorithm dynamic_magnitude
 ```
 
 `--stop-if-r10-not-above-r0`：第 10 轮线性探针 Acc 若没有超过第 0 轮，立即停止该次训练。
@@ -140,8 +133,7 @@ cosine 200r 统一协议对照（Epilepsy / Handwriting，25/50/75% 预算）见
 `log/moe_knapsack_cosine_200r/seeds/summary.md`。加噪声三 seed 见
 `log/moe_knapsack_cosine_200r/noisy/summary.md`。噪声强度筛选与
 `noise_scale=0.25` 三 seed 见 `log/moe_knapsack_cosine_200r/noisy/scale_sweep/summary.md`
-与 `log/moe_knapsack_cosine_200r/noisy/scale0p25/summary.md`。`random_v2` 三 seed 见
-`log/moe_knapsack_cosine_200r/random_v2/summary.md`。Acc 为线性探针。
+与 `log/moe_knapsack_cosine_200r/noisy/scale0p25/summary.md`。Acc 为线性探针。
 
 稳定上升数据集上 random vs `moe_knapsack` 见
 `log/moe_vs_random_rising/summary.md`。
@@ -150,8 +142,7 @@ HMD / Cricket / SCP1 mix 对照先做了 lr 简验（`lr=0.01` vs `0.05`，full 
 六臂第 10 轮线性 Acc 都未超过第 0 轮，因此未启动后续 200r 剪枝对照。
 结果见 `log/moe_mix_scp1_cricket_hmd/lr_screen/summary.md`。
 
-See `fedavg_pruning_experiments.md` for the distance-module pruning experiment log
-(datasets, protocols, accuracy / memory / timing tables, and observations).
+旧剪枝实验报告清理记录见 `experiment_reports/OLD_DEPRECATED.md`。
 
 ### New: Efficient and memory-aware activation checkpointing is now supported using our MAST planner 
 

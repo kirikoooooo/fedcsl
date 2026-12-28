@@ -1,5 +1,7 @@
 # MoE 模块动态选择分析（Epilepsy / Handwriting，cosine 200r）
 
+> **OLD / 废弃（2026-12-28）**：本文包含已移除的 `random_v2` 对比结果，仅作历史记录保留，不代表当前可运行算法集合。当前保留算法见 `CSL/README.md`。
+
 - 数据范围：仅 `CSL/log/moe_knapsack_cosine_200r/` 下 Epilepsy / Handwriting 的 200 轮 cosine 实验
 - 机器可读结果：`CSL/design/moe_dynamic_selection_metrics.json`（每 run 全部指标 + 每模块选中所见计数）
 - 提取脚本：`CSL/analyze_moe_dynamics.py`

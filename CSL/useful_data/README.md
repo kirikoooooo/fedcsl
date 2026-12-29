@@ -37,8 +37,8 @@ contains the following artifact directories (where data exists):
 | --- | --- |
 | `summary/` | Aggregated CSV/Markdown/JSON tables and suite summaries. Cross-dataset originals are also copied under `summary/cross_dataset/`. The main experiment also archives shared reproduction scripts under `summary/cross_dataset/scripts/`. |
 | `figures/` | Paper figures. Combined HAR/SleepEDF figures are copied under each dataset's `figures/cross_dataset/`. |
-| `checkpoint_results/` | Per-round checkpoint evaluation JSON (`seed_*/<run>/round_*.json`), including per-method metrics and, for the main method, inference-probe weight statistics. |
-| `runs/` | Per-run `config.json`, `metrics.csv`, and `run_summary.json`. Seeds are normalized to `runs/seed_42/`, `runs/seed_43/`, and `runs/seed_44/` even when seed 42 was originally stored directly under the dataset directory. |
+| `checkpoint_results/` | Per-round checkpoint evaluation JSON (`seed_*/<run>/round_*.json`). Every experiment exposes the primary-method metric set at top-level `metrics`; the main method also retains both inference variants and probe weight statistics under `methods`. |
+| `runs/` | Per-run `config.json`, `metrics.csv`, and `run_summary.json`. Seeds are normalized to `runs/seed_42/`, `runs/seed_43/`, and `runs/seed_44/` even when seed 42 was originally stored directly under the dataset directory. For `moe_knapsack_20r`, the evaluation columns in `metrics.csv` are backfilled from the primary `raw_meanstd_T8` checkpoint results to match the other experiments. |
 | `logs/` | Original training and supervisor logs (all individual `.log` files are under 1 MB). Seed-42 logs are normalized under `logs/seed_42/`. |
 | `replay/` | Curated, front-end-friendly JSON plus raw memory-estimator inputs. |
 
@@ -64,7 +64,8 @@ Each formal `<experiment>/<dataset>/replay/` directory contains:
 - `index.json`: run inventory, normalized source paths, budget metadata, and feature flags.
 - `round_metrics.json`: compact per-round loss and evaluation metrics. Top-level fields include
   `avg_loss`, `accuracy`, `train_accuracy`, `auc_roc`, `f1`, `auc_pr`, and `map` for curve rendering.
-  Full method metrics and per-round inference metadata are retained under `metrics` / `inference`.
+  The flat primary-method metric set is always available under `metrics`; for the main experiment,
+  per-round inference metadata for both `equal` and `raw_meanstd_T8` is retained under `inference`.
 - `pruning_replay.json`: 24-module metadata plus per-round, per-client pruning plans:
   selected module indices, selected slots with distance/length metadata, estimated peak memory,
   memory budget, and the available knapsack scores, MoE scorer utilities, and magnitude values.
@@ -83,16 +84,34 @@ Each formal `<experiment>/<dataset>/replay/` directory contains:
 
 ## Data Caveats Preserved from the Source
 
-- `moe_knapsack_20r/SleepEDF_sub10` seed 44, budget `0.25xfull`: the source training log only
-  contains rounds 1 and 17–20; checkpoint evaluation and round metrics are complete. The replay
-  marks rounds 2–16 under `missing_event_rounds`.
-- `random_20r` seed-42 logs resume at round 11 in the source data. Early-round pruning events are
-  therefore unavailable; metric curves remain complete.
+- `moe_knapsack_20r/SleepEDF_sub10` seed 44, budget `0.25xfull`: the source training log and
+  `metrics.csv` were partially zero-filled with NUL bytes. The archive removes the NUL bytes,
+  reconstructs the 20-round `metrics.csv` from the complete checkpoint evaluation results, and
+  recovers `avg_loss` for rounds 17–20. Training loss for rounds 1–16 was not recoverable from the
+  source; the replay marks rounds 2–16 under `missing_event_rounds` and keeps `avg_loss: null` for
+  rounds 1–16. All 20 rounds of evaluation accuracy and metrics are complete.
+- `random_20r`: logs for all three seeds resume at round 11, so per-round pruning events are only
+  available from round 11 onward. `checkpoint_results/` contains the evaluated intermediate rounds
+  11–19, while `metrics.csv` and the replay accuracy curves cover rounds 0–20 completely. Earlier
+  checkpoint evaluation JSONs cannot be reconstructed from the archive because the corresponding
+  `*.pt` checkpoints were not saved or are excluded.
 - `full_20r`, `memory_20r`, and `static_random_20r` only log submodel changes. The replay
   forward-fills each client's last observed submodel for later rounds and marks those entries with
   `carried_forward: true`; rounds with no direct log event are listed in `missing_event_rounds`.
 - Some cross-dataset summaries and figures are intentionally duplicated into both dataset
   directories so that each dataset subtree is self-contained.
+
+## Archive Repairs
+
+- Backfilled top-level `metrics` (primary `raw_meanstd_T8`) in all 360 `moe_knapsack_20r`
+  checkpoint JSONs and the 10 evaluation columns in all 18 `runs/.../metrics.csv` files.
+- Rebuilt the NUL-damaged `moe_knapsack_20r/SleepEDF_sub10/runs/seed_44/moe_knapsack_0.25xfull/metrics.csv`
+  with 20 rounds, complete evaluation metrics, and surviving `avg_loss` for rounds 17–20; stripped the
+  NUL bytes from the matching training log.
+- Synced `moe_knapsack_20r/{HAR,SleepEDF_sub10}/replay/round_metrics.json` so every round exposes
+  `metrics.linear_test_acc` and the recovered round-17 `avg_loss`.
+- Updated `manifest.json` sizes, totals, and notes. The original source tree under
+  `CSL/log/moe_knapsack_20r_har_sleepedf` remains untouched.
 
 ## Exclusion Policy
 

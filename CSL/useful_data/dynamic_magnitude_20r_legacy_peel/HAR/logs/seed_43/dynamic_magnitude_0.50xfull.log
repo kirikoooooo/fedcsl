@@ -1,0 +1,196 @@
+/opt/conda/envs/fedcsl/lib/python3.8/site-packages/tslearn/bases/bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+[warn] Pure FedAvg protocol expects --wd 0 and --momentum 0 (got wd=0.001, momentum=0.9).
+[config] dataset=HAR n_train=5881 channels=9 len=128 classes=6
+[config] pure FedAvg: clients=3 rounds=20 local_epochs=3 frac=1.0 partition=dirichlet(alpha=0.1) lr=0.05 wd=0.001 momentum=0.9 batch_size=32 dist_measure=mix value_algorithm=dynamic_magnitude
+[config] CSL local objective: T=0.1 lmd=0.01 lmd_s=1.0 cov_alpha=0.5 shapelets={12: 40, 24: 40, 37: 40, 50: 40, 63: 40, 76: 40, 89: 40, 102: 40}
+[data] client 0: n=2029 class_counts=[725, 57, 11, 121, 0, 1115]
+[data] client 1: n=2744 class_counts=[0, 0, 736, 902, 1097, 9]
+[data] client 2: n=1108 class_counts=[254, 816, 33, 1, 1, 3]
+[profile] loaded cached profile from /root/rivermind-data/fedcsl/CSL/log/moe_vs_random_har_sleepedf/profiles/HAR_profile.json
+[profile] distance-module peaks on reference batch=32 (measured_full_step_peak=174.54 MB, mast_estimated_full_peak=182.56 MB, pre_forward=17.48 MB)
+dist       length num_sh  fwd_peak_MB  bwd_peak_MB  retain_MB  param_MB
+euclidean      12     13        3.405       23.921       3.21    0.0054
+euclidean      24     13        4.611       39.841       4.44    0.0107
+euclidean      37     13        5.583       52.446       5.41    0.0165
+euclidean      50     13        6.183       60.224       6.01    0.0223
+euclidean      63     13        6.411       63.174       6.24    0.0281
+euclidean      76     13        6.268       61.296       6.10    0.0339
+euclidean      89     13        5.754       54.591       5.58    0.0397
+euclidean     102     13        4.869       43.060       4.70    0.0455
+cosine         12     13        3.592        1.669       1.74    0.0054
+cosine         24     13        5.653        1.673       2.95    0.0107
+cosine         37     13        7.581        1.694       3.90    0.0165
+cosine         50     13        8.767        1.715       4.49    0.0223
+cosine         63     13        9.209        1.735       4.70    0.0281
+cosine         76     13        8.909        1.756       4.55    0.0339
+cosine         89     13        7.866        1.777       4.02    0.0397
+cosine        102     13        6.082        1.797       3.12    0.0455
+cross          12     14        0.206        0.204       0.21    0.0058
+cross          24     14        0.185        0.189       0.19    0.0116
+cross          37     14        0.163        0.173       0.18    0.0178
+cross          50     14        0.141        0.158       0.16    0.0241
+cross          63     14        0.118        0.142       0.14    0.0303
+cross          76     14        0.096        0.125       0.13    0.0366
+cross          89     14        0.074        0.109       0.11    0.0428
+cross         102     14        0.052        0.094       0.10    0.0491
+[dynamic_magnitude] round=1 client=0 init=random selected=[0, 9, 13, 19, 21, 23] est_peak_MB=55.71 budget_MB=91.28
+[server] round 1 client 0: dispatch submodel kept=6/24 budget=91.28 MB est_peak=55.71 MB kept_slots=[0:euclidean:L12,9:cosine:L24,13:cosine:L76,19:cross:L50,21:cross:L76,23:cross:L102]
+[dynamic_magnitude] round=1 client=1 init=random selected=[0, 11, 12, 15, 20] est_peak_MB=60.29 budget_MB=91.28
+[server] round 1 client 1: dispatch submodel kept=5/24 budget=91.28 MB est_peak=60.29 MB kept_slots=[0:euclidean:L12,11:cosine:L50,12:cosine:L63,15:cosine:L102,20:cross:L63]
+[dynamic_magnitude] round=1 client=2 init=random selected=[9, 11, 13, 22, 23] est_peak_MB=46.02 budget_MB=91.28
+[server] round 1 client 2: dispatch submodel kept=5/24 budget=91.28 MB est_peak=46.02 MB kept_slots=[9:cosine:L24,11:cosine:L50,13:cosine:L76,22:cross:L89,23:cross:L102]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_01.pt
+[round 1/20] avg_loss=17.5427 selected=[0, 1, 2]
+[dynamic_magnitude] round=2 client=0 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9953, 4: 0.9928, 5: 1.0019, 6: 0.9977, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 1.0041, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 1.0068, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[10, 14] est_peak_MB=37.17 budget_MB=91.28
+[server] round 2 client 0: changed submodel kept=2/24 budget=91.28 MB est_peak=37.17 MB kept_slots=[10:cosine:L37,14:cosine:L89]
+[dynamic_magnitude] round=2 client=1 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9953, 4: 0.9928, 5: 1.0019, 6: 0.9977, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 1.0041, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 1.0068, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[10, 14] est_peak_MB=37.17 budget_MB=91.28
+[server] round 2 client 1: changed submodel kept=2/24 budget=91.28 MB est_peak=37.17 MB kept_slots=[10:cosine:L37,14:cosine:L89]
+[dynamic_magnitude] round=2 client=2 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9953, 4: 0.9928, 5: 1.0019, 6: 0.9977, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 1.0041, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 1.0068, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[10, 14] est_peak_MB=37.17 budget_MB=91.28
+[server] round 2 client 2: changed submodel kept=2/24 budget=91.28 MB est_peak=37.17 MB kept_slots=[10:cosine:L37,14:cosine:L89]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_02.pt
+[round 2/20] avg_loss=24.1082 selected=[0, 1, 2]
+[dynamic_magnitude] round=3 client=0 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9953, 4: 0.9928, 5: 1.0019, 6: 0.9977, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[5] est_peak_MB=90.97 budget_MB=91.28
+[server] round 3 client 0: changed submodel kept=1/24 budget=91.28 MB est_peak=90.97 MB kept_slots=[5:euclidean:L76]
+[dynamic_magnitude] round=3 client=1 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9953, 4: 0.9928, 5: 1.0019, 6: 0.9977, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[5] est_peak_MB=90.97 budget_MB=91.28
+[server] round 3 client 1: changed submodel kept=1/24 budget=91.28 MB est_peak=90.97 MB kept_slots=[5:euclidean:L76]
+[dynamic_magnitude] round=3 client=2 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9953, 4: 0.9928, 5: 1.0019, 6: 0.9977, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[5] est_peak_MB=90.97 budget_MB=91.28
+[server] round 3 client 2: changed submodel kept=1/24 budget=91.28 MB est_peak=90.97 MB kept_slots=[5:euclidean:L76]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_03.pt
+[round 3/20] avg_loss=29.5625 selected=[0, 1, 2]
+[dynamic_magnitude] round=4 client=0 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9953, 4: 0.9928, 5: 0.9235, 6: 0.9977, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[6] est_peak_MB=83.24 budget_MB=91.28
+[server] round 4 client 0: changed submodel kept=1/24 budget=91.28 MB est_peak=83.24 MB kept_slots=[6:euclidean:L89]
+[dynamic_magnitude] round=4 client=1 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9953, 4: 0.9928, 5: 0.9235, 6: 0.9977, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[6] est_peak_MB=83.24 budget_MB=91.28
+[server] round 4 client 1: changed submodel kept=1/24 budget=91.28 MB est_peak=83.24 MB kept_slots=[6:euclidean:L89]
+[dynamic_magnitude] round=4 client=2 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9953, 4: 0.9928, 5: 0.9235, 6: 0.9977, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[6] est_peak_MB=83.24 budget_MB=91.28
+[server] round 4 client 2: changed submodel kept=1/24 budget=91.28 MB est_peak=83.24 MB kept_slots=[6:euclidean:L89]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_04.pt
+[round 4/20] avg_loss=29.3600 selected=[0, 1, 2]
+[dynamic_magnitude] round=5 client=0 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9953, 4: 0.9928, 5: 0.9235, 6: 0.918, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[3] est_peak_MB=89.73 budget_MB=91.28
+[server] round 5 client 0: changed submodel kept=1/24 budget=91.28 MB est_peak=89.73 MB kept_slots=[3:euclidean:L50]
+[dynamic_magnitude] round=5 client=1 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9953, 4: 0.9928, 5: 0.9235, 6: 0.918, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[3] est_peak_MB=89.73 budget_MB=91.28
+[server] round 5 client 1: changed submodel kept=1/24 budget=91.28 MB est_peak=89.73 MB kept_slots=[3:euclidean:L50]
+[dynamic_magnitude] round=5 client=2 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9953, 4: 0.9928, 5: 0.9235, 6: 0.918, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[3] est_peak_MB=89.73 budget_MB=91.28
+[server] round 5 client 2: changed submodel kept=1/24 budget=91.28 MB est_peak=89.73 MB kept_slots=[3:euclidean:L50]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_05.pt
+[round 5/20] avg_loss=28.8987 selected=[0, 1, 2]
+[dynamic_magnitude] round=6 client=0 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9292, 4: 0.9928, 5: 0.9235, 6: 0.918, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[4] est_peak_MB=93.13 budget_MB=91.28
+[server] round 6 client 0: changed submodel kept=1/24 budget=91.28 MB est_peak=93.13 MB kept_slots=[4:euclidean:L63]
+[dynamic_magnitude] round=6 client=1 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9292, 4: 0.9928, 5: 0.9235, 6: 0.918, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[4] est_peak_MB=93.13 budget_MB=91.28
+[server] round 6 client 1: changed submodel kept=1/24 budget=91.28 MB est_peak=93.13 MB kept_slots=[4:euclidean:L63]
+[dynamic_magnitude] round=6 client=2 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9292, 4: 0.9928, 5: 0.9235, 6: 0.918, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[4] est_peak_MB=93.13 budget_MB=91.28
+[server] round 6 client 2: changed submodel kept=1/24 budget=91.28 MB est_peak=93.13 MB kept_slots=[4:euclidean:L63]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_06.pt
+[round 6/20] avg_loss=29.1781 selected=[0, 1, 2]
+[dynamic_magnitude] round=7 client=0 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[2, 7] est_peak_MB=85.45 budget_MB=91.28
+[server] round 7 client 0: changed submodel kept=2/24 budget=91.28 MB est_peak=85.45 MB kept_slots=[2:euclidean:L37,7:euclidean:L102]
+[dynamic_magnitude] round=7 client=1 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[2, 7] est_peak_MB=85.45 budget_MB=91.28
+[server] round 7 client 1: changed submodel kept=2/24 budget=91.28 MB est_peak=85.45 MB kept_slots=[2:euclidean:L37,7:euclidean:L102]
+[dynamic_magnitude] round=7 client=2 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9912, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9911, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[2, 7] est_peak_MB=85.45 budget_MB=91.28
+[server] round 7 client 2: changed submodel kept=2/24 budget=91.28 MB est_peak=85.45 MB kept_slots=[2:euclidean:L37,7:euclidean:L102]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_07.pt
+[round 7/20] avg_loss=27.6140 selected=[0, 1, 2]
+[dynamic_magnitude] round=8 client=0 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9358, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 1, 8] est_peak_MB=74.37 budget_MB=91.28
+[server] round 8 client 0: changed submodel kept=3/24 budget=91.28 MB est_peak=74.37 MB kept_slots=[0:euclidean:L12,1:euclidean:L24,8:cosine:L12]
+[dynamic_magnitude] round=8 client=1 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9358, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 1, 8] est_peak_MB=74.37 budget_MB=91.28
+[server] round 8 client 1: changed submodel kept=3/24 budget=91.28 MB est_peak=74.37 MB kept_slots=[0:euclidean:L12,1:euclidean:L24,8:cosine:L12]
+[dynamic_magnitude] round=8 client=2 magnitudes={0: 0.9902, 1: 0.9903, 2: 0.9358, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.9781, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 1, 8] est_peak_MB=74.37 budget_MB=91.28
+[server] round 8 client 2: changed submodel kept=3/24 budget=91.28 MB est_peak=74.37 MB kept_slots=[0:euclidean:L12,1:euclidean:L24,8:cosine:L12]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_08.pt
+[round 8/20] avg_loss=23.6954 selected=[0, 1, 2]
+[dynamic_magnitude] round=9 client=0 magnitudes={0: 0.9392, 1: 0.9437, 2: 0.9358, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 1] est_peak_MB=72.63 budget_MB=91.28
+[server] round 9 client 0: changed submodel kept=2/24 budget=91.28 MB est_peak=72.63 MB kept_slots=[0:euclidean:L12,1:euclidean:L24]
+[dynamic_magnitude] round=9 client=1 magnitudes={0: 0.9392, 1: 0.9437, 2: 0.9358, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 1] est_peak_MB=72.63 budget_MB=91.28
+[server] round 9 client 1: changed submodel kept=2/24 budget=91.28 MB est_peak=72.63 MB kept_slots=[0:euclidean:L12,1:euclidean:L24]
+[dynamic_magnitude] round=9 client=2 magnitudes={0: 0.9392, 1: 0.9437, 2: 0.9358, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 1] est_peak_MB=72.63 budget_MB=91.28
+[server] round 9 client 2: changed submodel kept=2/24 budget=91.28 MB est_peak=72.63 MB kept_slots=[0:euclidean:L12,1:euclidean:L24]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_09.pt
+[round 9/20] avg_loss=23.7333 selected=[0, 1, 2]
+[dynamic_magnitude] round=10 client=0 magnitudes={0: 0.9519, 1: 0.9101, 2: 0.9358, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 2] est_peak_MB=87.18 budget_MB=91.28
+[server] round 10 client 0: changed submodel kept=2/24 budget=91.28 MB est_peak=87.18 MB kept_slots=[0:euclidean:L12,2:euclidean:L37]
+[dynamic_magnitude] round=10 client=1 magnitudes={0: 0.9519, 1: 0.9101, 2: 0.9358, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 2] est_peak_MB=87.18 budget_MB=91.28
+[server] round 10 client 1: changed submodel kept=2/24 budget=91.28 MB est_peak=87.18 MB kept_slots=[0:euclidean:L12,2:euclidean:L37]
+[dynamic_magnitude] round=10 client=2 magnitudes={0: 0.9519, 1: 0.9101, 2: 0.9358, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 2] est_peak_MB=87.18 budget_MB=91.28
+[server] round 10 client 2: changed submodel kept=2/24 budget=91.28 MB est_peak=87.18 MB kept_slots=[0:euclidean:L12,2:euclidean:L37]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_10.pt
+[round 10/20] avg_loss=23.9517 selected=[0, 1, 2]
+[dynamic_magnitude] round=11 client=0 magnitudes={0: 0.9451, 1: 0.9101, 2: 0.8814, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0] est_peak_MB=47.83 budget_MB=91.28
+[server] round 11 client 0: changed submodel kept=1/24 budget=91.28 MB est_peak=47.83 MB kept_slots=[0:euclidean:L12]
+[dynamic_magnitude] round=11 client=1 magnitudes={0: 0.9451, 1: 0.9101, 2: 0.8814, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0] est_peak_MB=47.83 budget_MB=91.28
+[server] round 11 client 1: changed submodel kept=1/24 budget=91.28 MB est_peak=47.83 MB kept_slots=[0:euclidean:L12]
+[dynamic_magnitude] round=11 client=2 magnitudes={0: 0.9451, 1: 0.9101, 2: 0.8814, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0] est_peak_MB=47.83 budget_MB=91.28
+[server] round 11 client 2: changed submodel kept=1/24 budget=91.28 MB est_peak=47.83 MB kept_slots=[0:euclidean:L12]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_11.pt
+[round 11/20] avg_loss=25.6503 selected=[0, 1, 2]
+[dynamic_magnitude] round=12 client=0 magnitudes={0: 0.9408, 1: 0.9101, 2: 0.8814, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0] est_peak_MB=47.83 budget_MB=91.28
+[dynamic_magnitude] round=12 client=1 magnitudes={0: 0.9408, 1: 0.9101, 2: 0.8814, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0] est_peak_MB=47.83 budget_MB=91.28
+[dynamic_magnitude] round=12 client=2 magnitudes={0: 0.9408, 1: 0.9101, 2: 0.8814, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0] est_peak_MB=47.83 budget_MB=91.28
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_12.pt
+[round 12/20] avg_loss=25.5639 selected=[0, 1, 2]
+[dynamic_magnitude] round=13 client=0 magnitudes={0: 0.9271, 1: 0.9101, 2: 0.8814, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[3] est_peak_MB=89.73 budget_MB=91.28
+[server] round 13 client 0: changed submodel kept=1/24 budget=91.28 MB est_peak=89.73 MB kept_slots=[3:euclidean:L50]
+[dynamic_magnitude] round=13 client=1 magnitudes={0: 0.9271, 1: 0.9101, 2: 0.8814, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[3] est_peak_MB=89.73 budget_MB=91.28
+[server] round 13 client 1: changed submodel kept=1/24 budget=91.28 MB est_peak=89.73 MB kept_slots=[3:euclidean:L50]
+[dynamic_magnitude] round=13 client=2 magnitudes={0: 0.9271, 1: 0.9101, 2: 0.8814, 3: 0.9292, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[3] est_peak_MB=89.73 budget_MB=91.28
+[server] round 13 client 2: changed submodel kept=1/24 budget=91.28 MB est_peak=89.73 MB kept_slots=[3:euclidean:L50]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_13.pt
+[round 13/20] avg_loss=28.0057 selected=[0, 1, 2]
+[dynamic_magnitude] round=14 client=0 magnitudes={0: 0.9271, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 13] est_peak_MB=52.38 budget_MB=91.28
+[server] round 14 client 0: changed submodel kept=2/24 budget=91.28 MB est_peak=52.38 MB kept_slots=[0:euclidean:L12,13:cosine:L76]
+[dynamic_magnitude] round=14 client=1 magnitudes={0: 0.9271, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 13] est_peak_MB=52.38 budget_MB=91.28
+[server] round 14 client 1: changed submodel kept=2/24 budget=91.28 MB est_peak=52.38 MB kept_slots=[0:euclidean:L12,13:cosine:L76]
+[dynamic_magnitude] round=14 client=2 magnitudes={0: 0.9271, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.9268, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 13] est_peak_MB=52.38 budget_MB=91.28
+[server] round 14 client 2: changed submodel kept=2/24 budget=91.28 MB est_peak=52.38 MB kept_slots=[0:euclidean:L12,13:cosine:L76]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_14.pt
+[round 14/20] avg_loss=23.3072 selected=[0, 1, 2]
+[dynamic_magnitude] round=15 client=0 magnitudes={0: 0.9028, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.8408, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[5] est_peak_MB=90.97 budget_MB=91.28
+[server] round 15 client 0: changed submodel kept=1/24 budget=91.28 MB est_peak=90.97 MB kept_slots=[5:euclidean:L76]
+[dynamic_magnitude] round=15 client=1 magnitudes={0: 0.9028, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.8408, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[5] est_peak_MB=90.97 budget_MB=91.28
+[server] round 15 client 1: changed submodel kept=1/24 budget=91.28 MB est_peak=90.97 MB kept_slots=[5:euclidean:L76]
+[dynamic_magnitude] round=15 client=2 magnitudes={0: 0.9028, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.9204, 5: 0.9235, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.8408, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[5] est_peak_MB=90.97 budget_MB=91.28
+[server] round 15 client 2: changed submodel kept=1/24 budget=91.28 MB est_peak=90.97 MB kept_slots=[5:euclidean:L76]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_15.pt
+[round 15/20] avg_loss=28.8238 selected=[0, 1, 2]
+[dynamic_magnitude] round=16 client=0 magnitudes={0: 0.9028, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.9204, 5: 0.8579, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.8408, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[4] est_peak_MB=93.13 budget_MB=91.28
+[server] round 16 client 0: changed submodel kept=1/24 budget=91.28 MB est_peak=93.13 MB kept_slots=[4:euclidean:L63]
+[dynamic_magnitude] round=16 client=1 magnitudes={0: 0.9028, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.9204, 5: 0.8579, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.8408, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[4] est_peak_MB=93.13 budget_MB=91.28
+[server] round 16 client 1: changed submodel kept=1/24 budget=91.28 MB est_peak=93.13 MB kept_slots=[4:euclidean:L63]
+[dynamic_magnitude] round=16 client=2 magnitudes={0: 0.9028, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.9204, 5: 0.8579, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.8408, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[4] est_peak_MB=93.13 budget_MB=91.28
+[server] round 16 client 2: changed submodel kept=1/24 budget=91.28 MB est_peak=93.13 MB kept_slots=[4:euclidean:L63]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_16.pt
+[round 16/20] avg_loss=28.5564 selected=[0, 1, 2]
+[dynamic_magnitude] round=17 client=0 magnitudes={0: 0.9028, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.8602, 5: 0.8579, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.8408, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[6, 9, 14] est_peak_MB=90.20 budget_MB=91.28
+[server] round 17 client 0: changed submodel kept=3/24 budget=91.28 MB est_peak=90.20 MB kept_slots=[6:euclidean:L89,9:cosine:L24,14:cosine:L89]
+[dynamic_magnitude] round=17 client=1 magnitudes={0: 0.9028, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.8602, 5: 0.8579, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.8408, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[6, 9, 14] est_peak_MB=90.20 budget_MB=91.28
+[server] round 17 client 1: changed submodel kept=3/24 budget=91.28 MB est_peak=90.20 MB kept_slots=[6:euclidean:L89,9:cosine:L24,14:cosine:L89]
+[dynamic_magnitude] round=17 client=2 magnitudes={0: 0.9028, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.8602, 5: 0.8579, 6: 0.918, 7: 0.9077, 8: 0.8872, 9: 0.9202, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.8408, 14: 0.9136, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[6, 9, 14] est_peak_MB=90.20 budget_MB=91.28
+[server] round 17 client 2: changed submodel kept=3/24 budget=91.28 MB est_peak=90.20 MB kept_slots=[6:euclidean:L89,9:cosine:L24,14:cosine:L89]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_17.pt
+[round 17/20] avg_loss=23.1832 selected=[0, 1, 2]
+[dynamic_magnitude] round=18 client=0 magnitudes={0: 0.9028, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.8602, 5: 0.8579, 6: 0.8338, 7: 0.9077, 8: 0.8872, 9: 0.8352, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.8408, 14: 0.8291, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[1, 7, 10, 11] est_peak_MB=87.21 budget_MB=91.28
+[server] round 18 client 0: changed submodel kept=4/24 budget=91.28 MB est_peak=87.21 MB kept_slots=[1:euclidean:L24,7:euclidean:L102,10:cosine:L37,11:cosine:L50]
+[dynamic_magnitude] round=18 client=1 magnitudes={0: 0.9028, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.8602, 5: 0.8579, 6: 0.8338, 7: 0.9077, 8: 0.8872, 9: 0.8352, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.8408, 14: 0.8291, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[1, 7, 10, 11] est_peak_MB=87.21 budget_MB=91.28
+[server] round 18 client 1: changed submodel kept=4/24 budget=91.28 MB est_peak=87.21 MB kept_slots=[1:euclidean:L24,7:euclidean:L102,10:cosine:L37,11:cosine:L50]
+[dynamic_magnitude] round=18 client=2 magnitudes={0: 0.9028, 1: 0.9101, 2: 0.8814, 3: 0.8763, 4: 0.8602, 5: 0.8579, 6: 0.8338, 7: 0.9077, 8: 0.8872, 9: 0.8352, 10: 0.9111, 11: 0.91, 12: 0.8838, 13: 0.8408, 14: 0.8291, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[1, 7, 10, 11] est_peak_MB=87.21 budget_MB=91.28
+[server] round 18 client 2: changed submodel kept=4/24 budget=91.28 MB est_peak=87.21 MB kept_slots=[1:euclidean:L24,7:euclidean:L102,10:cosine:L37,11:cosine:L50]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_18.pt
+[round 18/20] avg_loss=19.9162 selected=[0, 1, 2]
+[dynamic_magnitude] round=19 client=0 magnitudes={0: 0.9028, 1: 0.8745, 2: 0.8814, 3: 0.8763, 4: 0.8602, 5: 0.8579, 6: 0.8338, 7: 0.832, 8: 0.8872, 9: 0.8352, 10: 0.827, 11: 0.8258, 12: 0.8838, 13: 0.8408, 14: 0.8291, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 8, 12, 15] est_peak_MB=57.39 budget_MB=91.28
+[server] round 19 client 0: changed submodel kept=4/24 budget=91.28 MB est_peak=57.39 MB kept_slots=[0:euclidean:L12,8:cosine:L12,12:cosine:L63,15:cosine:L102]
+[dynamic_magnitude] round=19 client=1 magnitudes={0: 0.9028, 1: 0.8745, 2: 0.8814, 3: 0.8763, 4: 0.8602, 5: 0.8579, 6: 0.8338, 7: 0.832, 8: 0.8872, 9: 0.8352, 10: 0.827, 11: 0.8258, 12: 0.8838, 13: 0.8408, 14: 0.8291, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 8, 12, 15] est_peak_MB=57.39 budget_MB=91.28
+[server] round 19 client 1: changed submodel kept=4/24 budget=91.28 MB est_peak=57.39 MB kept_slots=[0:euclidean:L12,8:cosine:L12,12:cosine:L63,15:cosine:L102]
+[dynamic_magnitude] round=19 client=2 magnitudes={0: 0.9028, 1: 0.8745, 2: 0.8814, 3: 0.8763, 4: 0.8602, 5: 0.8579, 6: 0.8338, 7: 0.832, 8: 0.8872, 9: 0.8352, 10: 0.827, 11: 0.8258, 12: 0.8838, 13: 0.8408, 14: 0.8291, 15: 0.896, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[0, 8, 12, 15] est_peak_MB=57.39 budget_MB=91.28
+[server] round 19 client 2: changed submodel kept=4/24 budget=91.28 MB est_peak=57.39 MB kept_slots=[0:euclidean:L12,8:cosine:L12,12:cosine:L63,15:cosine:L102]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_19.pt
+[round 19/20] avg_loss=20.5845 selected=[0, 1, 2]
+[dynamic_magnitude] round=20 client=0 magnitudes={0: 0.8398, 1: 0.8745, 2: 0.8814, 3: 0.8763, 4: 0.8602, 5: 0.8579, 6: 0.8338, 7: 0.832, 8: 0.805, 9: 0.8352, 10: 0.827, 11: 0.8258, 12: 0.8017, 13: 0.8408, 14: 0.8291, 15: 0.8131, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[2] est_peak_MB=80.75 budget_MB=91.28
+[server] round 20 client 0: changed submodel kept=1/24 budget=91.28 MB est_peak=80.75 MB kept_slots=[2:euclidean:L37]
+[dynamic_magnitude] round=20 client=1 magnitudes={0: 0.8398, 1: 0.8745, 2: 0.8814, 3: 0.8763, 4: 0.8602, 5: 0.8579, 6: 0.8338, 7: 0.832, 8: 0.805, 9: 0.8352, 10: 0.827, 11: 0.8258, 12: 0.8017, 13: 0.8408, 14: 0.8291, 15: 0.8131, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[2] est_peak_MB=80.75 budget_MB=91.28
+[server] round 20 client 1: changed submodel kept=1/24 budget=91.28 MB est_peak=80.75 MB kept_slots=[2:euclidean:L37]
+[dynamic_magnitude] round=20 client=2 magnitudes={0: 0.8398, 1: 0.8745, 2: 0.8814, 3: 0.8763, 4: 0.8602, 5: 0.8579, 6: 0.8338, 7: 0.832, 8: 0.805, 9: 0.8352, 10: 0.827, 11: 0.8258, 12: 0.8017, 13: 0.8408, 14: 0.8291, 15: 0.8131, 16: 0.0547, 17: 0.0393, 18: 0.0317, 19: 0.254, 20: 0.1539, 21: 0.1359, 22: 0.1671, 23: 0.1456} selected=[2] est_peak_MB=80.75 budget_MB=91.28
+[server] round 20 client 2: changed submodel kept=1/24 budget=91.28 MB est_peak=80.75 MB kept_slots=[2:euclidean:L37]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model_round_20.pt
+[round 20/20] avg_loss=27.3677 selected=[0, 1, 2]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/dynamic_magnitude_20r/runs/HAR/seed_43/dynamic_magnitude_0.50xfull/fedavg_model.pt
+[done] rounds=20 stopped_round=20 final_avg_loss=27.3677 eval=skipped

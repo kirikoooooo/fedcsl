@@ -1,0 +1,90 @@
+/opt/conda/envs/fedcsl/lib/python3.8/site-packages/tslearn/bases/bases.py:15: UserWarning: h5py not installed, hdf5 features will not be supported.
+Install h5py to use hdf5 features: http://docs.h5py.org/
+  warn(h5py_msg)
+[warn] Pure FedAvg protocol expects --wd 0 and --momentum 0 (got wd=0.001, momentum=0.9).
+[config] dataset=HAR n_train=5881 channels=9 len=128 classes=6
+[config] pure FedAvg: clients=3 rounds=20 local_epochs=3 frac=1.0 partition=dirichlet(alpha=0.1) lr=0.05 wd=0.001 momentum=0.9 batch_size=32 dist_measure=mix value_algorithm=random
+[config] CSL local objective: T=0.1 lmd=0.01 lmd_s=1.0 cov_alpha=0.5 shapelets={12: 40, 24: 40, 37: 40, 50: 40, 63: 40, 76: 40, 89: 40, 102: 40}
+[data] client 0: n=4063 class_counts=[256, 872, 624, 105, 1091, 1115]
+[data] client 1: n=787 class_counts=[722, 0, 15, 44, 6, 0]
+[data] client 2: n=1031 class_counts=[1, 1, 141, 875, 1, 12]
+[profile] loaded cached profile from /root/rivermind-data/fedcsl/CSL/log/moe_vs_random_har_sleepedf/profiles/HAR_profile.json
+[profile] distance-module peaks on reference batch=32 (measured_full_step_peak=174.54 MB, mast_estimated_full_peak=182.56 MB, pre_forward=17.48 MB)
+dist       length num_sh  fwd_peak_MB  bwd_peak_MB  retain_MB  param_MB
+euclidean      12     13        3.405       23.921       3.21    0.0054
+euclidean      24     13        4.611       39.841       4.44    0.0107
+euclidean      37     13        5.583       52.446       5.41    0.0165
+euclidean      50     13        6.183       60.224       6.01    0.0223
+euclidean      63     13        6.411       63.174       6.24    0.0281
+euclidean      76     13        6.268       61.296       6.10    0.0339
+euclidean      89     13        5.754       54.591       5.58    0.0397
+euclidean     102     13        4.869       43.060       4.70    0.0455
+cosine         12     13        3.592        1.669       1.74    0.0054
+cosine         24     13        5.653        1.673       2.95    0.0107
+cosine         37     13        7.581        1.694       3.90    0.0165
+cosine         50     13        8.767        1.715       4.49    0.0223
+cosine         63     13        9.209        1.735       4.70    0.0281
+cosine         76     13        8.909        1.756       4.55    0.0339
+cosine         89     13        7.866        1.777       4.02    0.0397
+cosine        102     13        6.082        1.797       3.12    0.0455
+cross          12     14        0.206        0.204       0.21    0.0058
+cross          24     14        0.185        0.189       0.19    0.0116
+cross          37     14        0.163        0.173       0.18    0.0178
+cross          50     14        0.141        0.158       0.16    0.0241
+cross          63     14        0.118        0.142       0.14    0.0303
+cross          76     14        0.096        0.125       0.13    0.0366
+cross          89     14        0.074        0.109       0.11    0.0428
+cross         102     14        0.052        0.094       0.10    0.0491
+[resume] loaded /root/rivermind-data/fedcsl/CSL/log/moe_vs_random_har_sleepedf/runs/HAR/random_0.50xfull/fedavg_model.pt; starting at round 11
+[server] round 11 client 0: dispatch submodel kept=7/24 budget=91.28 MB est_peak=89.02 MB kept_slots=[2:euclidean:L37,8:cosine:L12,9:cosine:L24,15:cosine:L102,17:cross:L24,18:cross:L37,23:cross:L102]
+[server] round 11 client 1: dispatch submodel kept=5/24 budget=91.28 MB est_peak=51.43 MB kept_slots=[0:euclidean:L12,15:cosine:L102,16:cross:L12,20:cross:L63,21:cross:L76]
+[server] round 11 client 2: dispatch submodel kept=6/24 budget=91.28 MB est_peak=89.61 MB kept_slots=[2:euclidean:L37,8:cosine:L12,9:cosine:L24,10:cosine:L37,18:cross:L37,23:cross:L102]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/random_20r/runs/HAR/random_0.50xfull/fedavg_model_round_11.pt
+[round 11/20] avg_loss=16.1908 selected=[0, 1, 2]
+[server] round 12 client 0: changed submodel kept=4/24 budget=91.28 MB est_peak=26.60 MB kept_slots=[9:cosine:L24,16:cross:L12,18:cross:L37,21:cross:L76]
+[server] round 12 client 1: changed submodel kept=7/24 budget=91.28 MB est_peak=88.19 MB kept_slots=[0:euclidean:L12,7:euclidean:L102,9:cosine:L24,11:cosine:L50,14:cosine:L89,16:cross:L12,19:cross:L50]
+[server] round 12 client 2: changed submodel kept=5/24 budget=91.28 MB est_peak=85.57 MB kept_slots=[0:euclidean:L12,1:euclidean:L24,10:cosine:L37,11:cosine:L50,13:cosine:L76]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/random_20r/runs/HAR/random_0.50xfull/fedavg_model_round_12.pt
+[round 12/20] avg_loss=16.1260 selected=[0, 1, 2]
+[server] round 13 client 0: changed submodel kept=5/24 budget=91.28 MB est_peak=90.28 MB kept_slots=[2:euclidean:L37,7:euclidean:L102,13:cosine:L76,17:cross:L24,23:cross:L102]
+[server] round 13 client 1: changed submodel kept=8/24 budget=91.28 MB est_peak=90.13 MB kept_slots=[1:euclidean:L24,7:euclidean:L102,9:cosine:L24,12:cosine:L63,15:cosine:L102,16:cross:L12,18:cross:L37,19:cross:L50]
+[server] round 13 client 2: changed submodel kept=1/24 budget=91.28 MB est_peak=47.83 MB kept_slots=[0:euclidean:L12]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/random_20r/runs/HAR/random_0.50xfull/fedavg_model_round_13.pt
+[round 13/20] avg_loss=18.6017 selected=[0, 1, 2]
+[server] round 14 client 0: changed submodel kept=7/24 budget=91.28 MB est_peak=89.95 MB kept_slots=[2:euclidean:L37,12:cosine:L63,14:cosine:L89,20:cross:L63,21:cross:L76,22:cross:L89,23:cross:L102]
+[server] round 14 client 1: changed submodel kept=3/24 budget=91.28 MB est_peak=51.94 MB kept_slots=[0:euclidean:L12,10:cosine:L37,16:cross:L12]
+[server] round 14 client 2: changed submodel kept=4/24 budget=91.28 MB est_peak=31.42 MB kept_slots=[13:cosine:L76,17:cross:L24,19:cross:L50,21:cross:L76]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/random_20r/runs/HAR/random_0.50xfull/fedavg_model_round_14.pt
+[round 14/20] avg_loss=15.5558 selected=[0, 1, 2]
+[server] round 15 client 0: changed submodel kept=3/24 budget=91.28 MB est_peak=83.59 MB kept_slots=[6:euclidean:L89,16:cross:L12,20:cross:L63]
+[server] round 15 client 1: changed submodel kept=1/24 budget=91.28 MB est_peak=26.08 MB kept_slots=[9:cosine:L24]
+[server] round 15 client 2: changed submodel kept=10/24 budget=91.28 MB est_peak=84.46 MB kept_slots=[0:euclidean:L12,1:euclidean:L24,10:cosine:L37,14:cosine:L89,15:cosine:L102,16:cross:L12,17:cross:L24,19:cross:L50,21:cross:L76,23:cross:L102]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/random_20r/runs/HAR/random_0.50xfull/fedavg_model_round_15.pt
+[round 15/20] avg_loss=18.6980 selected=[0, 1, 2]
+[server] round 16 client 0: changed submodel kept=1/24 budget=91.28 MB est_peak=83.24 MB kept_slots=[6:euclidean:L89]
+[server] round 16 client 1: changed submodel kept=1/24 budget=91.28 MB est_peak=69.94 MB kept_slots=[7:euclidean:L102]
+[server] round 16 client 2: changed submodel kept=4/24 budget=91.28 MB est_peak=84.02 MB kept_slots=[2:euclidean:L37,9:cosine:L24,16:cross:L12,22:cross:L89]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/random_20r/runs/HAR/random_0.50xfull/fedavg_model_round_16.pt
+[round 16/20] avg_loss=26.4535 selected=[0, 1, 2]
+[server] round 17 client 0: changed submodel kept=7/24 budget=91.28 MB est_peak=87.79 MB kept_slots=[1:euclidean:L24,7:euclidean:L102,10:cosine:L37,13:cosine:L76,16:cross:L12,17:cross:L24,21:cross:L76]
+[server] round 17 client 1: changed submodel kept=3/24 budget=91.28 MB est_peak=87.39 MB kept_slots=[0:euclidean:L12,2:euclidean:L37,16:cross:L12]
+[server] round 17 client 2: changed submodel kept=7/24 budget=91.28 MB est_peak=74.61 MB kept_slots=[7:euclidean:L102,10:cosine:L37,16:cross:L12,17:cross:L24,20:cross:L63,21:cross:L76,23:cross:L102]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/random_20r/runs/HAR/random_0.50xfull/fedavg_model_round_17.pt
+[round 17/20] avg_loss=14.1412 selected=[0, 1, 2]
+[server] round 18 client 0: changed submodel kept=4/24 budget=91.28 MB est_peak=90.50 MB kept_slots=[6:euclidean:L89,14:cosine:L89,15:cosine:L102,21:cross:L76]
+[server] round 18 client 1: changed submodel kept=7/24 budget=91.28 MB est_peak=53.42 MB kept_slots=[10:cosine:L37,12:cosine:L63,13:cosine:L76,15:cosine:L102,19:cross:L50,20:cross:L63,21:cross:L76]
+[server] round 18 client 2: changed submodel kept=5/24 budget=91.28 MB est_peak=88.91 MB kept_slots=[2:euclidean:L37,12:cosine:L63,15:cosine:L102,17:cross:L24,20:cross:L63]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/random_20r/runs/HAR/random_0.50xfull/fedavg_model_round_18.pt
+[round 18/20] avg_loss=18.1870 selected=[0, 1, 2]
+[server] round 19 client 0: changed submodel kept=4/24 budget=91.28 MB est_peak=80.41 MB kept_slots=[0:euclidean:L12,7:euclidean:L102,10:cosine:L37,20:cross:L63]
+[server] round 19 client 1: changed submodel kept=7/24 budget=91.28 MB est_peak=88.06 MB kept_slots=[0:euclidean:L12,7:euclidean:L102,9:cosine:L24,11:cosine:L50,14:cosine:L89,20:cross:L63,23:cross:L102]
+[server] round 19 client 2: changed submodel kept=7/24 budget=91.28 MB est_peak=36.05 MB kept_slots=[9:cosine:L24,14:cosine:L89,16:cross:L12,17:cross:L24,19:cross:L50,21:cross:L76,23:cross:L102]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/random_20r/runs/HAR/random_0.50xfull/fedavg_model_round_19.pt
+[round 19/20] avg_loss=15.3553 selected=[0, 1, 2]
+[server] round 20 client 0: changed submodel kept=2/24 budget=91.28 MB est_peak=80.88 MB kept_slots=[2:euclidean:L37,21:cross:L76]
+[server] round 20 client 1: changed submodel kept=6/24 budget=91.28 MB est_peak=85.52 MB kept_slots=[6:euclidean:L89,8:cosine:L12,17:cross:L24,20:cross:L63,22:cross:L89,23:cross:L102]
+[server] round 20 client 2: changed submodel kept=4/24 budget=91.28 MB est_peak=91.06 MB kept_slots=[6:euclidean:L89,13:cosine:L76,15:cosine:L102,19:cross:L50]
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/random_20r/runs/HAR/random_0.50xfull/fedavg_model_round_20.pt
+[round 20/20] avg_loss=20.8324 selected=[0, 1, 2] | linear_probe train_acc=0.9322 test_acc=0.8578 auc_roc=0.9774 f1=0.8658 auc_pr=0.9110 map=0.9111
+[save] wrote /root/rivermind-data/fedcsl/CSL/log/moe_knapsack_20r_har_sleepedf/random_20r/runs/HAR/random_0.50xfull/fedavg_model.pt
+[done] rounds=20 stopped_round=20 final_avg_loss=20.8324 linear_probe train_acc=0.9322 test_acc=0.8578 auc_roc=0.9774 f1=0.8658 auc_pr=0.9110 map=0.9111

@@ -302,7 +302,7 @@ class LearningShapeletsCL:
         return losses_ce
         
         
-    def train(self, X, epochs=1, batch_size=256, epoch_idx=-1):
+    def train(self, X, epochs=1, batch_size=256, epoch_idx=-1, progress_callback=None):
         
         if self.optimizer is None:
             raise ValueError("No optimizer set. Please initialize an optimizer via set_optimizer(optim)")
@@ -324,6 +324,7 @@ class LearningShapeletsCL:
         
         
         train_dl = torch.utils.data.DataLoader(train_ds, batch_size=batch_size, shuffle=(sampler is None), sampler=sampler, drop_last=True)
+        n_batches = len(train_dl)
 
         # set model in train mode
         self.model.train()
@@ -356,7 +357,9 @@ class LearningShapeletsCL:
                 C_accu_k = [torch.tensor([0], dtype=torch.float) for _ in range(len(self.shapelets_size_and_len))]
             
             
-            for (x, idx) in train_dl:
+            for batch_idx, (x, idx) in enumerate(train_dl):
+                if progress_callback is not None:
+                    progress_callback(epoch, batch_idx, n_batches)
                 
                 # check if training should be done with regularizer
                 if self.to_cuda:
@@ -374,6 +377,8 @@ class LearningShapeletsCL:
                     losses_ce.append(current_loss_ce)
                 else:
                     pass
+                if progress_callback is not None:
+                    progress_callback(epoch, batch_idx + 1, n_batches)
                  
                 
                 

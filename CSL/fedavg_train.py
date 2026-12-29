@@ -44,7 +44,11 @@ import argparse
 import csv
 import json
 import os
+import pickle
 import random
+import threading
+import time
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -97,6 +101,297 @@ SERVER_PRUNING_ALGORITHMS = {
 ALL_PRUNING_ALGORITHMS = sorted(
     set(MODULE_VALUE_ALGORITHMS) | set(SERVER_PRUNING_ALGORITHMS)
 )
+
+_PROCESS_START = time.monotonic()
+_CUDA_PROFILE_FIELDS = [
+    "elapsed_s",
+    "phase",
+    "round",
+    "client",
+    "client_pos",
+    "client_count",
+    "round_progress",
+    "local_epoch",
+    "batch_progress",
+    "allocated_mb",
+    "peak_mb",
+    "reserved_mb",
+    "total_mb",
+    "budget_mb",
+    "est_peak_mb",
+]
+_OFFICIAL_MEMORY_SNAPSHOT = "memory_snapshot.pickle"
+_OFFICIAL_MEMORY_VIZ = "memory_viz.html"
+_OFFICIAL_MEMORY_MAX_ENTRIES = 500000
+_OFFICIAL_MEMORY_VIZ_CDN = (
+    "https://cdn.jsdelivr.net/gh/pytorch/pytorch@main/"
+    "torch/utils/viz/MemoryViz.js"
+)
+_OFFICIAL_MEMORY_VIZ_LOCAL = "/static/vendor/memoryviz/MemoryViz.js"
+_OFFICIAL_MEMORY_D3_LOCAL = "/static/vendor/memoryviz/d3.min.js"
+
+
+def _localize_memory_viz_html(html):
+    """Point PyTorch's generated MemoryViz page at local dashboard assets."""
+    html = html.replace(_OFFICIAL_MEMORY_VIZ_CDN, _OFFICIAL_MEMORY_VIZ_LOCAL)
+    if _OFFICIAL_MEMORY_D3_LOCAL not in html:
+        d3_tag = f'<script src="{_OFFICIAL_MEMORY_D3_LOCAL}"></script>\n'
+        marker = '<script type="module">'
+        if marker in html:
+            html = html.replace(marker, d3_tag + marker, 1)
+        else:
+            html = d3_tag + html
+    return html
+
+
+def _log_cuda_memory(
+    round_idx,
+    client_id,
+    *,
+    budget_bytes=None,
+    est_peak_bytes=None,
+):
+    """Emit one compact line for dashboard live memory monitoring."""
+    if not torch.cuda.is_available():
+        return
+    try:
+        mb = 1024 * 1024
+        device = torch.cuda.current_device()
+        total_mb = torch.cuda.get_device_properties(device).total_memory / mb
+        allocated_mb = torch.cuda.memory_allocated() / mb
+        peak_mb = torch.cuda.max_memory_allocated() / mb
+        reserved_mb = torch.cuda.memory_reserved() / mb
+    except Exception:
+        return
+    budget_txt = (
+        f"{budget_bytes / (1024 * 1024):.2f}"
+        if budget_bytes is not None else "none"
+    )
+    est_txt = (
+        f"{est_peak_bytes / (1024 * 1024):.2f}"
+        if est_peak_bytes is not None else "none"
+    )
+    print(
+        f"[memory] round={round_idx} client={client_id} "
+        f"allocated_MB={allocated_mb:.2f} peak_MB={peak_mb:.2f} "
+        f"reserved_MB={reserved_mb:.2f} total_MB={total_mb:.2f} "
+        f"budget_MB={budget_txt} est_peak_MB={est_txt}",
+        flush=True,
+    )
+
+
+class CudaMemoryProfileSampler:
+    """Sample CUDA memory at high frequency while training is running."""
+
+    def __init__(self, path, *, interval_s=0.1, device_index=None):
+        self.path = Path(path) if path else None
+        self.interval_s = max(0.001, float(interval_s))
+        self.device_index = device_index
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._total_mb = None
+        self._rows_since_flush = 0
+        self._context = {
+            "phase": "idle",
+            "round": 0,
+            "client": -1,
+            "client_pos": 0,
+            "client_count": 1,
+            "round_progress": 0.0,
+            "local_epoch": 0,
+            "batch_progress": 0.0,
+            "budget_bytes": None,
+            "est_peak_bytes": None,
+        }
+        self._thread = None
+        self._fh = None
+        self._writer = None
+
+    def update_context(self, **values):
+        with self._lock:
+            self._context.update(values)
+
+    def _context_snapshot(self):
+        with self._lock:
+            return dict(self._context)
+
+    def start(self):
+        if self.path is None or self.device_index is None:
+            return
+        try:
+            self._total_mb = (
+                torch.cuda.get_device_properties(self.device_index).total_memory
+                / (1024.0 * 1024.0)
+            )
+        except Exception:
+            self._total_mb = None
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._fh = self.path.open("w", newline="", encoding="utf-8")
+        self._writer = csv.DictWriter(self._fh, fieldnames=_CUDA_PROFILE_FIELDS)
+        self._writer.writeheader()
+        self._fh.flush()
+        self._thread = threading.Thread(
+            target=self._run,
+            name="cuda-memory-profile",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _run(self):
+        mb = 1024.0 * 1024.0
+        while not self._stop.is_set():
+            context = self._context_snapshot()
+            try:
+                stats = torch.cuda.memory_stats(self.device_index)
+                allocated_mb = stats.get("allocated_bytes.all.current", 0.0) / mb
+                peak_mb = stats.get("allocated_bytes.all.peak", 0.0) / mb
+                reserved_mb = stats.get("reserved_bytes.all.current", 0.0) / mb
+                total_mb = self._total_mb
+                if total_mb is None:
+                    total_mb = (
+                        torch.cuda.get_device_properties(
+                            self.device_index
+                        ).total_memory / mb
+                    )
+                budget_bytes = context.get("budget_bytes")
+                est_peak_bytes = context.get("est_peak_bytes")
+                self._writer.writerow(
+                    {
+                        "elapsed_s": f"{time.monotonic() - _PROCESS_START:.3f}",
+                        "phase": str(context.get("phase") or "idle"),
+                        "round": int(context.get("round") or 0),
+                        "client": int(context.get("client", -1)),
+                        "client_pos": int(context.get("client_pos") or 0),
+                        "client_count": int(context.get("client_count") or 1),
+                        "round_progress": f"{float(context.get('round_progress') or 0.0):.6f}",
+                        "local_epoch": int(context.get("local_epoch") or 0),
+                        "batch_progress": f"{float(context.get('batch_progress') or 0.0):.6f}",
+                        "allocated_mb": f"{allocated_mb:.3f}",
+                        "peak_mb": f"{peak_mb:.3f}",
+                        "reserved_mb": f"{reserved_mb:.3f}",
+                        "total_mb": f"{total_mb:.3f}",
+                        "budget_mb": (
+                            "" if budget_bytes is None
+                            else f"{float(budget_bytes) / mb:.3f}"
+                        ),
+                        "est_peak_mb": (
+                            "" if est_peak_bytes is None
+                            else f"{float(est_peak_bytes) / mb:.3f}"
+                        ),
+                    }
+                )
+                self._rows_since_flush += 1
+                if self._rows_since_flush >= 20:
+                    self._fh.flush()
+                    self._rows_since_flush = 0
+            except Exception:
+                pass
+            self._stop.wait(self.interval_s)
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+        if self._fh is not None:
+            try:
+                self._fh.flush()
+            finally:
+                self._fh.close()
+                self._fh = None
+                self._writer = None
+
+
+def _start_official_memory_history(
+    device_index, *, max_entries=_OFFICIAL_MEMORY_MAX_ENTRIES
+):
+    """Enable PyTorch's official CUDA allocator history recording."""
+    if device_index is None or not torch.cuda.is_available():
+        return False
+    recorder = getattr(torch.cuda.memory, "_record_memory_history", None)
+    if recorder is None:
+        return False
+    try:
+        recorder(
+            enabled="all",
+            context="alloc",
+            stacks="python",
+            max_entries=int(max_entries),
+            device=device_index,
+        )
+    except TypeError:
+        try:
+            recorder(
+                True,
+                record_context=True,
+                trace_alloc_max_entries=int(max_entries),
+                trace_alloc_record_context=True,
+                device=device_index,
+            )
+        except Exception as exc:
+            print(
+                f"[memory-profile] official recorder unavailable: {exc}",
+                flush=True,
+            )
+            return False
+    except Exception as exc:
+        print(
+            f"[memory-profile] official recorder unavailable: {exc}",
+            flush=True,
+        )
+        return False
+    return True
+
+
+def _stop_official_memory_history(
+    save_dir, *, max_entries=_OFFICIAL_MEMORY_MAX_ENTRIES
+):
+    """Dump PyTorch's official memory snapshot and MemoryViz HTML."""
+    try:
+        snapshot_fn = getattr(torch.cuda.memory, "_snapshot", None)
+        if snapshot_fn is None or not save_dir:
+            return
+        snapshot = snapshot_fn()
+        snapshot_path = os.path.join(save_dir, _OFFICIAL_MEMORY_SNAPSHOT)
+        with open(snapshot_path, "wb") as fh:
+            pickle.dump(snapshot, fh)
+        event_count = sum(
+            len(events) for events in (snapshot.get("device_traces") or [])
+        )
+        capped = " (capped)" if event_count >= int(max_entries) else ""
+        print(
+            f"[memory-profile] official snapshot saved: {snapshot_path} "
+            f"events={event_count}{capped}",
+            flush=True,
+        )
+        try:
+            from torch.cuda import _memory_viz
+
+            html = _localize_memory_viz_html(
+                _memory_viz.trace_plot(snapshot, plot_segments=False)
+            )
+            viz_path = os.path.join(save_dir, _OFFICIAL_MEMORY_VIZ)
+            with open(viz_path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+            print(
+                f"[memory-profile] official viewer saved: {viz_path}",
+                flush=True,
+            )
+        except Exception as exc:
+            print(
+                f"[memory-profile] official viewer generation skipped: {exc}",
+                flush=True,
+            )
+    except Exception as exc:
+        print(
+            f"[memory-profile] official snapshot dump failed: {exc}",
+            flush=True,
+        )
+    finally:
+        try:
+            torch.cuda.memory._record_memory_history(enabled=None)
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -293,6 +588,7 @@ class FedAvgClient:
         *,
         collect_module_scores=False,
         sync_client_state=True,
+        progress_callback=None,
     ):
         # Server-dispatched submodel: apply the active slot mask chosen by server.
         if sync_client_state:
@@ -348,6 +644,7 @@ class FedAvgClient:
                 epochs=int(local_epochs),
                 batch_size=effective_batch_size,
                 epoch_idx=int(round_idx),
+                progress_callback=progress_callback,
             )
         finally:
             for handle in handles:
@@ -753,6 +1050,7 @@ def svm_eval(x_train, x_test, y_train, y_test, c_grid=None):
 
 def evaluate_global_model(args, server, data, use_cuda):
     X_train, y_train, X_test, y_test = data
+    eval_batch_size = max(1, int(getattr(args, "eval_batch_size", 16)))
     # Global eval never enables the client-local sparse MoE scorer: the
     # aggregated encoder runs with every distance module active.
     if server.profile is not None:
@@ -761,10 +1059,10 @@ def evaluate_global_model(args, server, data, use_cuda):
             [stat.module.index for stat in server.profile.stats],
         )
     transformation = server.transform(
-        X_train, result_type="numpy", normalize=True, batch_size=512
+        X_train, result_type="numpy", normalize=True, batch_size=eval_batch_size
     )
     transformation_test = server.transform(
-        X_test, result_type="numpy", normalize=True, batch_size=512
+        X_test, result_type="numpy", normalize=True, batch_size=eval_batch_size
     )
 
     # Same preprocessing as CSL UEA.py and the parent project evaluation.
@@ -1059,6 +1357,8 @@ def parse_args(argv=None):
     parser.add_argument("--eval-method", default="linear",
                         choices=["linear", "svm", "both", "none"],
                         help="downstream evaluation protocol (default frozen linear probe)")
+    parser.add_argument("--eval-batch-size", dest="eval_batch_size", default=16, type=int,
+                        help="batch size for global evaluation transforms (default 16)")
     parser.add_argument("--eval-every", default=10, type=int,
                         help="evaluate every N rounds (0 = only final round)")
     parser.add_argument("--eval-first-rounds", type=int, default=0,
@@ -1161,6 +1461,8 @@ def main(argv=None):
         )
     if args.scorer_lr <= 0:
         raise ValueError("--scorer-lr must be positive")
+    if args.eval_batch_size < 1:
+        raise ValueError("--eval-batch-size must be >= 1")
     if args.scorer_epochs < 1:
         raise ValueError("--scorer-epochs must be >= 1")
     if args.scorer_entropy_weight < 0:
@@ -1415,6 +1717,17 @@ def main(argv=None):
     best_smoothed_loss = float("inf")
     bad_rounds = 0
     stopped_round = None
+    memory_device = torch.cuda.current_device() if use_cuda else None
+    memory_sampler = None
+    if use_cuda and save_dir:
+        memory_sampler = CudaMemoryProfileSampler(
+            os.path.join(save_dir, "cuda_profile.csv"),
+            interval_s=0.004,
+            device_index=memory_device,
+        )
+    official_memory_enabled = False
+    if use_cuda and save_dir:
+        official_memory_enabled = _start_official_memory_history(memory_device)
     try:
         # Initial evaluation (round 0), mirroring standalone UEA.py epoch 0.
         round0_linear_acc = None
@@ -1433,6 +1746,19 @@ def main(argv=None):
                 ),
             )
 
+        if use_cuda:
+            torch.cuda.reset_peak_memory_stats()
+        if memory_sampler is not None:
+            memory_sampler.update_context(
+                phase="idle",
+                round=int(args.start_round),
+                client=-1,
+                round_progress=0.0,
+                budget_bytes=None,
+                est_peak_bytes=None,
+            )
+            memory_sampler.start()
+
         num_selected = max(1, int(round(args.frac * args.num_clients)))
         num_selected = min(num_selected, args.num_clients)
 
@@ -1442,6 +1768,20 @@ def main(argv=None):
             else:
                 selected = sorted(
                     int(c) for c in rng.choice(args.num_clients, size=num_selected, replace=False)
+                )
+            client_count = max(1, len(selected))
+            if memory_sampler is not None:
+                memory_sampler.update_context(
+                    phase="idle",
+                    round=round_idx,
+                    client=-1,
+                    client_pos=0,
+                    client_count=client_count,
+                    round_progress=0.0,
+                    local_epoch=0,
+                    batch_progress=0.0,
+                    budget_bytes=None,
+                    est_peak_bytes=None,
                 )
 
             global_state = {
@@ -1466,8 +1806,61 @@ def main(argv=None):
             local_losses = []
             local_scores = []
             local_scorer_states = []
-            for cid in selected:
+            for pos, cid in enumerate(selected):
                 client = clients[cid]
+                active_mask = dispatch_masks.get(cid)
+                client_budget = server.client_budgets[cid]
+                est_peak = None
+                if server.profile is not None and active_mask is not None:
+                    est_peak = server.profile.estimated_peak_bytes(active_mask)
+                if use_cuda:
+                    torch.cuda.reset_peak_memory_stats()
+                if memory_sampler is not None:
+                    memory_sampler.update_context(
+                        phase="train",
+                        round=round_idx,
+                        client=cid,
+                        client_pos=pos,
+                        client_count=client_count,
+                        round_progress=pos / client_count,
+                        local_epoch=0,
+                        batch_progress=0.0,
+                        budget_bytes=client_budget,
+                        est_peak_bytes=est_peak,
+                    )
+
+                progress_callback = None
+                if memory_sampler is not None:
+                    def progress_callback(
+                        epoch,
+                        batch_idx,
+                        n_batches,
+                        *,
+                        _round=round_idx,
+                        _cid=cid,
+                        _pos=pos,
+                        _count=client_count,
+                    ):
+                        batch_frac = (
+                            batch_idx / n_batches if n_batches else 1.0
+                        )
+                        batch_frac = max(0.0, min(1.0, float(batch_frac)))
+                        client_frac = (
+                            (epoch + batch_frac) / max(1, args.local_epochs)
+                        )
+                        client_frac = max(0.0, min(1.0, client_frac))
+                        memory_sampler.update_context(
+                            round=_round,
+                            client=_cid,
+                            client_pos=_pos,
+                            client_count=_count,
+                            round_progress=max(
+                                0.0, min(1.0, (_pos + client_frac) / _count)
+                            ),
+                            local_epoch=epoch + 1,
+                            batch_progress=batch_frac,
+                        )
+
                 state, loss, scores, scorer_state = client.local_train(
                     global_state,
                     dispatch_masks[cid],
@@ -1476,7 +1869,36 @@ def main(argv=None):
                     round_idx=round_idx,
                     collect_module_scores=server.requires_client_scores,
                     sync_client_state=(args.client_state_mode == "sync"),
+                    progress_callback=progress_callback,
                 )
+                if memory_sampler is not None:
+                    memory_sampler.update_context(
+                        phase="train",
+                        round=round_idx,
+                        client=cid,
+                        client_pos=pos,
+                        client_count=client_count,
+                        round_progress=(pos + 1) / client_count,
+                        local_epoch=args.local_epochs,
+                        batch_progress=1.0,
+                        budget_bytes=client_budget,
+                        est_peak_bytes=est_peak,
+                    )
+                if use_cuda:
+                    _log_cuda_memory(
+                        round_idx,
+                        cid,
+                        budget_bytes=client_budget,
+                        est_peak_bytes=est_peak,
+                    )
+                if memory_sampler is not None:
+                    memory_sampler.update_context(
+                        phase="server",
+                        budget_bytes=None,
+                        est_peak_bytes=None,
+                    )
+                if use_cuda:
+                    torch.cuda.reset_peak_memory_stats()
                 local_states.append(state)
                 local_counts.append(client.n_samples)
                 local_losses.append(loss)
@@ -1554,6 +1976,14 @@ def main(argv=None):
                 if smoothed_loss is not None else ""
             )
             if should_eval:
+                if memory_sampler is not None:
+                    memory_sampler.update_context(
+                        phase="evaluate",
+                        budget_bytes=None,
+                        est_peak_bytes=None,
+                    )
+                if use_cuda:
+                    torch.cuda.reset_peak_memory_stats()
                 round_metrics = evaluate_global_model(args, server, data, use_cuda)
                 last_metrics = round_metrics
                 print(
@@ -1567,6 +1997,14 @@ def main(argv=None):
                     f"{smooth_str} selected={selected}",
                     flush=True,
                 )
+            if memory_sampler is not None:
+                memory_sampler.update_context(
+                    phase="idle",
+                    budget_bytes=None,
+                    est_peak_bytes=None,
+                )
+            if use_cuda:
+                torch.cuda.reset_peak_memory_stats()
             record_metrics(round_idx, last_loss, round_metrics)
             if (
                 save_dir
@@ -1627,6 +2065,10 @@ def main(argv=None):
             flush=True,
         )
     finally:
+        if memory_sampler is not None:
+            memory_sampler.stop()
+        if official_memory_enabled:
+            _stop_official_memory_history(save_dir)
         if metrics_fh is not None:
             metrics_fh.close()
 

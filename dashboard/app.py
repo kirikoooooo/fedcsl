@@ -26,7 +26,7 @@ import psutil
 import yaml
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -1440,6 +1440,410 @@ def api_training_finetune(body: FinetuneRequest) -> Dict[str, Any]:
     return launch_script(LaunchRequest(script="FedCSL_All.py", args=args))
 
 
+# ---- CSL 主线演示 ------------------------------------------------------------
+
+_CSL_DEMO: Optional[Any] = None
+
+
+def _import_csl_demo() -> Any:
+    global _CSL_DEMO
+    if _CSL_DEMO is not None:
+        return _CSL_DEMO
+    try:
+        from dashboard import csl_demo
+    except ImportError:
+        sys.path.insert(0, str(DASHBOARD_DIR))
+        import csl_demo  # type: ignore
+    _CSL_DEMO = csl_demo
+    return csl_demo
+
+
+def _csl_call(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    try:
+        return fn(*args, **kwargs)
+    except KeyError as exc:
+        raise HTTPException(404, f"not found: {exc.args[0] if exc.args else exc}")
+    except FileNotFoundError as exc:
+        raise HTTPException(404, f"not found: {exc}")
+    except (IndexError, ValueError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+class CslInferRequest(BaseModel):
+    dataset: str
+    checkpoint: str
+    index: int = 0
+    split: str = "test"
+
+
+class CslTrainRequest(BaseModel):
+    dataset: str = "HAR"
+    num_clients: int = 3
+    rounds: int = 1
+    partition: str = "dirichlet"
+    alpha: float = 0.1
+    local_epochs: int = 1
+    dist_measure: str = "mix"
+    value_algorithm: str = "moe_knapsack"
+    profile_path: Optional[str] = None
+    memory_budget_gb: Optional[float] = None
+    memory_budgets_gb: Optional[List[float]] = None
+    seed: int = 42
+    noisy_gating: bool = False
+    scorer_noise_scale: float = 1.0
+    eval_method: str = "linear"
+    eval_every: int = 1
+    device: str = "auto"
+
+
+@app.get("/api/csl/datasets")
+def api_csl_datasets() -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    return {"datasets": csl.list_datasets()}
+
+
+@app.get("/api/csl/dataset-meta")
+def api_csl_dataset_meta(dataset: str) -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    return _csl_call(csl.dataset_meta, dataset)
+
+
+@app.get("/api/csl/algorithms")
+def api_csl_algorithms() -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    return {"algorithms": csl.list_algorithms()}
+
+
+@app.get("/api/csl/profiles")
+def api_csl_profiles() -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    return {"profiles": csl.list_profiles()}
+
+
+@app.get("/api/csl/profile")
+def api_csl_profile(path: str) -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    return _csl_call(csl.get_profile, path)
+
+
+@app.get("/api/csl/mast-estimate")
+def api_csl_mast_estimate(
+    path: str,
+    budget_gb: Optional[float] = None,
+    algorithm: str = "large_memory_first",
+    active: Optional[str] = None,
+) -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    active_ids: Optional[List[int]] = None
+    if active is not None and active.strip():
+        try:
+            active_ids = [int(part.strip()) for part in active.split(",") if part.strip()]
+        except ValueError:
+            raise HTTPException(400, "active must be a comma-separated list of module indices")
+    return _csl_call(
+        csl.mast_estimate,
+        path,
+        budget_gb=budget_gb,
+        algorithm=algorithm,
+        active=active_ids,
+    )
+
+
+@app.get("/api/csl/checkpoints")
+def api_csl_checkpoints(
+    moe_only: bool = True,
+    infer_ready: bool = True,
+    dataset: Optional[str] = None,
+) -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    return {
+        "checkpoints": csl.list_checkpoints(
+            moe_only=moe_only,
+            infer_ready=infer_ready,
+            dataset=dataset,
+        )
+    }
+
+
+@app.get("/api/csl/checkpoint-meta")
+def api_csl_checkpoint_meta(path: str) -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    return _csl_call(csl.checkpoint_meta, path)
+
+
+@app.get("/api/csl/partition")
+def api_csl_partition(
+    dataset: str,
+    k: int = 3,
+    partition: str = "dirichlet",
+    alpha: float = 0.1,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    return _csl_call(
+        csl.partition_preview,
+        dataset,
+        k=k,
+        partition=partition,
+        alpha=alpha,
+        seed=seed,
+    )
+
+
+@app.get("/api/csl/sample")
+def api_csl_sample(dataset: str, index: int = 0, split: str = "test") -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    return _csl_call(csl.sample_waveform, dataset, index=index, split=split)
+
+
+@app.post("/api/csl/infer")
+def api_csl_infer(body: CslInferRequest) -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    try:
+        return _csl_call(
+            csl.infer_sample,
+            body.dataset,
+            body.checkpoint,
+            index=body.index,
+            split=body.split,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(500, f"CSL 推理失败: {exc}")
+
+
+@app.post("/api/csl/train")
+def api_csl_train(body: CslTrainRequest) -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    if body.partition not in ("dirichlet", "iid"):
+        raise HTTPException(400, "partition must be dirichlet or iid")
+    if not 2 <= int(body.num_clients) <= 50:
+        raise HTTPException(400, "num_clients must be in [2, 50]")
+    if not 1 <= int(body.rounds) <= 1000:
+        raise HTTPException(400, "rounds must be in [1, 1000]")
+    if not 1 <= int(body.local_epochs) <= 20:
+        raise HTTPException(400, "local_epochs must be in [1, 20]")
+    if body.partition == "dirichlet" and body.alpha <= 0:
+        raise HTTPException(400, "dirichlet alpha must be > 0")
+    if body.dist_measure not in ("mix", "euclidean", "cosine", "cross-correlation"):
+        raise HTTPException(400, "unsupported dist_measure")
+    if body.device not in ("auto", "cuda", "cpu"):
+        raise HTTPException(400, "device must be auto, cuda or cpu")
+    if body.eval_method not in ("linear", "svm", "both", "none"):
+        raise HTTPException(400, "unsupported eval_method")
+    if body.eval_every < 0 or body.eval_every > 1000:
+        raise HTTPException(400, "eval_every must be in [0, 1000]")
+
+    algos = {item["id"]: item for item in csl.list_algorithms()}
+    if body.value_algorithm not in algos:
+        raise HTTPException(400, f"unsupported value_algorithm: {body.value_algorithm}")
+    is_moe = algos[body.value_algorithm].get("kind") == "moe"
+    client_budgets: Optional[List[float]] = None
+    if body.memory_budgets_gb is not None:
+        client_budgets = [float(value) for value in body.memory_budgets_gb]
+        if len(client_budgets) != int(body.num_clients):
+            raise HTTPException(
+                400,
+                f"memory_budgets_gb must contain {int(body.num_clients)} values",
+            )
+        if any(value <= 0 for value in client_budgets):
+            raise HTTPException(400, "memory_budgets_gb values must be > 0")
+    if is_moe and client_budgets is None and body.memory_budget_gb is None:
+        raise HTTPException(400, "MoE 算法必须设置显存预算（GB）")
+    if client_budgets is None and body.memory_budget_gb is not None and body.memory_budget_gb <= 0:
+        raise HTTPException(400, "memory_budget_gb must be > 0")
+    if body.scorer_noise_scale <= 0:
+        raise HTTPException(400, "scorer_noise_scale must be > 0")
+
+    dataset_info = _csl_call(csl.resolve_dataset, body.dataset)
+    profile_path = (body.profile_path or "").strip().replace("\\", "/") or None
+    if profile_path:
+        _csl_call(csl.get_profile, profile_path)
+
+    safe_ds = re.sub(r"[^A-Za-z0-9_.-]+", "_", body.dataset)
+    safe_algo = re.sub(r"[^A-Za-z0-9_.-]+", "_", body.value_algorithm)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    save_dir = (
+        f"CSL/log/dashboard_runs/{safe_ds}_{safe_algo}_{stamp}_{uuid.uuid4().hex[:6]}"
+    )
+    args = [
+        body.dataset,
+        "--dataset-path", str(dataset_info["dataset_path"]),
+        "--num-clients", str(int(body.num_clients)),
+        "--rounds", str(int(body.rounds)),
+        "--local-epochs", str(int(body.local_epochs)),
+        "--partition", body.partition,
+        "--dirichlet-alpha", f"{float(body.alpha):.10g}",
+        "--dist-measure", body.dist_measure,
+        "--value-algorithm", body.value_algorithm,
+        "--lr", "0.01",
+        "--batch-size", "8",
+        "--seed", str(int(body.seed)),
+        "--eval-method", body.eval_method,
+        "--eval-every", str(int(body.eval_every)),
+        "--device", body.device,
+        "--save-dir", save_dir,
+    ]
+    if client_budgets is not None:
+        args += [
+            "--memory-budget",
+            ",".join(f"{value:.12g}" for value in client_budgets),
+        ]
+    elif body.memory_budget_gb is not None:
+        args += ["--memory-budget", f"{float(body.memory_budget_gb):.12g}"]
+    if profile_path:
+        args += ["--memory-profile-json", profile_path]
+    if body.noisy_gating:
+        args += [
+            "--scorer-noisy-gating",
+            "--scorer-noise-scale", f"{float(body.scorer_noise_scale):.8g}",
+        ]
+
+    run = launch_script(LaunchRequest(script="CSL/fedavg_train.py", args=args))
+    run["save_dir"] = save_dir
+    return run
+
+
+def _run_process_info(run: Dict[str, Any], gpu: Dict[str, Any]) -> Dict[str, Any]:
+    pid = run.get("pid")
+    pids = set()
+    if pid:
+        try:
+            pids.add(int(pid))
+        except (TypeError, ValueError):
+            pass
+    if pid and _pid_alive(int(pid)):
+        try:
+            pids.update(child.pid for child in psutil.Process(int(pid)).children(recursive=True))
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    rss_mb = 0.0
+    cpu_percent = 0.0
+    for proc_pid in pids:
+        try:
+            proc = psutil.Process(proc_pid)
+            rss_mb += proc.memory_info().rss / (1024 ** 2)
+            cpu_percent += proc.cpu_percent(interval=None)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    matched: List[Dict[str, Any]] = []
+    for gpu_info in gpu.get("gpus") or []:
+        for proc in gpu_info.get("processes") or []:
+            if proc.get("pid") in pids:
+                matched.append({**proc, "gpu_index": gpu_info.get("index")})
+    return {
+        "pids": sorted(pids),
+        "rss_mb": round(rss_mb, 2),
+        "cpu_percent": round(cpu_percent, 2),
+        "gpu_processes": matched,
+        "gpu_memory_mb": round(sum(float(p.get("mem_mb") or 0) for p in matched), 2),
+    }
+
+
+def _run_save_dir(run: Dict[str, Any]) -> Path:
+    args = list(run.get("args") or [])
+    raw = None
+    for idx, item in enumerate(args):
+        if item == "--save-dir" and idx + 1 < len(args):
+            raw = str(args[idx + 1])
+            break
+        if str(item).startswith("--save-dir="):
+            raw = str(item).split("=", 1)[1]
+            break
+    if not raw:
+        raise HTTPException(404, "run has no saved artifacts")
+    return _safe_under(PROJECT_ROOT, PROJECT_ROOT / raw)
+
+
+@app.get("/api/csl/run/{run_id}/memory-viz")
+def api_csl_run_memory_viz(run_id: str):
+    runs = _load_runs()
+    run = next((r for r in runs if r.get("id") == run_id), None)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    path = _safe_under(PROJECT_ROOT, _run_save_dir(run) / "memory_viz.html")
+    if not path.is_file():
+        raise HTTPException(404, "official memory visualization not ready")
+    html = path.read_text(encoding="utf-8")
+    html = re.sub(
+        r'https://cdn\.jsdelivr\.net/gh/pytorch/pytorch@[^"]+'
+        r'/torch/utils/viz/MemoryViz\.js',
+        "/static/vendor/memoryviz/MemoryViz.js",
+        html,
+    )
+    d3_tag = '<script src="/static/vendor/memoryviz/d3.min.js"></script>\n'
+    if "/static/vendor/memoryviz/d3.min.js" not in html:
+        marker = '<script type="module">'
+        if marker in html:
+            html = html.replace(marker, d3_tag + marker, 1)
+        else:
+            html = d3_tag + html
+    return HTMLResponse(content=html, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/csl/run/{run_id}/memory-snapshot")
+def api_csl_run_memory_snapshot(run_id: str):
+    runs = _load_runs()
+    run = next((r for r in runs if r.get("id") == run_id), None)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    path = _safe_under(PROJECT_ROOT, _run_save_dir(run) / "memory_snapshot.pickle")
+    if not path.is_file():
+        raise HTTPException(404, "official memory snapshot not ready")
+    return FileResponse(
+        str(path),
+        media_type="application/octet-stream",
+        filename="memory_snapshot.pickle",
+    )
+
+
+@app.get("/api/csl/run/{run_id}/memory-profile")
+def api_csl_run_memory_profile(run_id: str) -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    runs = _load_runs()
+    run = next((r for r in runs if r.get("id") == run_id), None)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    return _csl_call(csl.load_official_memory_profile, str(_run_save_dir(run)))
+
+
+@app.get("/api/csl/run/{run_id}/state")
+def api_csl_run_state(run_id: str, tail: int = 8000) -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    runs = _load_runs()
+    run = next((r for r in runs if r.get("id") == run_id), None)
+    if run is None:
+        raise HTTPException(404, "run not found")
+    previous_status = run.get("status")
+    _refresh_run_status(run)
+    if run.get("status") != previous_status:
+        _save_runs(runs)
+    tail = max(200, min(int(tail), 20000))
+    log_text = tail_log(run_id, tail=tail)
+    parsed = csl.parse_training_log(run, log_text)
+    gpu = gpu_snapshot()
+    return {
+        "run": run,
+        "parsed": parsed,
+        "gpu": gpu,
+        "run_memory": _run_process_info(run, gpu),
+        "log_tail": "\n".join(log_text.splitlines()[-800:]),
+    }
+
+
+@app.get("/api/csl/training-logs")
+def api_csl_training_logs(moe_only: bool = True, limit: int = 40) -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    return {"logs": csl.list_training_logs(moe_only=moe_only, limit=limit)}
+
+
+@app.get("/api/csl/training-log-state")
+def api_csl_training_log_state(path: str, tail: int = 4000) -> Dict[str, Any]:
+    csl = _import_csl_demo()
+    return _csl_call(csl.training_log_state, path, tail_lines=tail)
+
+
 # 静态前端
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -1447,10 +1851,24 @@ if STATIC_DIR.exists():
 
 @app.get("/")
 def index() -> FileResponse:
-    idx = STATIC_DIR / "index.html"
+    idx = STATIC_DIR / "index.csl.html"
+    if not idx.exists():
+        idx = STATIC_DIR / "index.html"
     if not idx.exists():
         raise HTTPException(404, "index.html missing")
     # 前端迭代频繁，禁止浏览器缓存旧版页面（否则下拉框等新逻辑不生效）
+    return FileResponse(
+        str(idx),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
+
+
+@app.get("/paperflow")
+def paperflow_index() -> FileResponse:
+    """保留上一版 paperflow 控制台，便于对照旧演示页。"""
+    idx = STATIC_DIR / "index.html"
+    if not idx.exists():
+        raise HTTPException(404, "index.html missing")
     return FileResponse(
         str(idx),
         headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},

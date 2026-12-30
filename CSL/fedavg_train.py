@@ -38,6 +38,8 @@ code in this directory with standard federated averaging:
   budget; an overflowing module is skipped and lower-ranked feasible modules
   are still considered.  Magnitudes come from the full global model, so a
   module pruned last round is scored with its historical weight.
+  ``dynamic_magnitude_knapsack`` is the same packer.  The deprecated
+  ``dynamic_magnitude_topk`` peel rule is kept only to reproduce earlier runs.
 """
 
 import argparse
@@ -85,10 +87,15 @@ from random_pruning import PRUNING_ALGORITHMS as RANDOM_PRUNING_ALGORITHMS
 from moe_scorer import (
     DEFAULT_UTILITY,
     PRUNING_ALGORITHMS as MOE_PRUNING_ALGORITHMS,
+    JointScorerOptimizer,
     MoELinearModuleScorer,
+    attach_joint_scorer,
+    detach_joint_scorer,
     fedavg_scorer_states,
+    module_feature_layout,
     score_series,
     train_scorer_on_utilities,
+    weight_module_features,
 )
 from magnitude_pruning import PRUNING_ALGORITHMS as MAGNITUDE_PRUNING_ALGORITHMS
 
@@ -502,9 +509,16 @@ class FedAvgClient:
 
     def __init__(self, client_id, X, y, csl, lr, momentum, weight_decay,
                  persistent_optimizer=False, moe_scorer=None, scorer_lr=0.1,
-                 scorer_epochs=5, scorer_entropy_weight=0.01):
+                 scorer_epochs=5, scorer_entropy_weight=0.01,
+                 scorer_joint=False, scorer_temperature=1.0,
+                 scorer_raw_input=False, raw_X=None):
         self.client_id = int(client_id)
         self.X = torch.as_tensor(X, dtype=torch.float32).contiguous()
+        self.raw_X = (
+            torch.as_tensor(raw_X, dtype=torch.float32).contiguous()
+            if raw_X is not None else None
+        )
+        self.scorer_raw_input = bool(scorer_raw_input)
         self.y = np.asarray(y)
         self.n_samples = int(self.X.shape[0])
         self.csl = csl
@@ -518,6 +532,8 @@ class FedAvgClient:
         self.scorer_lr = float(scorer_lr)
         self.scorer_epochs = int(scorer_epochs)
         self.scorer_entropy_weight = float(scorer_entropy_weight)
+        self.scorer_joint = bool(scorer_joint)
+        self.scorer_temperature = float(scorer_temperature)
         self._scorer_optimizer = None
         n_modules = (
             int(moe_scorer.n_modules)
@@ -535,9 +551,14 @@ class FedAvgClient:
         """Score every distance module with the local MoE scorer."""
         if self.moe_scorer is None:
             return {}
+        X_score = (
+            self.raw_X
+            if (self.scorer_raw_input and self.raw_X is not None)
+            else self.X
+        )
         return score_series(
             self.moe_scorer,
-            self.X,
+            X_score,
             batch_size=batch_size,
             device=self._model_device(),
         )
@@ -612,6 +633,38 @@ class FedAvgClient:
                 momentum=self.momentum,
                 weight_decay=self.weight_decay,
             )
+        joint_attached = False
+        if self.scorer_joint:
+            if self.moe_scorer is None:
+                raise RuntimeError("scorer_joint requires a local MoE scorer")
+            if self._scorer_optimizer is None:
+                self._scorer_optimizer = optim.SGD(
+                    self.moe_scorer.parameters(),
+                    lr=self.scorer_lr,
+                    momentum=0.0,
+                    weight_decay=0.0,
+                )
+            self.moe_scorer.train()
+            raw_features = None
+            raw_series = None
+            if self.scorer_raw_input and self.raw_X is not None:
+                device = self._model_device()
+                if getattr(self.moe_scorer, "feature_mode", "meanstd") == "cnn":
+                    raw_series = self.raw_X.to(device=device, dtype=torch.float32)
+                else:
+                    with torch.no_grad():
+                        raw_features = self.moe_scorer.prepare_features(
+                            self.raw_X.to(device=device, dtype=torch.float32)
+                        )
+            attach_joint_scorer(
+                self.csl.model,
+                self.moe_scorer,
+                temperature=self.scorer_temperature,
+                raw_features=raw_features,
+                raw_series=raw_series,
+            )
+            joint_attached = True
+            optimizer = JointScorerOptimizer(optimizer, self._scorer_optimizer)
         self.csl.set_optimizer(optimizer)
 
         # Optional per-module loss-gradient score: accumulate squared gradient
@@ -649,6 +702,8 @@ class FedAvgClient:
         finally:
             for handle in handles:
                 handle.remove()
+            if joint_attached:
+                detach_joint_scorer(self.csl.model)
 
         mean_loss = (
             float(np.mean([float(entry[0]) for entry in losses]))
@@ -662,16 +717,25 @@ class FedAvgClient:
                 local_scores[int(slot)] = float(torch.sqrt(sq / n_batches).item())
         if self.moe_scorer is not None:
             self._update_module_utilities(local_scores, active_modules)
-            scorer_loss = self.train_local_scorer(
-                batch_size=effective_batch_size,
-            )
-            print(
-                f"[moe_scorer] round={round_idx} client={self.client_id} "
-                f"scorer_loss={scorer_loss:.4f} "
-                f"utilities="
-                f"{ {int(k): round(float(v), 4) for k, v in sorted(self.module_utilities.items())} }",
-                flush=True,
-            )
+            if self.scorer_joint:
+                print(
+                    f"[moe_scorer] round={round_idx} client={self.client_id} "
+                    f"joint=1 "
+                    f"utilities="
+                    f"{ {int(k): round(float(v), 4) for k, v in sorted(self.module_utilities.items())} }",
+                    flush=True,
+                )
+            else:
+                scorer_loss = self.train_local_scorer(
+                    batch_size=effective_batch_size,
+                )
+                print(
+                    f"[moe_scorer] round={round_idx} client={self.client_id} "
+                    f"scorer_loss={scorer_loss:.4f} "
+                    f"utilities="
+                    f"{ {int(k): round(float(v), 4) for k, v in sorted(self.module_utilities.items())} }",
+                    flush=True,
+                )
         state_dict = {
             k: v.detach().clone() for k, v in self.csl.model.state_dict().items()
         }
@@ -768,7 +832,11 @@ class FedAvgServer:
             kwargs = {}
             if value_algorithm in ("random", "random_static"):
                 kwargs["seed"] = self.seed
-            elif value_algorithm == "dynamic_magnitude":
+            elif value_algorithm in (
+                "dynamic_magnitude",
+                "dynamic_magnitude_knapsack",
+                "dynamic_magnitude_topk",
+            ):
                 kwargs["seed"] = self.seed
                 kwargs["model"] = self.model
                 kwargs["module_owner_map"] = self.module_owner_map
@@ -1048,23 +1116,7 @@ def svm_eval(x_train, x_test, y_train, y_test, c_grid=None):
     )
 
 
-def evaluate_global_model(args, server, data, use_cuda):
-    X_train, y_train, X_test, y_test = data
-    eval_batch_size = max(1, int(getattr(args, "eval_batch_size", 16)))
-    # Global eval never enables the client-local sparse MoE scorer: the
-    # aggregated encoder runs with every distance module active.
-    if server.profile is not None:
-        apply_active_modules(
-            server.model,
-            [stat.module.index for stat in server.profile.stats],
-        )
-    transformation = server.transform(
-        X_train, result_type="numpy", normalize=True, batch_size=eval_batch_size
-    )
-    transformation_test = server.transform(
-        X_test, result_type="numpy", normalize=True, batch_size=eval_batch_size
-    )
-
+def _probe_metrics(args, transformation, transformation_test, y_train, y_test, use_cuda):
     # Same preprocessing as CSL UEA.py and the parent project evaluation.
     scaler = RobustScaler()
     transformation = scaler.fit_transform(transformation)
@@ -1103,6 +1155,110 @@ def evaluate_global_model(args, server, data, use_cuda):
     return metrics
 
 
+def _per_sample_scorer_logits(scorer, X, batch_size=64):
+    scorer.eval()
+    X_t = torch.as_tensor(np.asarray(X), dtype=torch.float32)
+    out = []
+    with torch.no_grad():
+        for start in range(0, int(X_t.shape[0]), int(batch_size)):
+            xb = X_t[start:start + int(batch_size)]
+            out.append(scorer(xb, apply_noise=False).cpu())
+    return torch.cat(out, dim=0)
+
+
+def _joint_weighted_features(args, server, X_train, X_test, raw_data, eval_batch_size):
+    """Return (train_features, test_features) weighted by the aggregated MoE scorer.
+
+    Matches joint training: module slices are scaled by
+    ``M * softmax(logits / T)`` then L2-normalized.  Scorer input uses raw
+    series when --scorer-raw-input was used in training, otherwise the
+    z-normalized series.  Official noisy gating is off at inference.
+    """
+    if not getattr(args, "scorer_joint", False):
+        return None
+    if server.aggregated_scorer_state is None:
+        return None
+    layout = module_feature_layout(server.model)
+    in_channels = int(np.asarray(X_train).shape[1])
+    feature_mode = str(getattr(args, "scorer_feature_mode", "meanstd")).lower()
+    scorer = MoELinearModuleScorer(
+        in_channels=in_channels,
+        n_modules=len(layout),
+        noisy_gating=bool(getattr(args, "scorer_noisy_gating", False)),
+        noise_epsilon=float(getattr(args, "scorer_noise_epsilon", 1e-2)),
+        noise_scale=float(getattr(args, "scorer_noise_scale", 1.0)),
+        feature_mode=feature_mode,
+        series_length=(int(np.asarray(X_train).shape[2]) if feature_mode == "flatten" else None),
+    )
+    scorer.load_state_dict(server.aggregated_scorer_state)
+    scorer.eval()
+
+    feat_train = server.transform(
+        X_train, result_type="tensor", normalize=False, batch_size=eval_batch_size
+    ).float().cpu()
+    feat_test = server.transform(
+        X_test, result_type="tensor", normalize=False, batch_size=eval_batch_size
+    ).float().cpu()
+    if getattr(args, "scorer_raw_input", False):
+        if raw_data is None:
+            raise RuntimeError("--scorer-raw-input weighted eval requires raw evaluation data")
+        scorer_train_in, scorer_test_in = raw_data
+    else:
+        scorer_train_in, scorer_test_in = X_train, X_test
+    logits_train = _per_sample_scorer_logits(scorer, scorer_train_in)
+    logits_test = _per_sample_scorer_logits(scorer, scorer_test_in)
+    temperature = float(getattr(args, "scorer_temperature", 1.0))
+    weighted_train = weight_module_features(
+        feat_train, logits_train, layout, temperature=temperature
+    )
+    weighted_test = weight_module_features(
+        feat_test, logits_test, layout, temperature=temperature
+    )
+    weighted_train = nn.functional.normalize(weighted_train, dim=1).numpy()
+    weighted_test = nn.functional.normalize(weighted_test, dim=1).numpy()
+    return weighted_train, weighted_test
+
+
+def evaluate_global_model(args, server, data, use_cuda, raw_data=None):
+    X_train, y_train, X_test, y_test = data
+    eval_batch_size = max(1, int(getattr(args, "eval_batch_size", 16)))
+    # Global eval enables all distance modules.  For joint MoE, if an
+    # aggregated scorer exists, evaluation features use the same softmax
+    # module weighting as joint training; equal-weight metrics are kept
+    # alongside under *_equal columns.
+    if server.profile is not None:
+        apply_active_modules(
+            server.model,
+            [stat.module.index for stat in server.profile.stats],
+        )
+    transformation = server.transform(
+        X_train, result_type="numpy", normalize=True, batch_size=eval_batch_size
+    )
+    transformation_test = server.transform(
+        X_test, result_type="numpy", normalize=True, batch_size=eval_batch_size
+    )
+    equal_metrics = _probe_metrics(
+        args, transformation, transformation_test, y_train, y_test, use_cuda
+    )
+    weighted = _joint_weighted_features(
+        args, server, X_train, X_test, raw_data, eval_batch_size
+    )
+    if weighted is None:
+        metrics = equal_metrics
+        if getattr(args, "scorer_joint", False):
+            metrics["weighted_eval"] = 0
+        return metrics
+    weighted_train, weighted_test = weighted
+    weighted_metrics = _probe_metrics(
+        args, weighted_train, weighted_test, y_train, y_test, use_cuda
+    )
+    metrics = dict(weighted_metrics)
+    for key, value in equal_metrics.items():
+        metrics[f"{key}_equal"] = value
+    metrics["weighted_eval"] = 1
+    return metrics
+
+
 def format_metrics(metrics):
     if not metrics:
         return "eval=skipped"
@@ -1121,6 +1277,11 @@ def format_metrics(metrics):
             f"svm train={metrics['svm_train_acc']:.4f} "
             f"test={metrics['svm_test_acc']:.4f}"
         )
+    if "weighted_eval" in metrics:
+        extra = f"weighted_eval={int(metrics['weighted_eval'])}"
+        if "linear_test_acc_equal" in metrics:
+            extra += f" equal_test_acc={metrics['linear_test_acc_equal']:.4f}"
+        parts.append(extra)
     return " | ".join(parts)
 
 
@@ -1337,6 +1498,25 @@ def parse_args(argv=None):
                         help="SGD learning rate of the client-local MoE linear scorer")
     parser.add_argument("--scorer-epochs", dest="scorer_epochs", default=5, type=int,
                         help="local epochs used to fit the MoE scorer after each CSL update")
+    parser.add_argument("--scorer-joint", dest="scorer_joint",
+                        action="store_true",
+                        help="jointly train the MoE scorer by weighting module "
+                             "features with softmax scores during local CSL; "
+                             "skips the separate utility regression")
+    parser.add_argument("--scorer-temperature", dest="scorer_temperature",
+                        default=1.0, type=float,
+                        help="softmax temperature for joint MoE feature weighting")
+    parser.add_argument("--scorer-raw-input", dest="scorer_raw_input",
+                        action="store_true",
+                        help="joint MoE: feed pooled mean/std of raw (not "
+                             "z-normalized) series to the scorer; encoder still "
+                             "receives z-normalized series")
+    parser.add_argument("--scorer-feature-mode", dest="scorer_feature_mode",
+                        default="meanstd", choices=["meanstd", "flatten", "cnn"],
+                        help="MoE scorer input features: meanstd = pooled channel "
+                             "mean/std (2*C); flatten = flattened C*T series vector "
+                             "passed through Linear; cnn = small 1D CNN + adaptive "
+                             "average pooling + Linear")
     parser.add_argument("--scorer-entropy-weight", dest="scorer_entropy_weight",
                         default=0.01, type=float,
                         help="entropy bonus weight when fitting the MoE scorer")
@@ -1473,6 +1653,21 @@ def main(argv=None):
         raise ValueError("--scorer-noise-scale must be > 0")
     if args.scorer_noisy_gating and args.value_algorithm not in ("moe_knapsack", "moe_topk"):
         raise ValueError("--scorer-noisy-gating requires --value-algorithm moe_knapsack or moe_topk")
+    if args.scorer_joint and args.value_algorithm not in ("moe_knapsack", "moe_topk"):
+        raise ValueError("--scorer-joint requires --value-algorithm moe_knapsack or moe_topk")
+    if args.scorer_temperature <= 0:
+        raise ValueError("--scorer-temperature must be > 0")
+    if args.scorer_raw_input and not args.scorer_joint:
+        raise ValueError("--scorer-raw-input requires --scorer-joint")
+    if (
+        args.scorer_feature_mode == "flatten"
+        and args.scorer_joint
+        and not args.scorer_raw_input
+    ):
+        raise ValueError(
+            "--scorer-feature-mode flatten with --scorer-joint requires "
+            "--scorer-raw-input (augmented batches change series length)"
+        )
     if args.value_algorithm in ("moe_knapsack", "moe_topk") and args.memory_budget is None:
         raise ValueError(f"--value-algorithm {args.value_algorithm} requires --memory-budget")
 
@@ -1482,6 +1677,8 @@ def main(argv=None):
     X_train, y_train, X_test, y_test = TSC_multivariate_data_loader(
         args.dataset_path, args.dataset
     )
+    X_train_raw = np.asarray(X_train, dtype=np.float32).copy()
+    X_test_raw = np.asarray(X_test, dtype=np.float32).copy()
     X_train = z_normalize(X_train).astype(np.float32)
     X_test = z_normalize(X_test).astype(np.float32)
 
@@ -1492,6 +1689,12 @@ def main(argv=None):
         ).swapaxes(-1, -2).astype(np.float32)
         X_test = tsaug.Resize(size=args.resize, seed=reset_seed).augment(
             X_test.swapaxes(-1, -2)
+        ).swapaxes(-1, -2).astype(np.float32)
+        X_train_raw = tsaug.Resize(size=args.resize, seed=reset_seed).augment(
+            X_train_raw.swapaxes(-1, -2)
+        ).swapaxes(-1, -2).astype(np.float32)
+        X_test_raw = tsaug.Resize(size=args.resize, seed=reset_seed).augment(
+            X_test_raw.swapaxes(-1, -2)
         ).swapaxes(-1, -2).astype(np.float32)
 
     num_classes = int(len(set(y_train.tolist())))
@@ -1594,7 +1797,11 @@ def main(argv=None):
             f"global_sparse_scorer=off "
             f"noisy_gating={bool(args.scorer_noisy_gating)} "
             f"noise_epsilon={args.scorer_noise_epsilon} "
-            f"noise_scale={args.scorer_noise_scale}",
+            f"noise_scale={args.scorer_noise_scale} "
+            f"joint={bool(args.scorer_joint)} "
+            f"temperature={args.scorer_temperature} "
+            f"raw_input={bool(args.scorer_raw_input)} "
+            f"feature_mode={args.scorer_feature_mode}",
             flush=True,
         )
 
@@ -1607,6 +1814,8 @@ def main(argv=None):
             noisy_gating=bool(args.scorer_noisy_gating),
             noise_epsilon=float(args.scorer_noise_epsilon),
             noise_scale=float(args.scorer_noise_scale),
+            feature_mode=str(args.scorer_feature_mode),
+            series_length=(int(len_ts) if args.scorer_feature_mode == "flatten" else None),
         )
         if use_cuda:
             scorer = scorer.cuda()
@@ -1626,6 +1835,10 @@ def main(argv=None):
             scorer_lr=args.scorer_lr,
             scorer_epochs=args.scorer_epochs,
             scorer_entropy_weight=args.scorer_entropy_weight,
+            scorer_joint=bool(args.scorer_joint),
+            scorer_temperature=float(args.scorer_temperature),
+            scorer_raw_input=bool(args.scorer_raw_input),
+            raw_X=(X_train_raw[idcs] if args.scorer_raw_input else None),
         )
         for cid, idcs in enumerate(partitions)
     ]
@@ -1683,6 +1896,19 @@ def main(argv=None):
         "linear_test_map",
         "svm_train_acc",
         "svm_test_acc",
+        "weighted_eval",
+        "linear_train_acc_equal",
+        "linear_test_acc_equal",
+        "linear_train_auc_roc_equal",
+        "linear_test_auc_roc_equal",
+        "linear_train_f1_equal",
+        "linear_test_f1_equal",
+        "linear_train_auc_pr_equal",
+        "linear_test_auc_pr_equal",
+        "linear_train_map_equal",
+        "linear_test_map_equal",
+        "svm_train_acc_equal",
+        "svm_test_acc_equal",
     ]
     if save_dir:
         os.makedirs(save_dir, exist_ok=True)
@@ -1711,6 +1937,7 @@ def main(argv=None):
             metrics_fh.flush()
 
     data = (X_train, y_train, X_test, y_test)
+    raw_data = (X_train_raw, X_test_raw)
     last_metrics = {}
     last_loss = float("nan")
     loss_history = []
@@ -1732,7 +1959,7 @@ def main(argv=None):
         # Initial evaluation (round 0), mirroring standalone UEA.py epoch 0.
         round0_linear_acc = None
         if args.eval_method != "none" and args.start_round == 1:
-            last_metrics = evaluate_global_model(args, server, data, use_cuda)
+            last_metrics = evaluate_global_model(args, server, data, use_cuda, raw_data=raw_data)
             print(f"[eval round 0] {format_metrics(last_metrics)}", flush=True)
             record_metrics(0, "", last_metrics)
             if "linear_test_acc" in last_metrics:
@@ -1984,7 +2211,7 @@ def main(argv=None):
                     )
                 if use_cuda:
                     torch.cuda.reset_peak_memory_stats()
-                round_metrics = evaluate_global_model(args, server, data, use_cuda)
+                round_metrics = evaluate_global_model(args, server, data, use_cuda, raw_data=raw_data)
                 last_metrics = round_metrics
                 print(
                     f"[round {round_idx}/{args.rounds}] avg_loss={last_loss:.4f}"

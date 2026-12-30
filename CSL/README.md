@@ -82,7 +82,10 @@ Use `-h` or `--help` option for the detailed messages of the other options, such
   client's active module set for all later rounds),
   `dynamic_magnitude` (round 1 uses `random`; later rounds pack modules as a
   0-1 knapsack with RMS weight magnitude as value and solo MAST memory cost as
-  weight, and skip any slot whose addition would exceed the budget),
+  weight, and skip any slot whose addition would exceed the budget;
+  `dynamic_magnitude_knapsack` is the same packer; deprecated
+  `dynamic_magnitude_topk` peels the lowest-magnitude modules until the budget
+  fits),
   `moe_knapsack` (client-local MoE linear scorer in front of the
   shapelet encoder: 24 mix-module logits become knapsack values under the
   memory budget; scorers are FedAvg-aggregated but **not** redispatched, and

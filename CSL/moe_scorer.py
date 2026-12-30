@@ -45,7 +45,7 @@ Official intensity is ``noise_scale = 1``.
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 import numpy as np
 import torch
@@ -62,7 +62,13 @@ OFFICIAL_NOISE_SCALE = 1.0
 
 
 class MoELinearModuleScorer(nn.Module):
-    """Linear MoE gate: pooled series features -> one logit per distance module."""
+    """Linear MoE gate: series features -> one logit per distance module.
+
+    ``feature_mode='meanstd'`` uses pooled channel mean/std (2*C);
+    ``feature_mode='flatten'`` uses a flattened (C*T) vector + Linear;
+    ``feature_mode='cnn'`` uses a small 1D CNN + adaptive average pooling
+    (feature dim 16) + Linear.
+    """
 
     def __init__(
         self,
@@ -72,6 +78,8 @@ class MoELinearModuleScorer(nn.Module):
         noisy_gating: bool = False,
         noise_epsilon: float = OFFICIAL_NOISE_EPSILON,
         noise_scale: float = OFFICIAL_NOISE_SCALE,
+        feature_mode: str = "meanstd",
+        series_length: Optional[int] = None,
     ):
         super().__init__()
         if int(in_channels) < 1:
@@ -84,7 +92,34 @@ class MoELinearModuleScorer(nn.Module):
             raise ValueError(f"noise_scale must be > 0, got {noise_scale}")
         self.in_channels = int(in_channels)
         self.n_modules = int(n_modules)
-        self.feature_dim = 2 * self.in_channels
+        feature_mode = str(feature_mode).lower()
+        if feature_mode not in ("meanstd", "flatten", "cnn"):
+            raise ValueError(
+                "feature_mode must be 'meanstd', 'flatten' or 'cnn', "
+                f"got {feature_mode!r}"
+            )
+        self.cnn = None
+        if feature_mode == "flatten":
+            if series_length is None or int(series_length) < 1:
+                raise ValueError("flatten feature_mode requires positive series_length")
+            self.series_length = int(series_length)
+            self.feature_dim = self.in_channels * self.series_length
+        elif feature_mode == "cnn":
+            self.series_length = None
+            self.cnn_hidden = 16
+            self.feature_dim = int(self.cnn_hidden)
+            self.cnn = nn.Sequential(
+                nn.Conv1d(self.in_channels, self.cnn_hidden, kernel_size=3, padding=1),
+                nn.ReLU(),
+                nn.Conv1d(self.cnn_hidden, self.cnn_hidden, kernel_size=3, padding=1),
+                nn.ReLU(),
+                nn.AdaptiveAvgPool1d(1),
+                nn.Flatten(),
+            )
+        else:
+            self.series_length = None
+            self.feature_dim = 2 * int(in_channels)
+        self.feature_mode = feature_mode
         self.noisy_gating = bool(noisy_gating)
         self.noise_epsilon = float(noise_epsilon)
         self.noise_scale = float(noise_scale)
@@ -109,6 +144,29 @@ class MoELinearModuleScorer(nn.Module):
         std = x.std(dim=-1, unbiased=False)
         return torch.cat([mean, std], dim=-1)
 
+    def prepare_features(self, x: torch.Tensor) -> torch.Tensor:
+        """Map raw series batch to scorer input features.
+
+        ``meanstd``: pooled channel mean/std (2*C).
+        ``flatten``: flattened (C*T) time series vector for a Linear gate.
+        """
+        if self.feature_mode in ("flatten", "cnn"):
+            if x.dim() != 3:
+                raise ValueError(f"expected series tensor (B, C, T), got {tuple(x.shape)}")
+            if int(x.shape[1]) != self.in_channels:
+                raise ValueError(
+                    f"scorer in_channels={self.in_channels} != input channels={int(x.shape[1])}"
+                )
+            if self.feature_mode == "flatten":
+                if int(x.shape[2]) != int(self.series_length or 0):
+                    raise ValueError(
+                        f"flatten scorer expected series_length={self.series_length}, "
+                        f"got {int(x.shape[2])}"
+                    )
+                return x.reshape(int(x.shape[0]), -1).contiguous()
+            return self.cnn(x)
+        return self.pool_features(x)
+
     def noise_stddev(self, features: torch.Tensor) -> torch.Tensor:
         """Official learned noise scale: Softplus(x W_noise) + noise_epsilon."""
         if self.noise_linear is None:
@@ -116,18 +174,13 @@ class MoELinearModuleScorer(nn.Module):
         raw_noise_stddev = self.noise_linear(features)
         return F.softplus(raw_noise_stddev) + self.noise_epsilon
 
-    def forward(
+    def forward_from_features(
         self,
-        x: torch.Tensor,
+        features: torch.Tensor,
         *,
         apply_noise: Optional[bool] = None,
     ) -> torch.Tensor:
-        """Return logits of shape ``(B, n_modules)``.
-
-        ``apply_noise=None`` follows the official rule: add learned Gaussian
-        noise only when ``noisy_gating`` is on and the module is in train mode.
-        """
-        features = self.pool_features(x)
+        """Return logits from precomputed pooled mean/std features."""
         clean_logits = self.linear(features)
         if apply_noise is None:
             apply_noise = bool(self.noisy_gating and self.training)
@@ -140,6 +193,20 @@ class MoELinearModuleScorer(nn.Module):
             clean_logits
             + self.noise_scale * torch.randn_like(clean_logits) * noise_stddev
         )
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        *,
+        apply_noise: Optional[bool] = None,
+    ) -> torch.Tensor:
+        """Return logits of shape ``(B, n_modules)``.
+
+        ``apply_noise=None`` follows the official rule: add learned Gaussian
+        noise only when ``noisy_gating`` is on and the module is in train mode.
+        """
+        features = self.prepare_features(x)
+        return self.forward_from_features(features, apply_noise=apply_noise)
 
 
 def logits_to_score_dict(logits: torch.Tensor) -> Dict[ModuleIndex, float]:
@@ -264,6 +331,172 @@ def train_scorer_on_utilities(
             optimizer.step()
             losses.append(float(loss.detach().cpu()))
     return float(np.mean(losses)) if losses else float("nan")
+
+
+def module_feature_layout(model) -> List[Tuple[int, int]]:
+    """Return ``(slot, width)`` in the encoder flatten order."""
+    from blocks import LearningShapeletsModelMixDistances, ShapeletsDistBlocks
+
+    if isinstance(model, LearningShapeletsModelMixDistances):
+        n_lengths = len(model.shapelets_size_and_len)
+        layout: List[Tuple[int, int]] = []
+        containers = (
+            model.shapelets_euclidean,
+            model.shapelets_cosine,
+            model.shapelets_cross_correlation,
+        )
+        for length_i in range(n_lengths):
+            for dist_i, container in enumerate(containers):
+                block = container.blocks[length_i]
+                slot = dist_i * n_lengths + length_i
+                layout.append((int(slot), int(block.num_shapelets)))
+        return layout
+
+    containers = [
+        module for module in model.modules() if isinstance(module, ShapeletsDistBlocks)
+    ]
+    if len(containers) != 1:
+        raise ValueError(
+            f"expected one ShapeletsDistBlocks container, got {len(containers)}"
+        )
+    return [
+        (int(idx), int(block.num_shapelets))
+        for idx, block in enumerate(containers[0].blocks)
+    ]
+
+
+def weight_module_features(
+    features: torch.Tensor,
+    logits: torch.Tensor,
+    layout: Sequence[Tuple[int, int]],
+    *,
+    temperature: float = 1.0,
+) -> torch.Tensor:
+    """Scale each module slice by ``n_modules * softmax(logit / T)``.
+
+    Equal logits recover the original unweighted concatenation.  Inactive
+    modules already contribute a zero slice, so their weights do not change
+    the representation except through the softmax denominator.
+    """
+    if features.dim() != 2:
+        raise ValueError(f"expected features (B, D), got {tuple(features.shape)}")
+    if logits.dim() != 2:
+        raise ValueError(f"expected logits (B, M), got {tuple(logits.shape)}")
+    if int(features.shape[0]) != int(logits.shape[0]):
+        raise ValueError("feature batch and logit batch must match")
+    if float(temperature) <= 0:
+        raise ValueError(f"temperature must be > 0, got {temperature}")
+    n_modules = int(logits.shape[1])
+    weights = torch.softmax(logits / float(temperature), dim=-1) * float(n_modules)
+    pieces = []
+    start = 0
+    for slot, width in layout:
+        end = start + int(width)
+        if end > int(features.shape[1]):
+            raise ValueError("module layout exceeds feature width")
+        scale = weights[:, int(slot)].unsqueeze(1)
+        pieces.append(features[:, start:end] * scale)
+        start = end
+    if start != int(features.shape[1]):
+        raise ValueError(
+            f"module layout width {start} != feature width {int(features.shape[1])}"
+        )
+    return torch.cat(pieces, dim=1)
+
+
+def attach_joint_scorer(
+    model,
+    scorer: MoELinearModuleScorer,
+    *,
+    temperature: float = 1.0,
+    raw_features: Optional[torch.Tensor] = None,
+    raw_series: Optional[torch.Tensor] = None,
+):
+    """Make encoder features depend on scorer weights during local training.
+
+    ``raw_features`` optionally supplies precomputed pooled mean/std features
+    from the un-z-normalized local series (one row per local sample).  When
+    training batches carry sample indices via ``model._joint_batch_indices``,
+    joint_forward uses those raw features for the scorer while the encoder
+    still receives the z-normalized batch.
+    """
+    if getattr(model, "_joint_scorer_attached", False):
+        raise RuntimeError("joint scorer already attached")
+    layout = module_feature_layout(model)
+    if len(layout) != int(scorer.n_modules):
+        raise ValueError(
+            f"layout modules {len(layout)} != scorer.n_modules {scorer.n_modules}"
+        )
+    original_forward = model.forward
+
+    def joint_forward(x, optimize="acc", masking=False):
+        features = original_forward(x, optimize=None, masking=masking)
+        # Official noisy top-k gating adds the learned Gaussian noise term
+        # during training only; local_train puts the scorer in train mode.
+        apply_noise = bool(scorer.noisy_gating and scorer.training)
+        raw_all = getattr(model, "_joint_raw_features_all", None)
+        raw_series_all = getattr(model, "_joint_raw_series_all", None)
+        batch_idx = getattr(model, "_joint_batch_indices", None)
+        if raw_series_all is not None and batch_idx is not None:
+            idx = batch_idx.to(device=raw_series_all.device, dtype=torch.long)
+            logits = scorer(
+                raw_series_all.index_select(0, idx), apply_noise=apply_noise
+            )
+        elif raw_all is not None and batch_idx is not None:
+            idx = batch_idx.to(device=raw_all.device, dtype=torch.long)
+            logits = scorer.forward_from_features(
+                raw_all.index_select(0, idx), apply_noise=apply_noise
+            )
+        else:
+            logits = scorer(x, apply_noise=apply_noise)
+        weighted = weight_module_features(
+            features, logits, layout, temperature=temperature
+        )
+        if optimize == "acc":
+            return model.linear(weighted)
+        return weighted
+
+    model.forward = joint_forward
+    model._joint_scorer_attached = True
+    model._joint_scorer_original_forward = original_forward
+    if raw_features is not None:
+        model._joint_raw_features_all = raw_features
+        model._joint_batch_indices = None
+    if raw_series is not None:
+        model._joint_raw_series_all = raw_series
+        model._joint_batch_indices = None
+    return model
+
+
+def detach_joint_scorer(model) -> None:
+    """Restore the original encoder forward after local joint training."""
+    if not getattr(model, "_joint_scorer_attached", False):
+        return
+    model.forward = model._joint_scorer_original_forward
+    delattr(model, "_joint_scorer_attached")
+    delattr(model, "_joint_scorer_original_forward")
+    if hasattr(model, "_joint_raw_features_all"):
+        delattr(model, "_joint_raw_features_all")
+    if hasattr(model, "_joint_raw_series_all"):
+        delattr(model, "_joint_raw_series_all")
+    if hasattr(model, "_joint_batch_indices"):
+        delattr(model, "_joint_batch_indices")
+
+
+class JointScorerOptimizer:
+    """Step the shapelet optimizer and the scorer optimizer on the same loss."""
+
+    def __init__(self, model_optimizer: optim.Optimizer, scorer_optimizer: optim.Optimizer):
+        self.model_optimizer = model_optimizer
+        self.scorer_optimizer = scorer_optimizer
+
+    def zero_grad(self):
+        self.model_optimizer.zero_grad()
+        self.scorer_optimizer.zero_grad()
+
+    def step(self):
+        self.model_optimizer.step()
+        self.scorer_optimizer.step()
 
 
 def fedavg_scorer_states(

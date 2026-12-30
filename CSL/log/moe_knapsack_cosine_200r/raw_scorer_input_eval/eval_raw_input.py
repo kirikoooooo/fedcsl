@@ -129,7 +129,7 @@ def probe(train_x, test_x, y_train, y_test, device):
     scaler = RobustScaler()
     train_x = scaler.fit_transform(train_x)
     test_x = scaler.transform(test_x)
-    _, test_acc = linear_probe_eval(
+    _, test_acc, *_ = linear_probe_eval(
         train_x, test_x, y_train, y_test,
         lr=1e-3, wd=1e-4, batch_size=256, max_epoch=200, seed=42, device=str(device),
     )

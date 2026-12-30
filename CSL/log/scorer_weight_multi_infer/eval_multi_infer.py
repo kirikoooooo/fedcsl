@@ -276,7 +276,7 @@ def probe(train_x, test_x, y_train, y_test, device: torch.device):
     scaler = RobustScaler()
     train_x = scaler.fit_transform(train_x)
     test_x = scaler.transform(test_x)
-    train_acc, test_acc = linear_probe_eval(
+    train_acc, test_acc, *_ = linear_probe_eval(
         train_x,
         test_x,
         y_train,

@@ -358,6 +358,8 @@ class LearningShapeletsCL:
             
             
             for batch_idx, (x, idx) in enumerate(train_dl):
+                if hasattr(self.model, "_joint_raw_features_all") or hasattr(self.model, "_joint_raw_series_all"):
+                    self.model._joint_batch_indices = idx
                 if progress_callback is not None:
                     progress_callback(epoch, batch_idx, n_batches)
                 

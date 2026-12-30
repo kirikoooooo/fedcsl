@@ -11,7 +11,7 @@ modules:
   that no client trained in the previous round keep that previous global
   weight, so their magnitude is the historical value rather than a
   missing or zeroed block.
-* Modules are packed as a 0-1 knapsack under the client memory budget.  Each
+* The active rule is a 0-1 knapsack under the client memory budget.  Each
   module's value is its RMS weight magnitude and its weight is its solo MAST
   memory cost, so modules are considered in descending value-density order
   (``magnitude / solo_cost``).  A module is added only when the exact
@@ -22,6 +22,12 @@ modules:
   ``estimated_peak_bytes(selected) <= budget`` whenever a feasible submodel
   exists (at minimum the empty submodel, whose peak is the pre-forward
   baseline).
+
+``dynamic_magnitude`` is the canonical name of this knapsack rule.
+``dynamic_magnitude_knapsack`` is the same packer, kept so existing local
+experiment scripts continue to run the identical selection.
+``dynamic_magnitude_topk`` is the deprecated peel rule: drop the lowest
+RMS-magnitude modules until the MAST peak fits the budget.
 
 The local client always loads the full-size global state before training,
 so a module pruned last round is restored from that historical weight if
@@ -38,6 +44,8 @@ from distance_module import ModuleIndex, ModuleMemoryProfile
 from random_pruning import RandomBudgetFillPruner
 
 ALGORITHM_NAME = "dynamic_magnitude"
+ALGORITHM_NAME_KNAPSACK = "dynamic_magnitude_knapsack"
+ALGORITHM_NAME_TOPK = "dynamic_magnitude_topk"
 
 
 def module_weight_magnitudes(model: torch.nn.Module, module_owner_map: Dict[str, ModuleIndex]) -> Dict[ModuleIndex, float]:
@@ -92,11 +100,11 @@ class DynamicMagnitudePruner:
 
     def _magnitudes(self) -> Dict[ModuleIndex, float]:
         if self.model is None or not self.module_owner_map:
-            raise RuntimeError("dynamic_magnitude requires the full global model weights")
+            raise RuntimeError(f"{self.name} requires the full global model weights")
         magnitudes = module_weight_magnitudes(self.model, self.module_owner_map)
         missing = set(self.all_indices) - set(magnitudes)
         if missing:
-            raise RuntimeError(f"dynamic_magnitude missing weights for slots {sorted(missing)}")
+            raise RuntimeError(f"{self.name} missing weights for slots {sorted(missing)}")
         self.last_magnitudes = magnitudes
         return magnitudes
 
@@ -134,7 +142,7 @@ class DynamicMagnitudePruner:
         selected_peak = self.profile.estimated_peak_bytes(selected)
         if selected_peak > budget_bytes:
             raise RuntimeError(
-                f"dynamic_magnitude selected peak {selected_peak} bytes exceeds "
+                f"{self.name} selected peak {selected_peak} bytes exceeds "
                 f"budget {budget_bytes} bytes"
             )
         self.last_skipped = skipped
@@ -150,7 +158,7 @@ class DynamicMagnitudePruner:
         if int(round_idx) <= 1:
             active = self._random.plan_submodel(client_id, round_idx)
             print(
-                f"[dynamic_magnitude] round={round_idx} client={client_id} "
+                f"[{self.name}] round={round_idx} client={client_id} "
                 f"init=random selected={sorted(active)} "
                 f"est_peak_MB={self.profile.estimated_peak_bytes(active) / (1024 * 1024):.2f} "
                 f"budget_MB={budget_bytes / (1024 * 1024):.2f}",
@@ -162,7 +170,7 @@ class DynamicMagnitudePruner:
         active = self._select_knapsack(int(budget_bytes), magnitudes)
         mag_fmt = {int(k): round(float(magnitudes[k]), 4) for k in sorted(magnitudes)}
         print(
-            f"[dynamic_magnitude] round={round_idx} client={client_id} "
+            f"[{self.name}] round={round_idx} client={client_id} "
             f"magnitudes={mag_fmt} selected={sorted(active)} "
             f"skipped={self.last_skipped} "
             f"est_peak_MB={self.profile.estimated_peak_bytes(active) / (1024 * 1024):.2f} "
@@ -177,6 +185,66 @@ class DynamicMagnitudePruner:
         return None
 
 
+class DynamicMagnitudeKnapsackPruner(DynamicMagnitudePruner):
+    """Alias of the canonical magnitude knapsack packer."""
+
+    name = ALGORITHM_NAME_KNAPSACK
+
+
+class DynamicMagnitudeTopkPruner(DynamicMagnitudePruner):
+    """Deprecated top-k magnitude rule. Active pruning is the knapsack packer."""
+
+    name = ALGORITHM_NAME_TOPK
+
+    def _peel_lowest(self, budget_bytes: int, magnitudes: Dict[ModuleIndex, float]) -> Set[ModuleIndex]:
+        active = set(self.all_indices)
+        if self.profile.estimated_peak_bytes(active) <= budget_bytes:
+            return active
+        order = sorted(
+            self.all_indices,
+            key=lambda idx: (float(magnitudes[idx]), -int(self._cost_bytes[idx]), int(idx)),
+        )
+        for idx in order:
+            if len(active) <= 1:
+                break
+            active.remove(idx)
+            if self.profile.estimated_peak_bytes(active) <= budget_bytes:
+                break
+        return active
+
+    def plan_submodel(self, client_id: int, round_idx: int) -> Set[ModuleIndex]:
+        budget_bytes = self.client_budgets[client_id]
+        if budget_bytes is None:
+            return set(self.all_indices)
+        if budget_bytes <= 0:
+            return set()
+
+        if int(round_idx) <= 1:
+            active = self._random.plan_submodel(client_id, round_idx)
+            print(
+                f"[{self.name}] round={round_idx} client={client_id} "
+                f"init=random selected={sorted(active)} "
+                f"est_peak_MB={self.profile.estimated_peak_bytes(active) / (1024 * 1024):.2f} "
+                f"budget_MB={budget_bytes / (1024 * 1024):.2f}",
+                flush=True,
+            )
+            return set(active)
+
+        magnitudes = self._magnitudes()
+        active = self._peel_lowest(int(budget_bytes), magnitudes)
+        mag_fmt = {int(k): round(float(magnitudes[k]), 4) for k in sorted(magnitudes)}
+        print(
+            f"[{self.name}] round={round_idx} client={client_id} "
+            f"magnitudes={mag_fmt} selected={sorted(active)} "
+            f"est_peak_MB={self.profile.estimated_peak_bytes(active) / (1024 * 1024):.2f} "
+            f"budget_MB={budget_bytes / (1024 * 1024):.2f}",
+            flush=True,
+        )
+        return active
+
+
 PRUNING_ALGORITHMS = {
     DynamicMagnitudePruner.name: DynamicMagnitudePruner,
+    DynamicMagnitudeKnapsackPruner.name: DynamicMagnitudeKnapsackPruner,
+    DynamicMagnitudeTopkPruner.name: DynamicMagnitudeTopkPruner,
 }

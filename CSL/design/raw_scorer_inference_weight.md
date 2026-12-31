@@ -1,33 +1,55 @@
-# 推理侧：聚合 MoE 打分器按原始均值/标准差加权
+# MoE 打分器输入与聚合加权推理
 
-> 状态：后验探针，**不改** `fedavg_train.py` 的官方全局评估。  
-> 官方全局评估仍打开全部模块、等权拼接，再做线性探针。  
-> 脚本与明细在 `CSL/log/` 对应目录。
+> 状态：当前 MoE 主线统一使用 raw scorer input 与聚合打分器 clean-softmax 加权推理。
+> 训练侧（joint / separate）、服务器选模块和全局推理中，打分器都看未 z-normalize 的原始序列；encoder 仍按原 CSL 协议输入 z-normalize 后的序列。
+> 当前代码、验证和 20 轮队列均以此为准。
 
-## 做法
+## 1. 当前推理口径
 
-1. 加载已有 `moe_knapsack` checkpoint 的 encoder 和 `aggregated_scorer_state`，两者冻结。
-2. encoder 仍吃 z-normalize 后的序列，全部模块打开。
-3. 打分器改看未标准化原始序列的通道均值/标准差。
-4. 对 logits 做 softmax，乘到对应模块特征切片；mix 按原来的每尺度 `eu/cos/cc` 顺序重建。
-5. L2 normalize、RobustScaler、线性探针。Acc 只报线性探针。
+1. 加载 checkpoint 中的 encoder 与服务器 `aggregated_scorer_state`，两者冻结。
+2. encoder 打开全部距离模块，输入 z-normalize 后的序列并输出各模块特征切片。
+3. 打分器输入 raw series（`meanstd` 取原始通道均值/标准差；`flatten` 展平 `C*T`；`cnn` 直接吃原始序列），输出 `M=24` 个 clean logits。
+4. 对 logits 做 `softmax(logits / T)`，每个模块切片乘以 `M * softmax(logits / T)`，再按 encoder 原模块顺序拼接。
+5. 在模型所在 GPU 完成 encoder、scorer、加权和 L2 normalize；之后搬到 CPU 做 RobustScaler 与线性探针。
 
-训练时打分器看的是标准化后的均值/标准差。z-normalize 后这些统计几乎不随样本变，所以官方输入上的 softmax 加权几乎等于等权。
+推理公式：
 
-random checkpoint 没有打分器，对照只跑官方等权探针。leak 对照是把原始通道均值/标准差直接拼进探针，不经过打分器。
+```text
+logits = aggregated_scorer(raw_series, apply_noise=False)
+weight_m = M * softmax(logits / T)_m
+rep = L2_normalize(concat_m(weight_m * module_feature_m))
+```
 
-## 复现入口
+其中 `T` 由 `--scorer-temperature` 指定，当前 20 轮队列固定 `T=1.0`。推理阶段强制 `scorer.eval()` 并使用 clean logits，官方噪声不注入。
 
-- 全部背包 MoE：`CSL/log/raw_scorer_weight_all_knapsack/eval_all.py`
-- 同组 random：`CSL/log/raw_scorer_weight_all_knapsack/eval_random.py`
-- mix 辅助函数：`CSL/log/scorer_weight_multi_infer/eval_multi_infer.py`
-- HMD：`CSL/log/moe_mix_scp1_cricket_hmd/hmd_200r/eval_infer.py`
+## 2. 训练与选模块口径
 
-## 结果摘要
+- **joint MoE**：本地 CSL 前向中用 raw scorer logits 对模块特征加权，再送 projection / linear head；encoder 与 scorer 由同一个 CSL loss 更新。`meanstd + Linear` 与 `flatten + Linear`（ours）共用该逻辑。
+- **负载均衡（可选）**：`--scorer-load-balance-weight > 0` 时，joint 训练额外加入 Switch Transformer 标准 `M * sum_i f_i P_i` 辅助损失；仅作用于训练，推理仍使用 clean softmax 加权。
+- **separate MoE**：本地 CSL 后仍用模块梯度 RMS 的 z-score utility 在 raw 输入上拟合 scorer；作为历史对照保留，但推理同样使用聚合 scorer 加权。
+- **服务器选模块**：客户端用自己当前的 raw 打分器对本地样本求平均 logits，并直接把原始 logits 写入标准精确 0-1 背包（不平移、不压缩，不使用价值密度贪心）；item weight 为 `module_solo_cost_bytes`，capacity 为 `budget_bytes - pre_forward_bytes`。开启 `--scorer-noisy-gating` 时，选择阶段也注入官方噪声。
+- **官方噪声门控**：训练 / 选模块时使用 `H = clean + noise_scale · N(0,1) · (Softplus(x W_noise) + ε)`；推理时关闭。
 
-全部已有背包 MoE 148 臂，9 个数据集。平均 delta `+0.0097`。
+## 3. 联邦聚合与 round 0
 
-| 数据集 | equal | raw 加权 | delta |
+- 每轮结束后，服务器对客户端本地 scorer 做样本量加权平均，仅用于日志、checkpoint 和全局评估；聚合 scorer **不下发**，客户端继续使用本地 scorer。
+- 训练开始前服务器先聚合初始客户端 scorer，因此当前实现可在 round 0 直接做聚合 scorer 加权评估。
+- 不再回退等权拼接；`*_equal` 列仅作辅助诊断。MoE 主指标固定为 `weighted_eval=1`。
+- 早期已完成的 meanstd 20 轮结果在初始聚合接入前运行，round 0 曾跳过；比较时需按运行时间区分。
+
+## 4. 当前实现入口
+
+- 训练与在线评估：`CSL/fedavg_train.py`（`moe_weighted_representation`、`_weighted_moe_features`）
+- 打分器与门控：`CSL/moe_scorer.py`（`MoELinearModuleScorer`、`attach_joint_scorer`、`JointScorerOptimizer`）
+- checkpoint 离线复评：`CSL/eval_moe_checkpoint.py`
+- 验证脚本：`CSL/verify_moe_scorer.py`
+- 20 轮 HAR / SleepEDF 串行入口：`CSL/log/joint_moe_har/run_round20.py`，支持 `--feature-mode meanstd|flatten|cnn`
+
+## 5. 历史后验探针结果（旧协议）
+
+以下表格是 2026-12-25 的后验探针结果。当时训练侧打分器仍使用 z-normalize 输入，推理侧才临时改为 raw 均值/标准差，且官方全局评估尚未切换为加权推理。保留用于追溯，不代表当前训练/推理口径。
+
+| 数据集 | 旧 equal | 旧 raw 加权 | delta |
 | --- | ---: | ---: | ---: |
 | Epilepsy | 0.9497 | 0.9726 | +0.0229 |
 | BasicMotions | 0.9375 | 0.9812 | +0.0437 |
@@ -39,10 +61,4 @@ random checkpoint 没有打分器，对照只跑官方等权探针。leak 对照
 | RacketSports | 0.8394 | 0.8174 | -0.0219 |
 | FingerMovements | 0.5244 | 0.4956 | -0.0289 |
 
-`moe_knapsack` 112 臂对照同组 random：未加权时平均几乎持平；加权后 knapsack 平均高出 random `+0.0092`。Epilepsy 上加权 `0.9710` vs random `0.9465`。
-
-HMD 需先补训 mix 200r。三档平均 knapsack 等权 `0.3604`，raw 加权 `0.3153`。原始幅度很大，softmax 容易塌到少数模块。
-
-Handwriting、ERing 的原始文件已经接近标准化，权重和 Acc 几乎不动。这套加权不是所有数据集都有效，目前仍是试探结果，不是默认推理协议。
-
-温度扫描见 `CSL/log/raw_scorer_weight_temperature/summary.md`。`T=1` 全体平均最高；若要减轻少数模块占满权重，`T=4` 是更折中的值。
+旧探针中 `moe_knapsack` 112 臂对照同组 random：未加权时平均几乎持平；加权后 knapsack 平均高出 random `+0.0092`。这些历史臂使用旧的“平移为正 + 价值密度贪心”选择协议，不代表当前 `moe_joint` 的 raw logits 标准 0-1 背包口径。旧温度扫描见 `CSL/log/raw_scorer_weight_temperature/summary.md`。

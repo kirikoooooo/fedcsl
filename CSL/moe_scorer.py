@@ -1,10 +1,14 @@
 """Client-local MoE linear scorer for distance-module knapsack values.
 
-The scorer sits *before* the CSL shapelet encoder.  It never replaces the
-encoder input: the raw series ``x`` still goes into ``ShapeletsDistBlocks``.
-A cheap channel-wise temporal summary is mapped by one linear layer to
-``n_modules`` logits (mix = 24).  Those logits are the 0-1 knapsack values
-of the corresponding distance-module slots.
+The scorer is evaluated on raw (non-z-normalized) series while the CSL
+shapelet encoder still receives z-normalized series.  ``meanstd`` pools each
+channel into mean/std, ``flatten`` uses the flattened ``C*T`` series, and
+``cnn`` uses a small 1D CNN; all modes finish with a linear layer producing
+``n_modules`` raw logits (mix = 24).  Those raw logits are used directly as
+standard 0-1 knapsack values: the server solves the exact knapsack with solo
+module memory cost as item weight and ``budget - pre_forward`` as capacity.
+Logits are never shifted to positive values and no value-density greedy rule
+is used.  Non-positive raw logits do not enter the maximizing subset.
 
 Federated protocol
 ------------------
@@ -13,13 +17,17 @@ Federated protocol
   on the server.
 * The aggregated scorer is **not** redispatched.  Clients continue from
   their locally updated networks.
-* The server / global model does **not** enable the sparse scorer: eval
-  and aggregation still use the full (or slot-matched) shapelet encoder.
+* Global evaluation enables all shapelet modules and weights their features
+  by the aggregated scorer's clean softmax scores, for both joint and
+  separate MoE.  Scorer inputs are raw (not z-normalized) series.
 
-Adaptive learning
------------------
-Knapsack selection is discrete, so the scorer is trained with an auxiliary
-objective after the local CSL step:
+Learning modes
+--------------
+The current mainline is joint training (``--scorer-joint``): scorer weights
+multiply the module features in the local CSL forward pass and both networks
+are updated by the same CSL loss.  The legacy separate mode is retained for
+historical comparison and fits the scorer after local CSL against observed
+module-gradient utilities:
 
 * active slots are supervised by the observed loss-gradient utility;
 * inactive slots keep the last known utility (init = 1);
@@ -41,10 +49,20 @@ is zero-initialized and has no bias, as in the official matmul.
 intensity.  Use ``noise_scale`` to multiply the official noise term:
 ``H = clean + noise_scale · N(0,1) · (Softplus(x W_noise) + noise_epsilon)``.
 Official intensity is ``noise_scale = 1``.
+
+Standard load balancing (optional)
+----------------------------------
+Joint training can add the Switch Transformer auxiliary load-balancing loss
+``L_bal = M * sum_i f_i * P_i``.  Here ``P_i`` is the batch-mean softmax
+routing probability of module ``i`` and ``f_i`` is the fraction of samples
+whose argmax routing choice is module ``i`` (the hard assignment is used only
+for the load estimate; the forward pass still uses soft routing).  The loss
+is 1 for balanced routing and increases up to ``M`` when routing collapses.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 import numpy as np
@@ -55,6 +73,7 @@ from torch import nn, optim
 from distance_module import ModuleIndex, ModuleMemoryProfile
 
 ALGORITHM_NAME = "moe_knapsack"
+ALGORITHM_NAME_JOINT = "moe_joint"
 ALGORITHM_NAME_TOPK = "moe_topk"
 DEFAULT_UTILITY = 1.0
 OFFICIAL_NOISE_EPSILON = 1e-2
@@ -215,23 +234,103 @@ def logits_to_score_dict(logits: torch.Tensor) -> Dict[ModuleIndex, float]:
     return {int(idx): float(value) for idx, value in enumerate(values)}
 
 
-def shift_knapsack_values(
-    scores: Mapping[ModuleIndex, float],
-    all_indices: Iterable[ModuleIndex],
-) -> Dict[ModuleIndex, float]:
-    """Shift logits so every knapsack value is strictly positive.
+def solve_zero_one_knapsack(
+    values: Mapping[ModuleIndex, float],
+    weights: Mapping[ModuleIndex, int],
+    capacity: int,
+) -> Set[ModuleIndex]:
+    """Solve the exact 0-1 knapsack using raw logits and integer byte weights.
 
-    Ranking is preserved: a larger logit still yields a larger value.
+    Non-positive-value slots are never useful for maximizing the raw-logit
+    sum and are omitted.  With 24 distance modules, meet-in-the-middle solves
+    the exact optimum over all feasible subsets in O(2^(M/2)) time.
     """
-    indices = [int(idx) for idx in all_indices]
-    if not indices:
-        return {}
-    raw = [float(scores.get(idx, 0.0)) for idx in indices]
-    min_value = min(raw)
-    return {
-        idx: float(scores.get(idx, 0.0)) - min_value + 1e-6
-        for idx in indices
-    }
+    capacity = int(capacity)
+    if capacity <= 0:
+        return set()
+
+    items = [
+        int(idx)
+        for idx in sorted(values)
+        if float(values[idx]) > 0.0 and int(weights[idx]) <= capacity
+    ]
+    if not items:
+        return set()
+    if sum(int(weights[idx]) for idx in items) <= capacity:
+        return set(items)
+
+    def enumerate_half(indices):
+        entries = [(0, 0.0, 0)]
+        for bit, idx in enumerate(indices):
+            weight = int(weights[idx])
+            value = float(values[idx])
+            additions = []
+            for total_weight, total_value, mask in entries:
+                candidate_weight = total_weight + weight
+                if candidate_weight <= capacity:
+                    additions.append(
+                        (
+                            candidate_weight,
+                            total_value + value,
+                            mask | (1 << bit),
+                        )
+                    )
+            entries.extend(additions)
+        return entries
+
+    split = len(items) // 2
+    left_items = items[:split]
+    right_items = items[split:]
+    left_entries = enumerate_half(left_items)
+    right_entries = sorted(
+        enumerate_half(right_items), key=lambda entry: (entry[0], -entry[1], entry[2])
+    )
+
+    right_weights = []
+    right_best_values = []
+    right_best_masks = []
+    best_value = float("-inf")
+    best_mask = 0
+    for weight, value, mask in right_entries:
+        if value > best_value:
+            best_value = value
+            best_mask = mask
+        right_weights.append(weight)
+        right_best_values.append(best_value)
+        right_best_masks.append(best_mask)
+
+    best_total_value = 0.0
+    best_total_weight = 0
+    best_selected = ()
+    for left_weight, left_value, left_mask in left_entries:
+        remaining = capacity - left_weight
+        pos = bisect_right(right_weights, remaining) - 1
+        if pos < 0:
+            total_value = left_value
+            total_weight = left_weight
+            right_mask = 0
+        else:
+            total_value = left_value + right_best_values[pos]
+            right_mask = right_best_masks[pos]
+            right_weight = sum(
+                int(weights[right_items[bit]])
+                for bit in range(len(right_items))
+                if right_mask & (1 << bit)
+            )
+            total_weight = left_weight + right_weight
+        selected_mask = left_mask | (right_mask << len(left_items))
+        selected = tuple(
+            items[bit]
+            for bit in range(len(items))
+            if selected_mask & (1 << bit)
+        )
+        candidate = (total_value, -total_weight, selected)
+        current = (best_total_value, -best_total_weight, best_selected)
+        if candidate > current:
+            best_total_value = total_value
+            best_total_weight = total_weight
+            best_selected = selected
+    return set(best_selected)
 
 
 def utilities_to_targets(
@@ -404,11 +503,40 @@ def weight_module_features(
     return torch.cat(pieces, dim=1)
 
 
+def load_balancing_loss(
+    logits: torch.Tensor,
+    *,
+    temperature: float = 1.0,
+) -> torch.Tensor:
+    """Standard Switch Transformer load-balancing auxiliary loss.
+
+    ``L_bal = M * sum_i f_i * P_i``, where ``P_i`` is the batch-mean softmax
+    routing probability and ``f_i`` is the fraction of samples whose argmax
+    routing decision selects module ``i``.  Perfectly uniform routing gives
+    ``1.0``; complete collapse gives ``M``.
+    """
+    if logits.dim() != 2:
+        raise ValueError(f"expected logits (B, M), got {tuple(logits.shape)}")
+    if int(logits.shape[0]) < 1 or int(logits.shape[1]) < 1:
+        raise ValueError("load balancing requires a non-empty batch and module set")
+    if float(temperature) <= 0:
+        raise ValueError(f"temperature must be > 0, got {temperature}")
+    n_modules = int(logits.shape[1])
+    probs = torch.softmax(logits / float(temperature), dim=-1)
+    with torch.no_grad():
+        routed = probs.argmax(dim=-1)
+        dispatch = F.one_hot(routed, num_classes=n_modules).to(dtype=probs.dtype)
+        fraction = dispatch.mean(dim=0)
+    mean_prob = probs.mean(dim=0)
+    return float(n_modules) * torch.sum(fraction * mean_prob)
+
+
 def attach_joint_scorer(
     model,
     scorer: MoELinearModuleScorer,
     *,
     temperature: float = 1.0,
+    load_balance_weight: float = 0.0,
     raw_features: Optional[torch.Tensor] = None,
     raw_series: Optional[torch.Tensor] = None,
 ):
@@ -422,6 +550,10 @@ def attach_joint_scorer(
     """
     if getattr(model, "_joint_scorer_attached", False):
         raise RuntimeError("joint scorer already attached")
+    if float(load_balance_weight) < 0:
+        raise ValueError(
+            f"load_balance_weight must be >= 0, got {load_balance_weight}"
+        )
     layout = module_feature_layout(model)
     if len(layout) != int(scorer.n_modules):
         raise ValueError(
@@ -437,18 +569,45 @@ def attach_joint_scorer(
         raw_all = getattr(model, "_joint_raw_features_all", None)
         raw_series_all = getattr(model, "_joint_raw_series_all", None)
         batch_idx = getattr(model, "_joint_batch_indices", None)
-        if raw_series_all is not None and batch_idx is not None:
+        has_raw = raw_series_all is not None or raw_all is not None
+        if has_raw and batch_idx is None:
+            raise RuntimeError(
+                "raw MoE scorer features require model._joint_batch_indices"
+            )
+        if raw_series_all is not None:
             idx = batch_idx.to(device=raw_series_all.device, dtype=torch.long)
+            if int(idx.numel()) != int(x.shape[0]):
+                raise ValueError(
+                    f"batch index count {int(idx.numel())} != batch size {int(x.shape[0])}"
+                )
             logits = scorer(
                 raw_series_all.index_select(0, idx), apply_noise=apply_noise
             )
-        elif raw_all is not None and batch_idx is not None:
+        elif raw_all is not None:
             idx = batch_idx.to(device=raw_all.device, dtype=torch.long)
-            logits = scorer.forward_from_features(
-                raw_all.index_select(0, idx), apply_noise=apply_noise
-            )
+            if int(idx.numel()) != int(x.shape[0]):
+                raise ValueError(
+                    f"batch index count {int(idx.numel())} != batch size {int(x.shape[0])}"
+                )
+            selected = raw_all.index_select(0, idx)
+            if selected.dim() == 3:
+                logits = scorer(selected, apply_noise=apply_noise)
+            else:
+                logits = scorer.forward_from_features(
+                    selected, apply_noise=apply_noise
+                )
         else:
             logits = scorer(x, apply_noise=apply_noise)
+        load_balance_weight = float(
+            getattr(model, "_joint_load_balance_weight", 0.0)
+        )
+        if load_balance_weight > 0.0 and scorer.training:
+            model._joint_last_load_balance_loss = load_balancing_loss(
+                logits,
+                temperature=temperature,
+            )
+        else:
+            model._joint_last_load_balance_loss = None
         weighted = weight_module_features(
             features, logits, layout, temperature=temperature
         )
@@ -459,6 +618,8 @@ def attach_joint_scorer(
     model.forward = joint_forward
     model._joint_scorer_attached = True
     model._joint_scorer_original_forward = original_forward
+    model._joint_load_balance_weight = float(load_balance_weight)
+    model._joint_last_load_balance_loss = None
     if raw_features is not None:
         model._joint_raw_features_all = raw_features
         model._joint_batch_indices = None
@@ -481,6 +642,10 @@ def detach_joint_scorer(model) -> None:
         delattr(model, "_joint_raw_series_all")
     if hasattr(model, "_joint_batch_indices"):
         delattr(model, "_joint_batch_indices")
+    if hasattr(model, "_joint_load_balance_weight"):
+        delattr(model, "_joint_load_balance_weight")
+    if hasattr(model, "_joint_last_load_balance_loss"):
+        delattr(model, "_joint_last_load_balance_loss")
 
 
 class JointScorerOptimizer:
@@ -524,7 +689,7 @@ def fedavg_scorer_states(
 
 
 class MoeKnapsackPruner:
-    """Server-side 0-1 knapsack using the latest client-local MoE logits."""
+    """Server-side exact 0-1 knapsack using the latest raw MoE logits."""
 
     name = ALGORITHM_NAME
     requires_client_scores = True
@@ -542,7 +707,6 @@ class MoeKnapsackPruner:
             idx: profile.module_solo_cost_bytes(idx) for idx in self.all_indices
         }
         self._round_logits: Dict[int, Dict[ModuleIndex, float]] = {}
-        self._round_values: Dict[int, Dict[ModuleIndex, float]] = {}
 
     def set_round_logits(
         self,
@@ -552,7 +716,6 @@ class MoeKnapsackPruner:
         if len(client_ids) != len(client_logits):
             raise ValueError("client_ids and client_logits must have the same length")
         self._round_logits = {}
-        self._round_values = {}
         for client_id, logits in zip(client_ids, client_logits):
             raw = {int(idx): float(val) for idx, val in (logits or {}).items()}
             missing = self.all_indices - set(raw)
@@ -561,17 +724,9 @@ class MoeKnapsackPruner:
                     f"client {client_id} MoE logits missing slots {sorted(missing)}"
                 )
             self._round_logits[int(client_id)] = raw
-            self._round_values[int(client_id)] = shift_knapsack_values(
-                raw, self.all_indices
-            )
 
     def _fits(self, selected: Set[ModuleIndex], idx: ModuleIndex, budget_bytes: int) -> bool:
         return self.profile.estimated_peak_bytes(selected | {idx}) <= budget_bytes
-
-    def _ratio_key(self, client_id: int, idx: ModuleIndex):
-        value = self._round_values[client_id][idx]
-        cost = max(1, self._cost_bytes[idx])
-        return (value / cost, value, -idx)
 
     def plan_submodel(self, client_id: int, round_idx: int) -> Set[ModuleIndex]:
         budget_bytes = self.client_budgets[client_id]
@@ -579,33 +734,41 @@ class MoeKnapsackPruner:
             return set(self.all_indices)
         if budget_bytes <= 0:
             return set()
-        if int(client_id) not in self._round_values:
+        if int(client_id) not in self._round_logits:
             raise RuntimeError(
-                f"moe_knapsack has no logits for client {client_id} in round {round_idx}"
+                f"{self.name} has no logits for client {client_id} in round {round_idx}"
             )
 
-        selected: Set[ModuleIndex] = set()
-        for idx in sorted(
-            self.all_indices,
-            key=lambda slot: self._ratio_key(int(client_id), slot),
-            reverse=True,
-        ):
-            if self._fits(selected, idx, budget_bytes):
-                selected.add(idx)
+        capacity_bytes = int(budget_bytes) - int(self.profile.pre_forward_bytes)
+        if capacity_bytes < 0:
+            raise ValueError(
+                f"Memory budget {budget_bytes} bytes is below the pre-forward "
+                f"baseline {self.profile.pre_forward_bytes} bytes"
+            )
+        logits = self._round_logits[int(client_id)]
+        selected = solve_zero_one_knapsack(
+            logits,
+            self._cost_bytes,
+            capacity_bytes,
+        )
+        selected_peak = self.profile.estimated_peak_bytes(selected)
+        if selected_peak > budget_bytes:
+            raise RuntimeError(
+                f"{self.name} selected peak {selected_peak} bytes exceeds "
+                f"budget {budget_bytes} bytes"
+            )
 
         logits_fmt = {
             int(k): round(float(self._round_logits[int(client_id)][k]), 4)
             for k in sorted(self.all_indices)
         }
-        values_fmt = {
-            int(k): round(float(self._round_values[int(client_id)][k]), 4)
-            for k in sorted(self.all_indices)
-        }
+        total_logit = sum(float(logits[idx]) for idx in selected)
         print(
-            f"[moe_knapsack] round={round_idx} client={client_id} "
-            f"logits={logits_fmt} values={values_fmt} "
+            f"[{self.name}] round={round_idx} client={client_id} "
+            f"logits={logits_fmt} total_logit={total_logit:.4f} "
             f"selected={sorted(selected)} "
-            f"est_peak_MB={self.profile.estimated_peak_bytes(selected) / (1024 * 1024):.2f} "
+            f"capacity_MB={capacity_bytes / (1024 * 1024):.2f} "
+            f"est_peak_MB={selected_peak / (1024 * 1024):.2f} "
             f"budget_MB={budget_bytes / (1024 * 1024):.2f}",
             flush=True,
         )
@@ -640,7 +803,7 @@ class MoeTopkPruner(MoeKnapsackPruner):
             return set()
         if int(client_id) not in self._round_logits:
             raise RuntimeError(
-                f"moe_topk has no logits for client {client_id} in round {round_idx}"
+                f"{self.name} has no logits for client {client_id} in round {round_idx}"
             )
 
         selected: Set[ModuleIndex] = set()
@@ -660,7 +823,7 @@ class MoeTopkPruner(MoeKnapsackPruner):
             for k in sorted(self.all_indices)
         }
         print(
-            f"[moe_topk] round={round_idx} client={client_id} "
+            f"[{self.name}] round={round_idx} client={client_id} "
             f"logits={logits_fmt} selected={sorted(selected)} "
             f"skipped={skipped} "
             f"est_peak_MB={self.profile.estimated_peak_bytes(selected) / (1024 * 1024):.2f} "
@@ -672,5 +835,6 @@ class MoeTopkPruner(MoeKnapsackPruner):
 
 PRUNING_ALGORITHMS = {
     MoeKnapsackPruner.name: MoeKnapsackPruner,
+    ALGORITHM_NAME_JOINT: MoeKnapsackPruner,
     MoeTopkPruner.name: MoeTopkPruner,
 }

@@ -4,6 +4,18 @@
 > 适用范围：CSL standalone / `fedavg_train.py` 及后续由 AI 或人工发起的配置筛选实验。
 > 指标口径：默认使用冻结 encoder 的线性探针测试准确率 `linear_test_acc`（记为 Acc，单位 %）。
 
+## 0. HAR / SleepEDF 固定协议
+
+- **HAR** 与 **SleepEDF_sub10** 统一跑 **20 轮**：`--rounds 20`。
+- **每轮都测试**：`--eval-method linear --eval-every 1`，写入 `metrics.csv` 的每一轮。
+- **每轮都保存权重**：`--save-every-round`，生成 `fedavg_model_round_XX.pt`。
+- MoE 打分器在训练、选模块和全局推理中一律使用 raw series（不做 z-normalize）；encoder 仍使用原 CSL 的 z-normalize 输入。
+- 当前主线为 `--scorer-joint`（`meanstd + Linear`，待探索 `flatten + Linear` ours，另有 `cnn`），支持 `--scorer-noisy-gating`；噪声在训练与选模块时启用，全局推理使用 clean logits。
+- 方法统称 `moe_joint`（`moe_knapsack` 为历史 CLI 别名）；背包使用标准精确 0-1 背包，直接使用原始 logits 作为 value（不平移、不压缩），weight 为 `module_solo_cost_bytes`，capacity 为 `budget_bytes - pre_forward_bytes`，不使用价值密度贪心。
+- 联合训练可选标准 MoE 负载均衡损失 `L_balance = M * sum_i f_i P_i`（Switch Transformer，`--scorer-load-balance-weight`，0 关闭、标准系数 0.01）；仅在训练时加入 CSL loss，推理保持 clean softmax 加权。
+- MoE 全局推理必须使用服务器聚合打分器的 clean-softmax 加权并在模型所在 GPU 执行，禁止回退到等权拼接；训练前先聚合初始客户端打分器，因此当前实现会在 round 0 用该初始聚合完成加权评估。
+- 服务器只聚合打分器用于日志 / checkpoint / 全局评估，聚合结果不下发；客户端继续使用本地打分器。
+
 ## 1. 基本定义
 
 - **初始基线 `Acc0`**：训练开始前的初始评估点（CSL 日志中的 `[eval round 0]`）。如果某个日志把初始评估点记作 round 1，则把该初始评估点当作 `Acc0`；统一比较“刚开始”的准确率。

@@ -150,19 +150,32 @@ class LearningShapeletsCL:
         
         num_shapelet_lengths = len(self.shapelets_size_and_len)
         num_shapelet_per_length = self.num_shapelets // num_shapelet_lengths
-        
-        
+
+        joint_balance_enabled = (
+            float(getattr(self.model, "_joint_load_balance_weight", 0.0)) > 0.0
+        )
+        joint_aux_q = None
+        joint_aux_k = None
+        if joint_balance_enabled:
+            self.model._joint_last_load_balance_loss = None
+
         q = self.model(x_q, optimize=None, masking=False)
-            
-           
-            
+
+        if joint_balance_enabled:
+            joint_aux_q = getattr(
+                self.model, "_joint_last_load_balance_loss", None
+            )
+
+        if joint_balance_enabled:
+            self.model._joint_last_load_balance_loss = None
+
         k = self.model(x_k, optimize=None, masking=False)
-          
-            
-            
-            
-            
-            
+
+        if joint_balance_enabled:
+            joint_aux_k = getattr(
+                self.model, "_joint_last_load_balance_loss", None
+            )
+
         q = nn.functional.normalize(q, dim=1)
         k = nn.functional.normalize(k, dim=1)
         logits = torch.einsum('nc,ck->nk', [q, k.t()])
@@ -236,16 +249,28 @@ class LearningShapeletsCL:
             
             
         loss += self.l3 * (loss_cca + self.l4 * loss_sdl) 
-            
-              
-                    
-                    
+
+        joint_balance_loss = 0.0
+        if joint_balance_enabled:
+            if joint_aux_q is None or joint_aux_k is None:
+                raise RuntimeError(
+                    "joint load-balancing loss enabled but gate loss was not produced"
+                )
+            joint_aux = 0.5 * (joint_aux_q + joint_aux_k)
+            loss = (
+                loss
+                + float(self.model._joint_load_balance_weight) * joint_aux
+            )
+            joint_balance_loss = float(joint_aux.detach().cpu())
+
         self.optimizer.zero_grad()
         loss.backward()
         self.optimizer.step()
-        
-        
-        return [loss.item(), 0, loss_cca.item(), loss_sdl.item(), 0], C_accu_q, c_normalising_factor_q, C_accu_k, c_normalising_factor_k
+
+        if joint_balance_enabled:
+            self.model._joint_last_load_balance_loss = None
+
+        return [loss.item(), joint_balance_loss, loss_cca.item(), loss_sdl.item(), 0], C_accu_q, c_normalising_factor_q, C_accu_k, c_normalising_factor_k
         
     
 

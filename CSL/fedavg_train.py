@@ -19,15 +19,19 @@ code in this directory with standard federated averaging:
   the client, and FedAvg aggregates each module slot 1-to-1 by index.
   Pruned modules keep the feature layout (zero slice) and are excluded from
   that client's FedAvg contribution.
-* ``moe_knapsack``: each client keeps a local MoE linear scorer in front of
-  the shapelet encoder.  The scorer maps a pooled series summary to one
-  logit per distance module (mix = 24).  Those logits become knapsack
-  values under the client's memory budget.  Scorer weights are FedAvg
-  aggregated but **not** redispatched; the global model never enables this
-  sparse scorer.  ``--scorer-noisy-gating`` adds the official Shazeer /
-  tensor2tensor learned noise term (``noise_epsilon=1e-2``).
+* ``moe_joint`` (``moe_knapsack`` is the historical CLI name): each client
+  keeps a local MoE linear scorer.  The scorer maps raw (not z-normalized)
+  series features (``meanstd`` or ``flatten``) to one raw logit per distance
+  module (mix = 24).  The server uses those raw logits directly as an exact
+  0-1 knapsack objective under the client's memory budget.  Scorer weights
+  are FedAvg aggregated but **not** redispatched; global evaluation weights
+  the full encoder's module features by the aggregated scorer's softmax.
+  ``--scorer-noisy-gating`` adds the official Shazeer / tensor2tensor learned
+  noise term (``noise_epsilon=1e-2``).
   ``--scorer-noise-scale`` multiplies that official noise; ``1.0`` keeps
   the official intensity.
+  ``--scorer-load-balance-weight`` optionally adds the standard Switch
+  Transformer auxiliary loss ``M * sum_i f_i P_i`` during joint training.
 * ``moe_topk``: same client-local MoE scorer, but modules are considered
   in descending score rank.  A slot that would exceed the memory budget
   is skipped and ranking continues until no remaining slot fits.
@@ -108,6 +112,7 @@ SERVER_PRUNING_ALGORITHMS = {
 ALL_PRUNING_ALGORITHMS = sorted(
     set(MODULE_VALUE_ALGORITHMS) | set(SERVER_PRUNING_ALGORITHMS)
 )
+MOE_VALUE_ALGORITHMS = ("moe_knapsack", "moe_joint", "moe_topk")
 
 _PROCESS_START = time.monotonic()
 _CUDA_PROFILE_FIELDS = [
@@ -511,6 +516,7 @@ class FedAvgClient:
                  persistent_optimizer=False, moe_scorer=None, scorer_lr=0.1,
                  scorer_epochs=5, scorer_entropy_weight=0.01,
                  scorer_joint=False, scorer_temperature=1.0,
+                 scorer_load_balance_weight=0.0,
                  scorer_raw_input=False, raw_X=None):
         self.client_id = int(client_id)
         self.X = torch.as_tensor(X, dtype=torch.float32).contiguous()
@@ -534,6 +540,7 @@ class FedAvgClient:
         self.scorer_entropy_weight = float(scorer_entropy_weight)
         self.scorer_joint = bool(scorer_joint)
         self.scorer_temperature = float(scorer_temperature)
+        self.scorer_load_balance_weight = float(scorer_load_balance_weight)
         self._scorer_optimizer = None
         n_modules = (
             int(moe_scorer.n_modules)
@@ -551,14 +558,13 @@ class FedAvgClient:
         """Score every distance module with the local MoE scorer."""
         if self.moe_scorer is None:
             return {}
-        X_score = (
-            self.raw_X
-            if (self.scorer_raw_input and self.raw_X is not None)
-            else self.X
-        )
+        if self.raw_X is None:
+            raise RuntimeError(
+                "MoE scoring requires raw_X; refusing z-normalized scorer input"
+            )
         return score_series(
             self.moe_scorer,
-            X_score,
+            self.raw_X,
             batch_size=batch_size,
             device=self._model_device(),
         )
@@ -581,6 +587,10 @@ class FedAvgClient:
     def train_local_scorer(self, batch_size):
         if self.moe_scorer is None:
             return float("nan")
+        if self.raw_X is None:
+            raise RuntimeError(
+                "MoE scorer fitting requires raw_X; refusing z-normalized input"
+            )
         if self._scorer_optimizer is None:
             self._scorer_optimizer = optim.SGD(
                 self.moe_scorer.parameters(),
@@ -591,7 +601,7 @@ class FedAvgClient:
         return train_scorer_on_utilities(
             self.moe_scorer,
             self._scorer_optimizer,
-            self.X,
+            self.raw_X,
             self.module_utilities,
             batch_size=batch_size,
             device=self._model_device(),
@@ -647,19 +657,23 @@ class FedAvgClient:
             self.moe_scorer.train()
             raw_features = None
             raw_series = None
-            if self.scorer_raw_input and self.raw_X is not None:
-                device = self._model_device()
-                if getattr(self.moe_scorer, "feature_mode", "meanstd") == "cnn":
-                    raw_series = self.raw_X.to(device=device, dtype=torch.float32)
-                else:
-                    with torch.no_grad():
-                        raw_features = self.moe_scorer.prepare_features(
-                            self.raw_X.to(device=device, dtype=torch.float32)
-                        )
+            if self.raw_X is None:
+                raise RuntimeError(
+                    "joint MoE training requires raw_X; refusing z-normalized input"
+                )
+            device = self._model_device()
+            if getattr(self.moe_scorer, "feature_mode", "meanstd") == "cnn":
+                raw_series = self.raw_X.to(device=device, dtype=torch.float32)
+            else:
+                with torch.no_grad():
+                    raw_features = self.moe_scorer.prepare_features(
+                        self.raw_X.to(device=device, dtype=torch.float32)
+                    )
             attach_joint_scorer(
                 self.csl.model,
                 self.moe_scorer,
                 temperature=self.scorer_temperature,
+                load_balance_weight=self.scorer_load_balance_weight,
                 raw_features=raw_features,
                 raw_series=raw_series,
             )
@@ -710,6 +724,15 @@ class FedAvgClient:
             if len(losses) > 0
             else float("nan")
         )
+        mean_load_balance_loss = (
+            float(
+                np.mean(
+                    [float(entry[1]) for entry in losses if len(entry) > 1]
+                )
+            )
+            if len(losses) > 0
+            else float("nan")
+        )
         local_scores = {}
         if score_sq:
             n_batches = max(1, len(losses))
@@ -718,9 +741,16 @@ class FedAvgClient:
         if self.moe_scorer is not None:
             self._update_module_utilities(local_scores, active_modules)
             if self.scorer_joint:
+                balance_log = ""
+                if self.scorer_load_balance_weight > 0.0:
+                    balance_log = (
+                        f"load_balance_weight={self.scorer_load_balance_weight:.4g} "
+                        f"load_balance_loss={mean_load_balance_loss:.4f} "
+                    )
                 print(
                     f"[moe_scorer] round={round_idx} client={self.client_id} "
                     f"joint=1 "
+                    f"{balance_log}"
                     f"utilities="
                     f"{ {int(k): round(float(v), 4) for k, v in sorted(self.module_utilities.items())} }",
                     flush=True,
@@ -843,12 +873,17 @@ class FedAvgServer:
             self.stateful_pruner = pruner_cls(
                 self.profile, self.client_budgets, **kwargs
             )
+            if value_algorithm in MOE_VALUE_ALGORITHMS:
+                self.stateful_pruner.name = str(value_algorithm)
             self.requires_client_scores = bool(
                 getattr(self.stateful_pruner, "requires_client_scores", False)
             )
             self.uses_client_moe_scores = bool(
-                getattr(self.stateful_pruner, "uses_client_moe_scores", False)
+                value_algorithm in MOE_VALUE_ALGORITHMS
+                or getattr(self.stateful_pruner, "uses_client_moe_scores", False)
             )
+        elif value_algorithm in MOE_VALUE_ALGORITHMS:
+            self.uses_client_moe_scores = True
 
     def set_round_moe_logits(self, client_ids, client_logits):
         if not self.uses_client_moe_scores:
@@ -856,7 +891,7 @@ class FedAvgServer:
         self.stateful_pruner.set_round_logits(client_ids, client_logits)
 
     def aggregate_moe_scorers(self, scorer_states, sample_counts):
-        """Average client scorers for logging only; never redispatch them."""
+        """Average client scorers for evaluation/logging; never redispatch."""
         valid = [
             (state, count)
             for state, count in zip(scorer_states, sample_counts)
@@ -1155,31 +1190,117 @@ def _probe_metrics(args, transformation, transformation_test, y_train, y_test, u
     return metrics
 
 
-def _per_sample_scorer_logits(scorer, X, batch_size=64):
+def _eval_tensor(values):
+    if isinstance(values, torch.Tensor):
+        return values.detach().to(device="cpu", dtype=torch.float32).contiguous()
+    return torch.as_tensor(np.asarray(values), dtype=torch.float32)
+
+
+def moe_weighted_representation(
+    model,
+    scorer,
+    layout,
+    X,
+    raw_X,
+    *,
+    batch_size,
+    device,
+    temperature=1.0,
+    include_equal=False,
+):
+    """Compute scorer-weighted and optional equal representations on device."""
+    X_t = _eval_tensor(X)
+    raw_t = _eval_tensor(raw_X)
+    if X_t.dim() != 3 or raw_t.dim() != 3:
+        raise ValueError("MoE representation inputs must have shape (N, C, T)")
+    if int(X_t.shape[0]) != int(raw_t.shape[0]):
+        raise ValueError(
+            "encoder and raw MoE evaluation batches must have the same rows"
+        )
+    if int(X_t.shape[0]) == 0:
+        raise ValueError("cannot evaluate an empty dataset")
+
+    device = torch.device(device)
+    effective_batch_size = max(1, min(int(batch_size), int(X_t.shape[0])))
+    loader = torch.utils.data.DataLoader(
+        torch.utils.data.TensorDataset(X_t, raw_t),
+        batch_size=effective_batch_size,
+        shuffle=False,
+        drop_last=False,
+    )
+    model_was_training = model.training
+    scorer_was_training = scorer.training
+    model.eval()
     scorer.eval()
-    X_t = torch.as_tensor(np.asarray(X), dtype=torch.float32)
-    out = []
-    with torch.no_grad():
-        for start in range(0, int(X_t.shape[0]), int(batch_size)):
-            xb = X_t[start:start + int(batch_size)]
-            out.append(scorer(xb, apply_noise=False).cpu())
-    return torch.cat(out, dim=0)
+    weighted_chunks = []
+    equal_chunks = [] if include_equal else None
+    try:
+        with torch.no_grad():
+            for xb, raw_b in loader:
+                xb = xb.to(device=device, dtype=torch.float32)
+                raw_b = raw_b.to(device=device, dtype=torch.float32)
+                features = model(xb, optimize=None)
+                logits = scorer(raw_b, apply_noise=False)
+                weighted = weight_module_features(
+                    features, logits, layout, temperature=float(temperature)
+                )
+                weighted_chunks.append(
+                    nn.functional.normalize(weighted, dim=1).cpu()
+                )
+                if include_equal:
+                    equal_chunks.append(
+                        nn.functional.normalize(features, dim=1).cpu()
+                    )
+    finally:
+        model.train(model_was_training)
+        scorer.train(scorer_was_training)
+    weighted = torch.cat(weighted_chunks, dim=0).numpy()
+    equal = (
+        torch.cat(equal_chunks, dim=0).numpy()
+        if include_equal
+        else None
+    )
+    return weighted, equal
 
 
-def _joint_weighted_features(args, server, X_train, X_test, raw_data, eval_batch_size):
-    """Return (train_features, test_features) weighted by the aggregated MoE scorer.
+def _weighted_moe_features(
+    args,
+    server,
+    X_train,
+    X_test,
+    raw_data,
+    eval_batch_size,
+    use_cuda,
+):
+    """Run MoE encoder + scorer weighting on the model device.
 
-    Matches joint training: module slices are scaled by
-    ``M * softmax(logits / T)`` then L2-normalized.  Scorer input uses raw
-    series when --scorer-raw-input was used in training, otherwise the
-    z-normalized series.  Official noisy gating is off at inference.
+    Both joint and separate MoE use the aggregated scorer and raw series for
+    inference.  Module slices are scaled by ``M * softmax(logits / T)`` and
+    L2-normalized before being moved to CPU for the sklearn probe.  Official
+    noisy gating is disabled at inference (``scorer.eval()``).
     """
-    if not getattr(args, "scorer_joint", False):
+    scorer_state = getattr(server, "aggregated_scorer_state", None)
+    if scorer_state is None:
         return None
-    if server.aggregated_scorer_state is None:
-        return None
+    if raw_data is None or raw_data[0] is None or raw_data[1] is None:
+        raise RuntimeError(
+            "MoE weighted inference requires raw evaluation data; "
+            "refusing to score z-normalized series"
+        )
+    model_device = next(server.model.parameters()).device
+    if use_cuda and model_device.type != "cuda":
+        raise RuntimeError(
+            "MoE weighted inference requested on CUDA but global model is on "
+            f"{model_device}"
+        )
+    device = model_device
+    raw_train = _eval_tensor(raw_data[0])
+    raw_test = _eval_tensor(raw_data[1])
+    if raw_train.dim() != 3 or raw_test.dim() != 3:
+        raise ValueError("raw MoE evaluation data must have shape (N, C, T)")
+
     layout = module_feature_layout(server.model)
-    in_channels = int(np.asarray(X_train).shape[1])
+    in_channels = int(raw_train.shape[1])
     feature_mode = str(getattr(args, "scorer_feature_mode", "meanstd")).lower()
     scorer = MoELinearModuleScorer(
         in_channels=in_channels,
@@ -1188,75 +1309,96 @@ def _joint_weighted_features(args, server, X_train, X_test, raw_data, eval_batch
         noise_epsilon=float(getattr(args, "scorer_noise_epsilon", 1e-2)),
         noise_scale=float(getattr(args, "scorer_noise_scale", 1.0)),
         feature_mode=feature_mode,
-        series_length=(int(np.asarray(X_train).shape[2]) if feature_mode == "flatten" else None),
+        series_length=(int(raw_train.shape[2]) if feature_mode == "flatten" else None),
     )
-    scorer.load_state_dict(server.aggregated_scorer_state)
+    scorer.to(device)
+    scorer.load_state_dict(
+        {
+            k: v.detach().to(device=device)
+            for k, v in scorer_state.items()
+        }
+    )
     scorer.eval()
 
-    feat_train = server.transform(
-        X_train, result_type="tensor", normalize=False, batch_size=eval_batch_size
-    ).float().cpu()
-    feat_test = server.transform(
-        X_test, result_type="tensor", normalize=False, batch_size=eval_batch_size
-    ).float().cpu()
-    if getattr(args, "scorer_raw_input", False):
-        if raw_data is None:
-            raise RuntimeError("--scorer-raw-input weighted eval requires raw evaluation data")
-        scorer_train_in, scorer_test_in = raw_data
-    else:
-        scorer_train_in, scorer_test_in = X_train, X_test
-    logits_train = _per_sample_scorer_logits(scorer, scorer_train_in)
-    logits_test = _per_sample_scorer_logits(scorer, scorer_test_in)
     temperature = float(getattr(args, "scorer_temperature", 1.0))
-    weighted_train = weight_module_features(
-        feat_train, logits_train, layout, temperature=temperature
+    weighted_train, equal_train = moe_weighted_representation(
+        server.model,
+        scorer,
+        layout,
+        X_train,
+        raw_train,
+        batch_size=eval_batch_size,
+        device=device,
+        temperature=temperature,
+        include_equal=True,
     )
-    weighted_test = weight_module_features(
-        feat_test, logits_test, layout, temperature=temperature
+    weighted_test, equal_test = moe_weighted_representation(
+        server.model,
+        scorer,
+        layout,
+        X_test,
+        raw_test,
+        batch_size=eval_batch_size,
+        device=device,
+        temperature=temperature,
+        include_equal=True,
     )
-    weighted_train = nn.functional.normalize(weighted_train, dim=1).numpy()
-    weighted_test = nn.functional.normalize(weighted_test, dim=1).numpy()
-    return weighted_train, weighted_test
+    return weighted_train, weighted_test, equal_train, equal_test
 
 
 def evaluate_global_model(args, server, data, use_cuda, raw_data=None):
     X_train, y_train, X_test, y_test = data
     eval_batch_size = max(1, int(getattr(args, "eval_batch_size", 16)))
-    # Global eval enables all distance modules.  For joint MoE, if an
-    # aggregated scorer exists, evaluation features use the same softmax
-    # module weighting as joint training; equal-weight metrics are kept
-    # alongside under *_equal columns.
+    # Global eval enables all distance modules.  Every MoE run weights module
+    # features with the aggregated scorer's softmax scores; equal-weight
+    # metrics are retained only as auxiliary *_equal columns.
     if server.profile is not None:
         apply_active_modules(
             server.model,
             [stat.module.index for stat in server.profile.stats],
         )
+    scorer_state = getattr(server, "aggregated_scorer_state", None)
+    uses_weighted_eval = bool(
+        getattr(server, "uses_client_moe_scores", False)
+        or scorer_state is not None
+    )
+    if uses_weighted_eval:
+        if scorer_state is None:
+            raise RuntimeError(
+                "MoE global evaluation requires an aggregated scorer; "
+                "equal-weight concatenation is disabled"
+            )
+        weighted = _weighted_moe_features(
+            args,
+            server,
+            X_train,
+            X_test,
+            raw_data,
+            eval_batch_size,
+            use_cuda,
+        )
+        weighted_train, weighted_test, equal_train, equal_test = weighted
+        weighted_metrics = _probe_metrics(
+            args, weighted_train, weighted_test, y_train, y_test, use_cuda
+        )
+        equal_metrics = _probe_metrics(
+            args, equal_train, equal_test, y_train, y_test, use_cuda
+        )
+        metrics = dict(weighted_metrics)
+        for key, value in equal_metrics.items():
+            metrics[f"{key}_equal"] = value
+        metrics["weighted_eval"] = 1
+        return metrics
+
     transformation = server.transform(
         X_train, result_type="numpy", normalize=True, batch_size=eval_batch_size
     )
     transformation_test = server.transform(
         X_test, result_type="numpy", normalize=True, batch_size=eval_batch_size
     )
-    equal_metrics = _probe_metrics(
+    return _probe_metrics(
         args, transformation, transformation_test, y_train, y_test, use_cuda
     )
-    weighted = _joint_weighted_features(
-        args, server, X_train, X_test, raw_data, eval_batch_size
-    )
-    if weighted is None:
-        metrics = equal_metrics
-        if getattr(args, "scorer_joint", False):
-            metrics["weighted_eval"] = 0
-        return metrics
-    weighted_train, weighted_test = weighted
-    weighted_metrics = _probe_metrics(
-        args, weighted_train, weighted_test, y_train, y_test, use_cuda
-    )
-    metrics = dict(weighted_metrics)
-    for key, value in equal_metrics.items():
-        metrics[f"{key}_equal"] = value
-    metrics["weighted_eval"] = 1
-    return metrics
 
 
 def format_metrics(metrics):
@@ -1489,6 +1631,9 @@ def parse_args(argv=None):
                         help="per-client GPU memory budget in GB (scalar, or "
                              "comma-separated list with one value per client); "
                              "None disables pruning")
+    parser.add_argument("--disable-live-memory-profile", action="store_true",
+                        help="disable the high-frequency CUDA memory sampler and "
+                             "official allocator history during batch training")
     parser.add_argument("--value-algorithm", "--prune-strategy", dest="value_algorithm",
                         default="large_memory_first",
                         choices=ALL_PRUNING_ALGORITHMS,
@@ -1506,11 +1651,16 @@ def parse_args(argv=None):
     parser.add_argument("--scorer-temperature", dest="scorer_temperature",
                         default=1.0, type=float,
                         help="softmax temperature for joint MoE feature weighting")
+    parser.add_argument("--scorer-load-balance-weight", dest="scorer_load_balance_weight",
+                        default=0.0, type=float,
+                        help="weight of the Switch Transformer auxiliary load-balancing "
+                             "loss M * sum_i f_i P_i during joint training "
+                             "(0 disables; standard coefficient is 0.01)")
     parser.add_argument("--scorer-raw-input", dest="scorer_raw_input",
                         action="store_true",
-                        help="joint MoE: feed pooled mean/std of raw (not "
-                             "z-normalized) series to the scorer; encoder still "
-                             "receives z-normalized series")
+                        help="MoE scorer uses raw (not z-normalized) series; "
+                             "kept for backward compatibility because MoE "
+                             "scoring now always uses raw input")
     parser.add_argument("--scorer-feature-mode", dest="scorer_feature_mode",
                         default="meanstd", choices=["meanstd", "flatten", "cnn"],
                         help="MoE scorer input features: meanstd = pooled channel "
@@ -1651,24 +1801,24 @@ def main(argv=None):
         raise ValueError("--scorer-noise-epsilon must be > 0")
     if args.scorer_noise_scale <= 0:
         raise ValueError("--scorer-noise-scale must be > 0")
-    if args.scorer_noisy_gating and args.value_algorithm not in ("moe_knapsack", "moe_topk"):
-        raise ValueError("--scorer-noisy-gating requires --value-algorithm moe_knapsack or moe_topk")
-    if args.scorer_joint and args.value_algorithm not in ("moe_knapsack", "moe_topk"):
-        raise ValueError("--scorer-joint requires --value-algorithm moe_knapsack or moe_topk")
+    if args.scorer_noisy_gating and args.value_algorithm not in MOE_VALUE_ALGORITHMS:
+        raise ValueError("--scorer-noisy-gating requires a MoE value algorithm")
+    if args.scorer_joint and args.value_algorithm not in MOE_VALUE_ALGORITHMS:
+        raise ValueError("--scorer-joint requires a MoE value algorithm")
     if args.scorer_temperature <= 0:
         raise ValueError("--scorer-temperature must be > 0")
-    if args.scorer_raw_input and not args.scorer_joint:
-        raise ValueError("--scorer-raw-input requires --scorer-joint")
+    if args.scorer_load_balance_weight < 0:
+        raise ValueError("--scorer-load-balance-weight must be >= 0")
+    if args.scorer_load_balance_weight > 0 and not args.scorer_joint:
+        raise ValueError("--scorer-load-balance-weight requires --scorer-joint")
     if (
-        args.scorer_feature_mode == "flatten"
-        and args.scorer_joint
-        and not args.scorer_raw_input
+        args.scorer_raw_input
+        and args.value_algorithm not in MOE_VALUE_ALGORITHMS
     ):
-        raise ValueError(
-            "--scorer-feature-mode flatten with --scorer-joint requires "
-            "--scorer-raw-input (augmented batches change series length)"
-        )
-    if args.value_algorithm in ("moe_knapsack", "moe_topk") and args.memory_budget is None:
+        raise ValueError("--scorer-raw-input requires a MoE value algorithm")
+    if args.value_algorithm in MOE_VALUE_ALGORITHMS:
+        args.scorer_raw_input = True
+    if args.value_algorithm in MOE_VALUE_ALGORITHMS and args.memory_budget is None:
         raise ValueError(f"--value-algorithm {args.value_algorithm} requires --memory-budget")
 
     set_seed(args.seed)
@@ -1789,17 +1939,18 @@ def main(argv=None):
         seed=args.seed,
     )
     n_modules = len(list_distance_modules(server.model))
-    use_moe_scorer = args.value_algorithm in ("moe_knapsack", "moe_topk")
+    use_moe_scorer = args.value_algorithm in MOE_VALUE_ALGORITHMS
     if use_moe_scorer:
         print(
             f"[moe_scorer] enabled: n_modules={n_modules} "
             f"in_channels={n_channels} aggregate=yes redispatch=no "
-            f"global_sparse_scorer=off "
+            f"global_eval_weighting=aggregated_clean_softmax "
             f"noisy_gating={bool(args.scorer_noisy_gating)} "
             f"noise_epsilon={args.scorer_noise_epsilon} "
             f"noise_scale={args.scorer_noise_scale} "
             f"joint={bool(args.scorer_joint)} "
             f"temperature={args.scorer_temperature} "
+            f"load_balance_weight={args.scorer_load_balance_weight} "
             f"raw_input={bool(args.scorer_raw_input)} "
             f"feature_mode={args.scorer_feature_mode}",
             flush=True,
@@ -1837,8 +1988,9 @@ def main(argv=None):
             scorer_entropy_weight=args.scorer_entropy_weight,
             scorer_joint=bool(args.scorer_joint),
             scorer_temperature=float(args.scorer_temperature),
+            scorer_load_balance_weight=float(args.scorer_load_balance_weight),
             scorer_raw_input=bool(args.scorer_raw_input),
-            raw_X=(X_train_raw[idcs] if args.scorer_raw_input else None),
+            raw_X=(X_train_raw[idcs] if use_moe_scorer else None),
         )
         for cid, idcs in enumerate(partitions)
     ]
@@ -1876,6 +2028,12 @@ def main(argv=None):
         print(
             f"[resume] loaded {args.resume_from}; starting at round {args.start_round}",
             flush=True,
+        )
+
+    if use_moe_scorer and server.aggregated_scorer_state is None:
+        server.aggregate_moe_scorers(
+            [client.scorer_state_dict() for client in clients],
+            [client.n_samples for client in clients],
         )
 
     save_dir = args.save_dir
@@ -1945,15 +2103,18 @@ def main(argv=None):
     bad_rounds = 0
     stopped_round = None
     memory_device = torch.cuda.current_device() if use_cuda else None
+    live_memory_profile = (
+        use_cuda and save_dir and not args.disable_live_memory_profile
+    )
     memory_sampler = None
-    if use_cuda and save_dir:
+    if live_memory_profile:
         memory_sampler = CudaMemoryProfileSampler(
             os.path.join(save_dir, "cuda_profile.csv"),
             interval_s=0.004,
             device_index=memory_device,
         )
     official_memory_enabled = False
-    if use_cuda and save_dir:
+    if live_memory_profile:
         official_memory_enabled = _start_official_memory_history(memory_device)
     try:
         # Initial evaluation (round 0), mirroring standalone UEA.py epoch 0.

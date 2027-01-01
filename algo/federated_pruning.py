@@ -807,6 +807,102 @@ def score_shapelets_with_param_magnitude(
     }
 
 
+def score_shapelets_with_param_structure(
+    encoder_state: Mapping[str, Any],
+    layout: Mapping[str, Any],
+    *,
+    component: str = "ac",
+    standardize: bool = True,
+) -> Dict[str, Any]:
+    t0 = time.perf_counter()
+    component = str(component).lower()
+    if component not in {"ac", "dc"}:
+        raise ValueError(f"unsupported parameter structure component: {component}")
+    raw_scores: Dict[int, Dict[str, np.ndarray]] = {}
+    scores: Dict[int, Dict[str, np.ndarray]] = {}
+    aux: Dict[int, Dict[str, Any]] = {}
+    branch_values: Dict[str, List[float]] = {}
+    for index, length in enumerate([int(v) for v in layout["scale_lengths"]]):
+        length = int(length)
+        eu = encoder_state.get(f"shapelets_euclidean.blocks.{index}.shapelets")
+        co = encoder_state.get(f"shapelets_cosine.blocks.{index}.shapelets")
+        cc_w = encoder_state.get(
+            f"shapelets_cross_correlation.blocks.{index}.shapelets.weight"
+        )
+        if eu is None or co is None or cc_w is None:
+            raise ValueError(f"missing shapelet tensors at scale index {index} (L={length})")
+        tensors = {
+            "eu": np.asarray(eu.detach().float().cpu().numpy(), dtype=np.float64),
+            "co": np.asarray(co.detach().float().cpu().numpy(), dtype=np.float64),
+            "cc": np.asarray(cc_w.detach().float().cpu().numpy(), dtype=np.float64),
+        }
+        raw_scores[length] = {}
+        scores[length] = {}
+        aux[length] = {}
+        for branch in BRANCH_ORDER:
+            arr = tensors[branch]
+            if branch == "cc":
+                if arr.ndim != 3:
+                    raise ValueError(f"unexpected CC shapelet shape: {arr.shape}")
+                temporal_mean = arr.mean(axis=2)
+                if component == "dc":
+                    raw = np.sqrt(np.mean(np.square(temporal_mean), axis=1))
+                else:
+                    centered = arr - temporal_mean[:, :, None]
+                    raw = np.sqrt(np.mean(np.square(centered), axis=(1, 2)))
+            else:
+                if arr.ndim != 3:
+                    raise ValueError(f"unexpected {branch} shapelet shape: {arr.shape}")
+                temporal_mean = arr.mean(axis=2)
+                if component == "dc":
+                    raw = np.sqrt(np.mean(np.square(temporal_mean), axis=0))
+                else:
+                    centered = arr - temporal_mean[:, :, None]
+                    raw = np.sqrt(np.mean(np.square(centered), axis=(0, 2)))
+            raw_scores[length][branch] = raw.astype(np.float64)
+            norm = rank_normalize_1d(raw) if standardize else raw.astype(np.float64)
+            scores[length][branch] = norm
+            aux[length][branch] = {
+                "raw_value": raw.tolist(),
+                "standardized_rank": norm.tolist(),
+            }
+            branch_values.setdefault(branch, []).extend(norm.tolist())
+    elapsed = float(time.perf_counter() - t0)
+    summary = {}
+    for branch, values in branch_values.items():
+        arr = np.asarray(values, dtype=np.float64)
+        summary[branch] = {
+            "n_slots": int(arr.size),
+            "min": float(arr.min()) if arr.size else None,
+            "median": float(np.median(arr)) if arr.size else None,
+            "mean": float(arr.mean()) if arr.size else None,
+            "max": float(arr.max()) if arr.size else None,
+        }
+    meta = {
+        "method": f"param_{component}_rms",
+        "score_source": f"shapelet_parameter_{component}_rms_rank_within_scale_branch",
+        "branch_aware": True,
+        "uses_encoder_only": True,
+        "uses_data_forward": False,
+        "formula": (
+            "sqrt(mean_t(theta - mean_t(theta))^2) over channels and time, "
+            "then rank-normalized within (scale, branch)"
+            if component == "ac"
+            else "sqrt(mean_t(theta)^2) over channels, then rank-normalized within (scale, branch)"
+        ),
+        "component": component,
+        "standardized": bool(standardize),
+        "scoring_sec": round(elapsed, 4),
+        "score_summary_by_branch": summary,
+    }
+    return {
+        "scores": scores,
+        "raw_scores": raw_scores,
+        "aux": aux,
+        "meta": meta,
+    }
+
+
 def score_shapelets_with_ln_affine(
     encoder_state: Mapping[str, Any],
     layout: Mapping[str, Any],

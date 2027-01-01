@@ -71,6 +71,36 @@ def _rank01(values: np.ndarray) -> np.ndarray:
     return ranks / float(n - 1)
 
 
+def _rerank_diversity(
+    values: np.ndarray,
+    patterns: np.ndarray,
+    penalty: float,
+) -> np.ndarray:
+    base = _rank01(values)
+    arr = np.asarray(patterns, dtype=np.float64)
+    if arr.ndim == 3:
+        arr = arr.reshape(arr.shape[0], -1)
+    elif arr.ndim != 2:
+        raise ValueError(f"expected 2-D or 3-D shapelet patterns, got {arr.shape}")
+    desc = _unit_rows(_zscore_rows(arr))
+    n_slots = int(desc.shape[0])
+    if n_slots <= 1 or float(penalty) <= 0.0:
+        return base
+    sim = np.clip(desc @ desc.T, -1.0, 1.0)
+    order = np.argsort(-base, kind="mergesort")
+    adjusted = np.empty(n_slots, dtype=np.float64)
+    selected: List[int] = []
+    for idx in order:
+        idx_int = int(idx)
+        if selected:
+            redundancy = float(np.max(np.maximum(0.0, sim[idx_int, selected])))
+        else:
+            redundancy = 0.0
+        adjusted[idx_int] = base[idx_int] * (1.0 - float(penalty) * redundancy)
+        selected.append(idx_int)
+    return _rank01(adjusted)
+
+
 def _entropy(counts: np.ndarray) -> float:
     counts = np.asarray(counts, dtype=np.float64)
     total = float(counts.sum())
@@ -527,7 +557,7 @@ def _motif_match_summary(
     top_match = re.fullmatch(r"top([0-9]+)", aggregation)
     if aggregation not in {"mixed", "peak", "mean"} and top_match is None:
         raise ValueError(f"unsupported SAX motif aggregation: {aggregation}")
-    if similarity_mode not in {"shifted", "cos", "positive"}:
+    if similarity_mode not in {"shifted", "cos", "positive", "abs"}:
         raise ValueError(f"unsupported SAX similarity mode: {similarity_mode}")
     descriptors = _unit_rows(_zscore_rows(descriptors))
     protos = _unit_rows(_zscore_rows(protos))
@@ -536,6 +566,8 @@ def _motif_match_summary(
         sim01 = cos
     elif similarity_mode == "positive":
         sim01 = np.maximum(cos, 0.0)
+    elif similarity_mode == "abs":
+        sim01 = np.abs(cos)
     else:
         sim01 = 0.5 * (1.0 + cos)
     weighted_sim = sim01 * weights[None, :]
@@ -579,6 +611,8 @@ def score_shapelets_with_sax(
     channel_weight_mode: str = "norm",
     channel_policy: str | None = None,
     similarity_mode: str = "shifted",
+    similarity_policy: str | None = None,
+    diversity_penalty: float = 0.0,
     standardize: bool = False,
 ) -> Dict[str, Any]:
     """Score every Shapelet slot against a single branch-agnostic SAX bank."""
@@ -589,6 +623,10 @@ def score_shapelets_with_sax(
     channel_weight_mode = str(channel_weight_mode).lower()
     similarity_mode = str(similarity_mode).lower()
     channel_policy = None if channel_policy is None else str(channel_policy).lower()
+    similarity_policy = None if similarity_policy is None else str(similarity_policy).lower()
+    diversity_penalty = float(diversity_penalty)
+    if diversity_penalty < 0.0 or diversity_penalty > 1.0:
+        raise ValueError(f"diversity_penalty must be in [0, 1], got {diversity_penalty}")
     if descriptor_mode not in {"consensus", "channelwise"}:
         raise ValueError(f"unsupported SAX descriptor mode: {descriptor_mode}")
     if channel_agg not in {"mixed", "max", "mean"}:
@@ -597,11 +635,19 @@ def score_shapelets_with_sax(
         raise ValueError(f"unsupported SAX motif aggregation: {motif_agg}")
     if channel_weight_mode not in {"norm", "norm2", "equal"}:
         raise ValueError(f"unsupported SAX channel weight mode: {channel_weight_mode}")
-    if similarity_mode not in {"shifted", "cos", "positive"}:
+    if similarity_mode not in {"shifted", "cos", "positive", "abs"}:
         raise ValueError(f"unsupported SAX similarity mode: {similarity_mode}")
-    if channel_policy not in {None, "branch_aligned", "co_equal"}:
+    if channel_policy not in {
+        None,
+        "branch_aligned",
+        "co_equal",
+        "all_equal",
+        "branch_norm2",
+    }:
         raise ValueError(f"unsupported SAX channel policy: {channel_policy}")
-    if channel_policy == "branch_aligned":
+    if similarity_policy not in {None, "cos_co", "positive_co", "cos_eu_co"}:
+        raise ValueError(f"unsupported SAX similarity policy: {similarity_policy}")
+    if channel_policy in {"branch_aligned", "all_equal", "branch_norm2"}:
         descriptor_mode = "channelwise"
         channel_agg = "mean"
     pooled = pool_shapelet_patterns(
@@ -639,6 +685,17 @@ def score_shapelets_with_sax(
                 branch_weight_mode = "equal" if branch == "co" else "norm"
             elif channel_policy == "co_equal" and branch == "co":
                 branch_weight_mode = "equal"
+            elif channel_policy == "all_equal":
+                branch_weight_mode = "equal"
+            elif channel_policy == "branch_norm2":
+                branch_weight_mode = "equal" if branch == "co" else "norm2"
+            branch_similarity_mode = similarity_mode
+            if similarity_policy == "cos_co" and branch == "co":
+                branch_similarity_mode = "cos"
+            elif similarity_policy == "positive_co" and branch == "co":
+                branch_similarity_mode = "positive"
+            elif similarity_policy == "cos_eu_co" and branch in {"eu", "co"}:
+                branch_similarity_mode = "cos"
             channel_patterns = np.asarray(
                 pooled["channel_patterns"][length][branch], dtype=np.float64
             )
@@ -674,10 +731,11 @@ def score_shapelets_with_sax(
                     protos,
                     weights,
                     aggregation=motif_agg,
-                    similarity_mode=similarity_mode,
+                    similarity_mode=branch_similarity_mode,
                 )
                 score = match["score"]
                 best_cos = match["best_cos"]
+                diversity_patterns = patterns
                 aux[length][branch] = {
                     "peak_weighted_similarity": match["peak"].tolist(),
                     "mean_weighted_similarity": match["mean"].tolist(),
@@ -698,7 +756,7 @@ def score_shapelets_with_sax(
                     protos,
                     weights,
                     aggregation=motif_agg,
-                    similarity_mode=similarity_mode,
+                    similarity_mode=branch_similarity_mode,
                 )
                 channel_scores = flat_match["score"].reshape(n_slots, n_channels)
                 channel_best_cos = flat_match["best_cos"].reshape(n_slots, n_channels)
@@ -712,6 +770,7 @@ def score_shapelets_with_sax(
                     score = 0.5 * ch_max + 0.5 * ch_mean
                 best_channel = channel_scores.argmax(axis=1)
                 best_cos = channel_best_cos[np.arange(n_slots), best_channel]
+                diversity_patterns = channel_patterns
                 aux[length][branch] = {
                     "per_channel_peak_similarity": channel_scores.tolist(),
                     "best_channel": best_channel.tolist(),
@@ -726,7 +785,9 @@ def score_shapelets_with_sax(
                         pooled["stats"][length][branch]["channel_norm_max"]
                     ),
                 }
-            if standardize:
+            if diversity_penalty > 0.0:
+                score = _rerank_diversity(score, diversity_patterns, diversity_penalty)
+            elif standardize:
                 score = _rank01(score)
             scores[length][branch] = score.astype(np.float64)
             branch_stats.setdefault(branch, []).extend(score.tolist())
@@ -757,6 +818,8 @@ def score_shapelets_with_sax(
         "channel_weight_mode": channel_weight_mode,
         "channel_policy": channel_policy,
         "similarity_mode": similarity_mode,
+        "similarity_policy": similarity_policy,
+        "diversity_penalty": diversity_penalty,
         "standardization": "rank_within_scale_branch" if standardize else "none",
         "motif_matching": "cosine_similarity_between_zscore_descriptors_and_sax_prototypes",
         "max_channels": None if max_channels is None else int(max_channels),

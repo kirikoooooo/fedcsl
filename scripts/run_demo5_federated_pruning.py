@@ -48,6 +48,7 @@ from algo.federated_pruning import (  # noqa: E402
     score_shapelets_with_local_sax_aggregation,
     score_shapelets_with_ln_affine,
     score_shapelets_with_param_magnitude,
+    score_shapelets_with_param_structure,
 )
 from algo.shapelet_knapsack import (  # noqa: E402
     extract_encoder_state,
@@ -312,6 +313,537 @@ _NEW_SAX_VARIANTS: Dict[str, Tuple[str, Dict[str, Any]]] = {
             "standardize": True,
         },
     ),
+}
+
+_SAX_FAMILY_BANK_KEYS = {
+    "freq": "sax_freq",
+    "ig": "sax_ig",
+    "cig": "sax_cig",
+    "mig": "sax_mig",
+}
+for _family, _bank_key in _SAX_FAMILY_BANK_KEYS.items():
+    _NEW_SAX_VARIANTS[f"fed_sax_channel_cos_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_channelwise_cos",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mixed",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_chanmean_cos_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_channelwise_chanmean_cos",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mean",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_balign_cos_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_branch_aligned_cos",
+            "channel_policy": "branch_aligned",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_branchsimco_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_branch_aligned_simco",
+            "channel_policy": "branch_aligned",
+            "similarity_policy": "cos_co",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_coexact_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_coexact",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mean",
+            "channel_policy": "co_equal",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_coexact_mean_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_coexact_mean",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mean",
+            "channel_policy": "co_equal",
+            "motif_agg": "mean",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_chanmean_norm2_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_channelwise_chanmean_norm2",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mean",
+            "channel_weight_mode": "norm2",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_all_equal_cos_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_all_equal_cos",
+            "channel_policy": "all_equal",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_pos_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_channelwise_positive",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mixed",
+            "similarity_mode": "positive",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_balign_pos_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_branch_aligned_positive",
+            "channel_policy": "branch_aligned",
+            "similarity_mode": "positive",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_chanmean_pos_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_channelwise_chanmean_positive",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mean",
+            "similarity_mode": "positive",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_all_equal_pos_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_all_equal_positive",
+            "channel_policy": "all_equal",
+            "similarity_mode": "positive",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_{_family}_cos"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_consensus_cos",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_{_family}_cos_top3"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_consensus_cos_top3",
+            "motif_agg": "top3",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_{_family}_cos_peak"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_consensus_cos_peak",
+            "motif_agg": "peak",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_channel_cos_{_family}_top3"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_channelwise_cos_top3",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mixed",
+            "motif_agg": "top3",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_channel_cos_{_family}_max"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_channelwise_cos_max",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "max",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_balign_cos_{_family}_top3"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_branch_aligned_cos_top3",
+            "channel_policy": "branch_aligned",
+            "motif_agg": "top3",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_balign_cos_{_family}_peak"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_branch_aligned_cos_peak",
+            "channel_policy": "branch_aligned",
+            "motif_agg": "peak",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_all_equal_cos_{_family}_top3"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_all_equal_cos_top3",
+            "channel_policy": "all_equal",
+            "motif_agg": "top3",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_chanmean_cos_{_family}_top3"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_channelwise_chanmean_cos_top3",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mean",
+            "motif_agg": "top3",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_branchsim_euco_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_branch_aligned_cos_eu_co",
+            "channel_policy": "branch_aligned",
+            "similarity_policy": "cos_eu_co",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_branchsim_posco_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_branch_aligned_positive_co",
+            "channel_policy": "branch_aligned",
+            "similarity_policy": "positive_co",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_bnorm2_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_branch_norm2_cos",
+            "channel_policy": "branch_norm2",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_bnorm2_{_family}_top3"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_branch_norm2_cos_top3",
+            "channel_policy": "branch_norm2",
+            "motif_agg": "top3",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_coeq_cos_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_channelwise_coequal_cos",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mixed",
+            "channel_policy": "co_equal",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_{_family}_mc3"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_consensus_mc3",
+            "max_channels": 3,
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_{_family}_mc4"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_consensus_mc4",
+            "max_channels": 4,
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_channel_cos_{_family}_mc3"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_channelwise_cos_mc3",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mixed",
+            "max_channels": 3,
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_balign_cos_{_family}_mc3"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_branch_aligned_cos_mc3",
+            "channel_policy": "branch_aligned",
+            "max_channels": 3,
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_{_family}_sharp"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_sharp",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_{_family}_abs"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_consensus_abs",
+            "similarity_mode": "abs",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_{_family}_abs_top3"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_consensus_abs_top3",
+            "motif_agg": "top3",
+            "similarity_mode": "abs",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_balign_abs_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_branch_aligned_abs",
+            "channel_policy": "branch_aligned",
+            "similarity_mode": "abs",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_all_equal_abs_{_family}"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_all_equal_abs",
+            "channel_policy": "all_equal",
+            "similarity_mode": "abs",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_{_family}_equal"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_consensus_equal",
+            "channel_weight_mode": "equal",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_{_family}_norm2"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_consensus_norm2",
+            "channel_weight_mode": "norm2",
+            "standardize": True,
+        },
+    )
+    _NEW_SAX_VARIANTS[f"fed_sax_{_family}_cos_mean"] = (
+        _bank_key,
+        {
+            "method": f"sax_{_family}_consensus_cos_mean",
+            "motif_agg": "mean",
+            "similarity_mode": "cos",
+            "standardize": True,
+        },
+    )
+
+_BRANCH_FUSE_SAX_BASES = {
+    "freq": "fed_sax_channel_freq",
+    "ig": "fed_sax_channel_ig",
+    "cig": "fed_sax_channel_cig",
+    "mig": "fed_sax_channel_mig",
+}
+for _variant_name in _NEW_SAX_VARIANTS:
+    _short_name = (
+        _variant_name[len("fed_sax_") :]
+        if _variant_name.startswith("fed_sax_")
+        else _variant_name
+    )
+    _BRANCH_FUSE_SAX_BASES.setdefault(_short_name, _variant_name)
+
+_LEGACY_SAX_VARIANT_SPECS = {
+    "fed_sax_freq": (
+        "sax_freq",
+        {
+            "method": "sax_freq",
+        },
+    ),
+    "fed_sax_ig": (
+        "sax_ig",
+        {
+            "method": "sax_ig",
+        },
+    ),
+    "fed_sax_cig": (
+        "sax_cig",
+        {
+            "method": "sax_cig",
+        },
+    ),
+    "fed_sax_mig": (
+        "sax_mig",
+        {
+            "method": "sax_mig",
+        },
+    ),
+    "fed_sax_channel_freq": (
+        "sax_freq",
+        {
+            "method": "sax_freq_channelwise",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mixed",
+        },
+    ),
+    "fed_sax_channel_ig": (
+        "sax_ig",
+        {
+            "method": "sax_ig_channelwise",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mixed",
+        },
+    ),
+    "fed_sax_channel_cig": (
+        "sax_cig",
+        {
+            "method": "sax_cig_channelwise",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mixed",
+        },
+    ),
+    "fed_sax_channel_mig": (
+        "sax_mig",
+        {
+            "method": "sax_mig_channelwise",
+            "descriptor_mode": "channelwise",
+            "channel_agg": "mixed",
+        },
+    ),
+}
+_DIVERSITY_VARIANT_SPECS = (
+    ("fed_sax_mig", 0.20),
+    ("fed_sax_mig", 0.35),
+    ("fed_sax_cig", 0.20),
+    ("fed_sax_cig", 0.35),
+    ("fed_sax_freq", 0.20),
+    ("fed_sax_channel_ig", 0.20),
+    ("fed_sax_channel_ig", 0.35),
+    ("fed_sax_channel_cig", 0.20),
+    ("fed_sax_channel_cig", 0.35),
+    ("fed_sax_channel_mig", 0.20),
+    ("fed_sax_channel_mig", 0.35),
+    ("fed_sax_channel_freq", 0.20),
+    ("fed_sax_chanmean_cig", 0.20),
+    ("fed_sax_chanmean_cig", 0.35),
+    ("fed_sax_balign_cig", 0.20),
+    ("fed_sax_balign_cig", 0.35),
+    ("fed_sax_channel_cos_ig", 0.20),
+    ("fed_sax_channel_cos_ig", 0.35),
+    ("fed_sax_balign_cos_ig", 0.20),
+    ("fed_sax_balign_cos_ig", 0.35),
+    ("fed_sax_chanmean_cos_ig", 0.20),
+    ("fed_sax_chanmean_cos_ig", 0.35),
+    ("fed_sax_balign_cos_cig", 0.20),
+    ("fed_sax_balign_cos_cig", 0.35),
+    ("fed_sax_balign_cos_mig", 0.20),
+    ("fed_sax_balign_cos_mig", 0.35),
+    ("fed_sax_chanmean_cos_cig", 0.20),
+    ("fed_sax_chanmean_cos_cig", 0.35),
+    ("fed_sax_chanmean_cos_freq", 0.20),
+    ("fed_sax_chanmean_cos_freq", 0.35),
+    ("fed_sax_channel_cos_freq", 0.20),
+)
+for _base_variant, _penalty in _DIVERSITY_VARIANT_SPECS:
+    if _base_variant in _NEW_SAX_VARIANTS:
+        _bank_key, _base_kwargs = _NEW_SAX_VARIANTS[_base_variant]
+    else:
+        _bank_key, _base_kwargs = _LEGACY_SAX_VARIANT_SPECS[_base_variant]
+    _suffix = f"_div{int(round(_penalty * 100))}"
+    _div_kwargs = dict(_base_kwargs)
+    _div_kwargs["diversity_penalty"] = float(_penalty)
+    _div_kwargs["method"] = f"{_base_kwargs.get('method', _base_variant)}{_suffix}"
+    _NEW_SAX_VARIANTS[_base_variant + _suffix] = (_bank_key, _div_kwargs)
+
+_BRANCH_FUSE_SAX_BASES.update(
+    {
+        "ig_peak": "fed_sax_ig_peak",
+        "cig_peak": "fed_sax_cig_peak",
+        "mig_peak": "fed_sax_mig_peak",
+    }
+)
+for _variant_name in _NEW_SAX_VARIANTS:
+    _short_name = (
+        _variant_name[len("fed_sax_") :]
+        if _variant_name.startswith("fed_sax_")
+        else _variant_name
+    )
+    _BRANCH_FUSE_SAX_BASES.setdefault(_short_name, _variant_name)
+
+_ENSEMBLE_ALIASES = {
+    "mig": "fed_sax_mig",
+    "cig": "fed_sax_cig",
+    "ig": "fed_sax_ig",
+    "freq": "fed_sax_freq",
+    "ln": "ln_affine",
+    "mag": "param_magnitude",
+    "ac": "param_ac",
+    "dc": "param_dc",
+    "chig": "fed_sax_channel_ig",
+    "chcig": "fed_sax_channel_cig",
+    "chmig": "fed_sax_channel_mig",
+    "chcosig": "fed_sax_channel_cos_ig",
+    "cmcig": "fed_sax_chanmean_cig",
+    "balmig": "fed_sax_balign_mig",
+    "balcig": "fed_sax_balign_cig",
+    "balcosig": "fed_sax_balign_cos_ig",
+    "balcoscig": "fed_sax_balign_cos_cig",
+    "balposig": "fed_sax_balign_pos_ig",
+    "balposcig": "fed_sax_balign_pos_cig",
+    "cmcosfreq": "fed_sax_chanmean_cos_freq",
+    "alleqcosmig": "fed_sax_all_equal_cos_mig",
+    "alleqcosig": "fed_sax_all_equal_cos_ig",
+    "alleqposig": "fed_sax_all_equal_pos_ig",
+    "migcos": "fed_sax_mig_cos",
+    "cigcos": "fed_sax_cig_cos",
+    "migcos3": "fed_sax_mig_cos_top3",
+    "cigcos3": "fed_sax_cig_cos_top3",
+    "balcosmig3": "fed_sax_balign_cos_mig_top3",
+    "balcoscig3": "fed_sax_balign_cos_cig_top3",
+    "alleqmig3": "fed_sax_all_equal_cos_mig_top3",
+    "alleqcig3": "fed_sax_all_equal_cos_cig_top3",
 }
 
 
@@ -700,6 +1232,22 @@ def _compute_variant_result(
                 layout,
                 method="sax_ig_sharp",
             )
+        elif name in {
+            "fed_sax_freq_sharp",
+            "fed_sax_cig_sharp",
+            "fed_sax_mig_sharp",
+        }:
+            family = name[len("fed_sax_") : -len("_sharp")]
+            cache[name] = score_shapelets_with_sax(
+                encoder_state,
+                _sharp_ig_bank(
+                    bundles["global_banks"][_SAX_FAMILY_BANK_KEYS[family]],
+                    power=1.0,
+                ),
+                layout,
+                method=f"sax_{family}_sharp",
+                standardize=True,
+            )
         elif name == "fed_sax_channel_ig":
             cache[name] = score_shapelets_with_sax(
                 encoder_state,
@@ -814,6 +1362,14 @@ def _compute_variant_result(
             )
         elif name == "param_magnitude":
             cache[name] = score_shapelets_with_param_magnitude(encoder_state, layout)
+        elif name == "param_ac":
+            cache[name] = score_shapelets_with_param_structure(
+                encoder_state, layout, component="ac"
+            )
+        elif name == "param_dc":
+            cache[name] = score_shapelets_with_param_structure(
+                encoder_state, layout, component="dc"
+            )
         elif name == "ln_affine":
             cache[name] = score_shapelets_with_ln_affine(encoder_state, layout, mode="gain")
         elif name in _NEW_SAX_VARIANTS:
@@ -856,6 +1412,8 @@ def _compute_variant_result(
         "fed_sax_cig_local",
         "fed_sax_mig_local",
         "param_magnitude",
+        "param_ac",
+        "param_dc",
         "ln_affine",
         *_NEW_SAX_VARIANTS.keys(),
     }:
@@ -1089,36 +1647,104 @@ def _compute_variant_result(
             layout,
             method=variant,
         )
-    if variant in {
-        "fed_hybrid_branch_freq_mag",
-        "fed_hybrid_branch_ig_mag",
-        "fed_hybrid_branch_cig_mag",
-        "fed_hybrid_branch_mig_mag",
-        "fed_hybrid_branch_freq_mag_eq",
-        "fed_hybrid_branch_ig_mag_eq",
-        "fed_hybrid_branch_cig_mag_eq",
-        "fed_hybrid_branch_mig_mag_eq",
-    }:
-        equal_mix = variant.endswith("_eq")
-        family_name = variant[len("fed_hybrid_branch_") :].split("_mag", 1)[0]
-        sax_base = {
-            "freq": "fed_sax_channel_freq",
-            "ig": "fed_sax_channel_ig",
-            "cig": "fed_sax_channel_cig",
-            "mig": "fed_sax_channel_mig",
-        }[family_name]
-        mix = 0.5 if equal_mix else 0.7
+    if (
+        variant.startswith("fed_hybrid_")
+        and not variant.startswith("fed_hybrid_branch_")
+        and variant.endswith(("_ac", "_dc"))
+    ):
+        component = variant[-2:]
+        base_part = variant[len("fed_hybrid_") : -3]
+        sax_name = f"fed_sax_{base_part}"
+        struct_name = "param_ac" if component == "ac" else "param_dc"
         return fuse_shapelet_score_sources(
-            {"sax": get_base(sax_base), "mag": get_base("param_magnitude")},
-            {"sax": mix, "mag": 1.0 - mix},
+            {"sax": get_base(sax_name), "struct": get_base(struct_name)},
+            {"sax": 0.8, "struct": 0.2},
+            layout,
+            method=variant,
+        )
+    if variant.startswith("fed_hybrid_branch_"):
+        tail = variant[len("fed_hybrid_branch_") :]
+        if tail.endswith("_mag_eq"):
+            core_name = tail[: -len("_mag_eq")]
+            struct_name = "param_magnitude"
+            mix = 0.5
+        elif tail.endswith("_mag80"):
+            core_name = tail[: -len("_mag80")]
+            struct_name = "param_magnitude"
+            mix = 0.8
+        elif tail.endswith("_mag30"):
+            core_name = tail[: -len("_mag30")]
+            struct_name = "param_magnitude"
+            mix = 0.3
+        elif tail.endswith("_mag"):
+            core_name = tail[: -len("_mag")]
+            struct_name = "param_magnitude"
+            mix = 0.7
+        elif tail.endswith("_ln_eq"):
+            core_name = tail[: -len("_ln_eq")]
+            struct_name = "ln_affine"
+            mix = 0.5
+        elif tail.endswith("_ln"):
+            core_name = tail[: -len("_ln")]
+            struct_name = "ln_affine"
+            mix = 0.7
+        elif tail.endswith("_ac50"):
+            core_name = tail[: -len("_ac50")]
+            struct_name = "param_ac"
+            mix = 0.5
+        elif tail.endswith("_ac"):
+            core_name = tail[: -len("_ac")]
+            struct_name = "param_ac"
+            mix = 0.8
+        elif tail.endswith("_dc50"):
+            core_name = tail[: -len("_dc50")]
+            struct_name = "param_dc"
+            mix = 0.5
+        elif tail.endswith("_dc"):
+            core_name = tail[: -len("_dc")]
+            struct_name = "param_dc"
+            mix = 0.8
+        else:
+            raise ValueError(f"unknown branch fusion suffix: {variant}")
+        if core_name not in _BRANCH_FUSE_SAX_BASES:
+            raise ValueError(f"unknown branch fusion SAX base: {core_name}")
+        sax_base = _BRANCH_FUSE_SAX_BASES[core_name]
+        return fuse_shapelet_score_sources(
+            {"sax": get_base(sax_base), "struct": get_base(struct_name)},
+            {"sax": mix, "struct": 1.0 - mix},
             layout,
             method=variant,
             branch_weights={
-                "eu": {"sax": mix, "mag": 1.0 - mix},
-                "co": {"sax": 1.0, "mag": 0.0},
-                "cc": {"sax": mix, "mag": 1.0 - mix},
+                "eu": {"sax": mix, "struct": 1.0 - mix},
+                "co": {"sax": 1.0, "struct": 0.0},
+                "cc": {"sax": mix, "struct": 1.0 - mix},
             },
         )
+    if variant.startswith("fed_ens_"):
+        names = [name for name in variant[len("fed_ens_") :].split("__") if name]
+        names = [_ENSEMBLE_ALIASES.get(name, name) for name in names]
+        if len(names) < 2:
+            raise ValueError(f"ensemble variant requires at least two components: {variant}")
+        components = {f"s{idx}": get_base(name) for idx, name in enumerate(names)}
+        weights = {f"s{idx}": 1.0 for idx in range(len(names))}
+        return fuse_shapelet_score_sources(components, weights, layout, method=variant)
+    if variant.startswith("fed_wens_"):
+        match = re.fullmatch(r"fed_wens_((?:[0-9]+(?:\.[0-9]+)?_)+)(.+)", variant)
+        if match is None:
+            raise ValueError(f"invalid weighted ensemble variant: {variant}")
+        weight_parts = [
+            float(part) for part in match.group(1).rstrip("_").split("_") if part
+        ]
+        names = [name for name in match.group(2).split("__") if name]
+        if len(names) < 2 or len(weight_parts) != len(names):
+            raise ValueError(
+                f"weighted ensemble weights/names mismatch: {variant} "
+                f"({len(weight_parts)} weights, {len(names)} names)"
+            )
+        names = [_ENSEMBLE_ALIASES.get(name, name) for name in names]
+        components = {f"s{idx}": get_base(name) for idx, name in enumerate(names)}
+        weights = {f"s{idx}": weight_parts[idx] for idx in range(len(names))}
+        return fuse_shapelet_score_sources(components, weights, layout, method=variant)
     raise ValueError(f"unknown score variant: {variant}")
 
 

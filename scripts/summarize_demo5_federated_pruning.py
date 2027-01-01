@@ -39,6 +39,17 @@ POSTFIX_PREFIXES = (
     "top3_v1",
     "abl_v1",
     "branchfuse_v1",
+    "cos_v2",
+    "div_v1",
+    "struct_v1",
+    "alleq_v1",
+    "branchfuse_v2",
+    "pos_v1",
+    "branchstruct_v1",
+    "ens_v2",
+    "cos_v3",
+    "novar_v",
+    "bank_",
 )
 
 

@@ -39,6 +39,10 @@ from algo.shapelet_scalar_mask import (
     apply_scalar_masks_to_state_dict,
     load_scalar_mask,
 )
+from algo.shapelet_diversity import (
+    append_round_diversity_record,
+    build_round_diversity_record,
+)
 from blocks import mix_slot_widths, strict_capacity_plan_from_csv
 from dataset_utils import *   # noqa: F401,F403  (LoadDataset_* 全家桶)
 from fedavg import fedavg
@@ -281,6 +285,10 @@ parser.add_argument('--shapelet-scales', type=int, default=8,
                     help='Number of shapelet length scales (diagnostic capacity control; default: 8)')
 parser.add_argument('--shapelets-per-scale', type=int, default=40,
                     help='Number of shapelets per length scale (diagnostic capacity control; default: 40)')
+parser.add_argument('--shapelet-diversity-log', type=str, default=None,
+                    help='Optional JSONL path for per-round client Shapelet singular-value entropy D_k.')
+parser.add_argument('--shapelet-diversity-every', type=int, default=1,
+                    help='Record Shapelet diversity every N federated rounds (default: 1).')
 # 下游微调消融（协议 A：冻结 encoder + 线性分类头，见 docs/downstream_finetuning_ablation.md）
 parser.add_argument('--ft-ratios', type=str, default=None,
                     help='Comma-separated label ratios for the downstream fine-tuning ablation, '
@@ -2469,6 +2477,30 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
                 for sd in w_locals
             ]
 
+    shapelet_diversity_log = getattr(args, 'shapelet_diversity_log', None)
+    shapelet_diversity_every = max(1, int(getattr(args, 'shapelet_diversity_every', 1) or 1))
+    if shapelet_diversity_log:
+        shapelet_diversity_log = os.path.abspath(os.path.expanduser(shapelet_diversity_log))
+        print(
+            f"[shapelet-diversity] enabled log={shapelet_diversity_log} every={shapelet_diversity_every} round(s)",
+            flush=True,
+        )
+        if start_round == 0:
+            init_diversity = build_round_diversity_record(
+                round_index=-1,
+                client_states=w_locals,
+                dataset=dataset,
+                stage="initial",
+            )
+            append_round_diversity_record(shapelet_diversity_log, init_diversity)
+            init_summary = init_diversity["summary"]["D"]
+            print(
+                f"[shapelet-diversity] initial clients={init_diversity['num_clients']} "
+                f"mean_D={init_summary['mean']:.4f} std={init_summary['std']:.4f} "
+                f"min={init_summary['min']:.4f} max={init_summary['max']:.4f}",
+                flush=True,
+            )
+
     # ── Phase 2: loss tracking for scale weighting ──
     client_cum_loss = np.zeros(numClient, dtype=np.float64)
     client_cum_total = np.zeros(numClient, dtype=np.float64)
@@ -2649,6 +2681,28 @@ def train(dataset="", seed=42, T=0.1, l=1e-2, ls=1.0, alpha=0.5, batch_size=8, t
             )
             server.Global_Prototypes = gp
             server.Global_Relation = gr
+
+        if shapelet_diversity_log and (round % shapelet_diversity_every == 0):
+            active_client_states = [
+                state if (round_select_mask is None or round_select_mask[idx] != 0) else None
+                for idx, state in enumerate(w_locals)
+            ]
+            diversity_record = build_round_diversity_record(
+                round_index=round,
+                client_states=active_client_states,
+                dataset=dataset,
+                stage="after_local_update",
+            )
+            append_round_diversity_record(shapelet_diversity_log, diversity_record)
+            diversity_summary = diversity_record["summary"]["D"]
+            diversity_line = (
+                f"[shapelet-diversity] round={round} clients={diversity_record['num_clients']} "
+                f"mean_D={diversity_summary['mean']:.4f} std={diversity_summary['std']:.4f} "
+                f"min={diversity_summary['min']:.4f} max={diversity_summary['max']:.4f}"
+            )
+            print(diversity_line, flush=True)
+            with open(logTxt, mode="a+", encoding="utf-8") as f:
+                f.write(diversity_line + "\n")
 
         # ----- per-client 实际训练时长（供演示系统流水线时空图使用） -----
         if any(v is not None for v in client_train_secs.values()):
